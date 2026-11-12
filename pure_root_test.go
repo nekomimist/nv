@@ -1006,6 +1006,68 @@ func TestPureSettingsNumericInputAdapters(t *testing.T) {
 	}
 }
 
+func TestPureSettingsNumericInputRejectsWithoutMutation(t *testing.T) {
+	for _, spec := range editableSettingSpecs {
+		if spec.Control != settingControlNumber {
+			continue
+		}
+		for _, input := range []string{"", ".", "invalid", "NaN", "Inf", "-Inf", "1e999"} {
+			t.Run(spec.ID+"/"+input, func(t *testing.T) {
+				cfg := defaultConfig()
+				before := cfg
+				if text, ok := applySettingNumericInput(&cfg, spec.ID, input); ok || text != "" {
+					t.Fatalf("invalid input returned (%q, %v)", text, ok)
+				}
+				if !reflect.DeepEqual(cfg, before) {
+					t.Fatal("invalid input changed config")
+				}
+			})
+		}
+	}
+}
+
+func TestPureSettingsNumericInputSpecialCases(t *testing.T) {
+	tests := []struct {
+		setting string
+		input   string
+		want    string
+		ok      bool
+	}{
+		{"WindowWidth", "1.5", "", false},
+		{"WindowWidth", "999999999999999999999999", "", false},
+		{"MaxImageDimension", "-1", "0", true},
+		{"MaxImageDimension", "511", "512", true},
+		{"MaxImageDimension", "512", "512", true},
+		{"Mouse.WheelSensitivity", "0.01", "0.1", true},
+		{"Mouse.DragSensitivity", "99", "5", true},
+		{"Mouse.DoubleClickTime", "1", "100", true},
+		{"Mouse.DragThreshold", "99", "20", true},
+		{"unknown", "123", "", false},
+		{"BookMode", "1", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.setting+"/"+tt.input, func(t *testing.T) {
+			cfg := defaultConfig()
+			before := cfg
+			text, ok := applySettingNumericInput(&cfg, tt.setting, tt.input)
+			if text != tt.want || ok != tt.ok {
+				t.Fatalf("commit = (%q, %v), want (%q, %v)", text, ok, tt.want, tt.ok)
+			}
+			if !ok && !reflect.DeepEqual(cfg, before) {
+				t.Fatal("rejected input changed config")
+			}
+			if ok {
+				if stored, valid := getSettingNumericInputText(cfg, tt.setting); !valid || stored != tt.want {
+					t.Fatalf("stored value = (%q, %v), want %q", stored, valid, tt.want)
+				}
+			}
+		})
+	}
+	if text, ok := applySettingNumericInput(nil, "WindowWidth", "800"); ok || text != "" {
+		t.Fatalf("nil config returned (%q, %v)", text, ok)
+	}
+}
+
 func TestPureHelpColumnWidthsFitSupportedWindows(t *testing.T) {
 	for _, width := range []int{minWidth, defaultWidth, 1640} {
 		const preferredActionWidth = 340

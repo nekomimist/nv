@@ -69,29 +69,7 @@ func (km *KeybindingManager) isKeyPressed(combination *KeyCombination) bool {
 		return false
 	}
 
-	// Check modifiers
-	if combination.Shift && !ebiten.IsKeyPressed(ebiten.KeyShift) {
-		return false
-	}
-	if combination.Ctrl && !ebiten.IsKeyPressed(ebiten.KeyControl) {
-		return false
-	}
-	if combination.Alt && !ebiten.IsKeyPressed(ebiten.KeyAlt) {
-		return false
-	}
-
-	// Check that unwanted modifiers aren't pressed
-	if !combination.Shift && ebiten.IsKeyPressed(ebiten.KeyShift) {
-		return false
-	}
-	if !combination.Ctrl && ebiten.IsKeyPressed(ebiten.KeyControl) {
-		return false
-	}
-	if !combination.Alt && ebiten.IsKeyPressed(ebiten.KeyAlt) {
-		return false
-	}
-
-	return true
+	return bindingModifiersPressed(combination.Shift, combination.Ctrl, combination.Alt)
 }
 
 // CheckAction checks if any keybinding for the given action is pressed

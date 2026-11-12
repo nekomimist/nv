@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/hajimehoshi/ebiten/v2"
+)
 
 type settingsRenderProbe struct {
 	RenderState
@@ -47,4 +51,33 @@ func TestGUI_SettingsSkipViewerRenderingAndRestoreOnClose(t *testing.T) {
 	if probe.pageDraws != 1 || probe.overlayDraws != 1 {
 		t.Fatalf("closing settings did not restore viewer rendering: pages=%d overlays=%d", probe.pageDraws, probe.overlayDraws)
 	}
+}
+
+func TestGUI_DrawRedrawTriggersAndIdle(t *testing.T) {
+	g := &Game{config: defaultConfig()}
+	probe := &settingsRenderProbe{RenderState: g}
+	g.renderer = NewRenderer(probe)
+	screen := ebiten.NewImage(800, 600)
+	t.Cleanup(screen.Deallocate)
+
+	checkDraw := func(label string, want int) {
+		t.Helper()
+		g.Draw(screen)
+		if probe.pageDraws != want || probe.overlayDraws != want {
+			t.Fatalf("%s: pages=%d overlays=%d, want %d", label, probe.pageDraws, probe.overlayDraws, want)
+		}
+	}
+	checkDraw("initial frame", 1)
+	checkDraw("unchanged frame", 1)
+	g.wasInputHandled = true
+	checkDraw("input", 2)
+	checkDraw("input consumed", 2)
+	g.forceRedrawFrames = 2
+	checkDraw("first forced frame", 3)
+	checkDraw("second forced frame", 4)
+	checkDraw("forced frames consumed", 4)
+	screen = ebiten.NewImage(900, 600)
+	t.Cleanup(screen.Deallocate)
+	checkDraw("resize", 5)
+	checkDraw("resize consumed", 5)
 }

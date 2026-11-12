@@ -114,25 +114,7 @@ func (mm *MousebindingManager) isMouseActionTriggered(combination *MouseCombinat
 		return false
 	}
 
-	// Check modifiers first
-	if combination.Shift && !ebiten.IsKeyPressed(ebiten.KeyShift) {
-		return false
-	}
-	if combination.Ctrl && !ebiten.IsKeyPressed(ebiten.KeyControl) {
-		return false
-	}
-	if combination.Alt && !ebiten.IsKeyPressed(ebiten.KeyAlt) {
-		return false
-	}
-
-	// Check that unwanted modifiers aren't pressed
-	if !combination.Shift && ebiten.IsKeyPressed(ebiten.KeyShift) {
-		return false
-	}
-	if !combination.Ctrl && ebiten.IsKeyPressed(ebiten.KeyControl) {
-		return false
-	}
-	if !combination.Alt && ebiten.IsKeyPressed(ebiten.KeyAlt) {
+	if !bindingModifiersPressed(combination.Shift, combination.Ctrl, combination.Alt) {
 		return false
 	}
 

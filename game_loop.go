@@ -55,44 +55,40 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	redrawReason := ""
 
 	uiNeedsRedraw := g.uiController != nil && g.uiController.NeedsRedraw()
-	if g.wasInputHandled ||
-		!g.renderer.hasSnapshot ||
-		!currentSnapshot.Equals(g.renderer.lastSnapshot) ||
-		g.forceRedrawFrames > 0 ||
-		uiNeedsRedraw {
-		switch {
-		case g.wasInputHandled:
-			redrawReason = "input_handled"
-		case !g.renderer.hasSnapshot:
-			redrawReason = "missing_snapshot"
-		case !currentSnapshot.Equals(g.renderer.lastSnapshot):
-			redrawReason = "snapshot_changed"
-		case g.forceRedrawFrames > 0:
-			redrawReason = "forced_redraw"
-		case uiNeedsRedraw:
-			redrawReason = "ui_dirty"
-		}
-		if g.uiController != nil {
-			if g.showSettings {
-				g.uiController.Draw(screen, nil)
-			} else {
-				g.renderer.DrawBase(screen)
-				g.uiController.Draw(screen, g.renderer.DrawOverlays)
-			}
-		} else {
-			g.renderer.Draw(screen)
-		}
-		g.renderer.lastSnapshot = currentSnapshot
-		g.renderer.hasSnapshot = true
-		if debugMode {
-			debugKV("renderer", "redraw", "reason", redrawReason, "width", w, "height", h, "force_redraw_frames", g.forceRedrawFrames)
-		}
-
-		if g.forceRedrawFrames > 0 {
-			g.forceRedrawFrames--
-		}
-		g.wasInputHandled = false
+	switch {
+	case g.wasInputHandled:
+		redrawReason = "input_handled"
+	case !g.renderer.hasSnapshot:
+		redrawReason = "missing_snapshot"
+	case !currentSnapshot.Equals(g.renderer.lastSnapshot):
+		redrawReason = "snapshot_changed"
+	case g.forceRedrawFrames > 0:
+		redrawReason = "forced_redraw"
+	case uiNeedsRedraw:
+		redrawReason = "ui_dirty"
+	default:
+		return
 	}
+	if g.uiController != nil {
+		if g.showSettings {
+			g.uiController.Draw(screen, nil)
+		} else {
+			g.renderer.DrawBase(screen)
+			g.uiController.Draw(screen, g.renderer.DrawOverlays)
+		}
+	} else {
+		g.renderer.Draw(screen)
+	}
+	g.renderer.lastSnapshot = currentSnapshot
+	g.renderer.hasSnapshot = true
+	if debugMode {
+		debugKV("renderer", "redraw", "reason", redrawReason, "width", w, "height", h, "force_redraw_frames", g.forceRedrawFrames)
+	}
+
+	if g.forceRedrawFrames > 0 {
+		g.forceRedrawFrames--
+	}
+	g.wasInputHandled = false
 }
 
 func (g *Game) Layout(outsideWidth, outsideHeight int) (int, int) {

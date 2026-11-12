@@ -94,6 +94,14 @@ func isValidBindingModifier(modifier string) bool {
 	}
 }
 
+// bindingModifiersPressed requires an exact match, including modifiers that
+// must be released. Keyboard and mouse bindings share the same rule.
+func bindingModifiersPressed(shift, ctrl, alt bool) bool {
+	return shift == ebiten.IsKeyPressed(ebiten.KeyShift) &&
+		ctrl == ebiten.IsKeyPressed(ebiten.KeyControl) &&
+		alt == ebiten.IsKeyPressed(ebiten.KeyAlt)
+}
+
 // splitModifiers splits a binding string like "Shift+Ctrl+KeyB" into its
 // trailing name ("KeyB") and modifier flags. Modifier tokens (every part
 // except the last) are matched case-insensitively against "shift", "ctrl",

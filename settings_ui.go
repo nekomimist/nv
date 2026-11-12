@@ -239,55 +239,42 @@ func applySettingNumericInput(c *Config, name, input string) (string, bool) {
 		return "", false
 	}
 
-	parseInt := func() (int, bool) {
+	setInt := func(dst *int, lo, hi int) bool {
 		value, err := strconv.Atoi(input)
-		return value, err == nil
+		if err != nil {
+			return false
+		}
+		*dst = clampInt(value, lo, hi)
+		return true
 	}
-	parseFloat := func() (float64, bool) {
+	setFloat := func(dst *float64, lo, hi float64) bool {
 		value, err := strconv.ParseFloat(input, 64)
-		return value, err == nil && !math.IsInf(value, 0) && !math.IsNaN(value)
+		if err != nil || math.IsInf(value, 0) || math.IsNaN(value) {
+			return false
+		}
+		*dst = clampFloat(value, lo, hi)
+		return true
 	}
 
+	var ok bool
 	switch name {
 	case "WindowWidth":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.WindowWidth = clampInt(value, windowWidthBound.min, windowWidthBound.max)
+		ok = setInt(&c.WindowWidth, windowWidthBound.min, windowWidthBound.max)
 	case "WindowHeight":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.WindowHeight = clampInt(value, windowHeightBound.min, windowHeightBound.max)
+		ok = setInt(&c.WindowHeight, windowHeightBound.min, windowHeightBound.max)
 	case "DefaultWindowWidth":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.DefaultWindowWidth = clampInt(value, defaultWindowWidthBound.min, defaultWindowWidthBound.max)
+		ok = setInt(&c.DefaultWindowWidth, defaultWindowWidthBound.min, defaultWindowWidthBound.max)
 	case "DefaultWindowHeight":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.DefaultWindowHeight = clampInt(value, defaultWindowHeightBound.min, defaultWindowHeightBound.max)
+		ok = setInt(&c.DefaultWindowHeight, defaultWindowHeightBound.min, defaultWindowHeightBound.max)
 	case "FontSize":
-		value, ok := parseFloat()
-		if !ok {
-			return "", false
-		}
-		c.FontSize = clampFloat(value, fontSizeBound.min, fontSizeBound.max)
+		ok = setFloat(&c.FontSize, fontSizeBound.min, fontSizeBound.max)
 	case "AspectRatioThreshold":
-		value, ok := parseFloat()
-		if !ok {
-			return "", false
-		}
-		c.AspectRatioThreshold = clampFloat(value, aspectRatioThresholdBound.min, aspectRatioThresholdBound.max)
+		ok = setFloat(&c.AspectRatioThreshold, aspectRatioThresholdBound.min, aspectRatioThresholdBound.max)
 	case "MaxImageDimension":
-		value, ok := parseInt()
-		if !ok {
+		// Zero (including negative input) means Auto; positive values have
+		// a separate UI minimum that ordinary clamping cannot express.
+		value, err := strconv.Atoi(input)
+		if err != nil {
 			return "", false
 		}
 		if value <= 0 {
@@ -295,49 +282,23 @@ func applySettingNumericInput(c *Config, name, input string) (string, bool) {
 		} else {
 			c.MaxImageDimension = clampInt(value, 512, maxImageDimensionBound.max)
 		}
+		ok = true
 	case "CacheSize (restart)":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.CacheSize = clampInt(value, cacheSizeBound.min, cacheSizeBound.max)
+		ok = setInt(&c.CacheSize, cacheSizeBound.min, cacheSizeBound.max)
 	case "TransitionFrames":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.TransitionFrames = clampInt(value, transitionFramesBound.min, transitionFramesBound.max)
+		ok = setInt(&c.TransitionFrames, transitionFramesBound.min, transitionFramesBound.max)
 	case "PreloadCount":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.PreloadCount = clampInt(value, preloadCountBound.min, preloadCountBound.max)
+		ok = setInt(&c.PreloadCount, preloadCountBound.min, preloadCountBound.max)
 	case "Mouse.WheelSensitivity":
-		value, ok := parseFloat()
-		if !ok {
-			return "", false
-		}
-		c.MouseSettings.WheelSensitivity = clampFloat(value, 0.1, 5.0)
+		ok = setFloat(&c.MouseSettings.WheelSensitivity, 0.1, 5.0)
 	case "Mouse.DragSensitivity":
-		value, ok := parseFloat()
-		if !ok {
-			return "", false
-		}
-		c.MouseSettings.DragSensitivity = clampFloat(value, 0.1, 5.0)
+		ok = setFloat(&c.MouseSettings.DragSensitivity, 0.1, 5.0)
 	case "Mouse.DoubleClickTime":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.MouseSettings.DoubleClickTime = clampInt(value, 100, 1000)
+		ok = setInt(&c.MouseSettings.DoubleClickTime, 100, 1000)
 	case "Mouse.DragThreshold":
-		value, ok := parseInt()
-		if !ok {
-			return "", false
-		}
-		c.MouseSettings.DragThreshold = clampInt(value, 1, 20)
-	default:
+		ok = setInt(&c.MouseSettings.DragThreshold, 1, 20)
+	}
+	if !ok {
 		return "", false
 	}
 
