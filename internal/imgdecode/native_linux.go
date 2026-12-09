@@ -68,8 +68,7 @@ static int nv_png_query(const unsigned char *data, size_t len, int *width, int *
 // interlaced. It runs once per row, immediately after libpng's own
 // transforms have produced 8-bit interleaved RGBA for that row, so the
 // premultiply happens while the row is still hot in cache -- fused into
-// the read pipeline instead of a second full-buffer sweep after
-// png_read_image.
+// the read pipeline instead of a second full-buffer sweep after decoding.
 static void nv_png_premultiply_row(png_structp png_ptr, png_row_infop row_info, png_bytep data) {
 	(void)png_ptr;
 	png_uint_32 width = row_info->width;
@@ -148,7 +147,7 @@ static int nv_png_decode(const unsigned char *data, size_t len, unsigned char *d
 	// revisited/refined across multiple passes -- premultiplying on every
 	// visit would multiply by alpha more than once and darken the pixel.
 	// So for interlaced + has_alpha, skip the hook and fall back to the
-	// single post-png_read_image sweep below, which only runs once per
+	// single post-decode sweep below, which only runs once per
 	// pixel regardless of how many interlace passes touched it.
 	int use_row_transform = has_alpha && num_passes <= 1;
 	if (use_row_transform) {
@@ -170,16 +169,11 @@ static int nv_png_decode(const unsigned char *data, size_t len, unsigned char *d
 		return 6;
 	}
 
-	png_bytep *rows = (png_bytep *)malloc(sizeof(png_bytep) * h);
-	if (rows == NULL) {
-		png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
-		return 5;
+	for (int pass = 0; pass < num_passes; pass++) {
+		for (png_uint_32 y = 0; y < h; y++) {
+			png_read_row(png_ptr, dst + (size_t)y * dst_stride, NULL);
+		}
 	}
-	for (png_uint_32 y = 0; y < h; y++) {
-		rows[y] = dst + y * dst_stride;
-	}
-
-	png_read_image(png_ptr, rows);
 
 	// Ebiten's WritePixels treats *image.RGBA bytes as premultiplied
 	// alpha, so premultiply rather than returning straight alpha.
@@ -210,7 +204,6 @@ static int nv_png_decode(const unsigned char *data, size_t len, unsigned char *d
 	}
 
 	png_read_end(png_ptr, NULL);
-	free(rows);
 	png_destroy_read_struct(&png_ptr, &info_ptr, NULL);
 
 	return 0;
@@ -218,7 +211,7 @@ static int nv_png_decode(const unsigned char *data, size_t len, unsigned char *d
 
 // nv_jpeg_header reads just the JPEG header and reports the source pixel
 // dimensions, so the Go side can compute a contain-fit target size (see
-// containTarget in decode.go) before calling nv_jpeg_pick_scale below.
+// ContainTarget in decode.go) before calling nv_jpeg_pick_scale below.
 static int nv_jpeg_header(const unsigned char *data, size_t len, int *src_w, int *src_h) {
 	tjhandle handle = tjInitDecompress();
 	if (handle == NULL) {
@@ -238,11 +231,11 @@ static int nv_jpeg_header(const unsigned char *data, size_t len, int *src_w, int
 // nv_jpeg_pick_scale picks the smallest libjpeg-turbo DCT scaling factor
 // (from tjGetScalingFactors) whose output still meets target_w/target_h --
 // the contain-fit size the Go side already computed from the caller's Hint
-// via containTarget, not the caller's raw hint -- on both axes, so the Go
+// via ContainTarget, not the caller's raw hint -- on both axes, so the Go
 // side can allocate a destination buffer sized for exactly what
 // nv_jpeg_decode will produce. Falls back to the unscaled 1/1 factor if no
 // smaller factor qualifies (this only happens if target_w/target_h exceed
-// src_w/src_h, which containTarget never produces, so it is a defensive
+// src_w/src_h, which ContainTarget never produces, so it is a defensive
 // fallback rather than an expected path). Unlike nv_jpeg_header, this is a
 // pure lookup over tjGetScalingFactors's static table -- it never touches
 // the compressed JPEG bytes, so it takes no data/len and cannot fail.
@@ -408,7 +401,7 @@ func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, fmt.Errorf("turbojpeg status %d", int(status))
 	}
 
-	targetW, targetH := containTarget(int(srcWidth), int(srcHeight), hint)
+	targetW, targetH := ContainTarget(int(srcWidth), int(srcHeight), hint)
 
 	var outWidth, outHeight C.int
 	C.nv_jpeg_pick_scale(srcWidth, srcHeight, C.int(targetW), C.int(targetH), &outWidth, &outHeight)

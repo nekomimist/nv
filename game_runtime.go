@@ -6,11 +6,16 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-func (g *Game) saveCurrentConfig() {
+func (g *Game) settingsPath() string {
 	if g.configPath != "" {
-		saveConfigToPath(g.config, g.configPath)
-	} else {
-		saveConfig(g.config)
+		return g.configPath
+	}
+	return getConfigPath()
+}
+
+func (g *Game) saveCurrentConfig() {
+	if err := saveConfigToPath(g.config, g.settingsPath()); err != nil {
+		errorKV("config", "config_save_failed", "path", g.settingsPath(), "error", err)
 	}
 }
 
@@ -34,6 +39,7 @@ func (g *Game) ToggleSettings() {
 	if g.showSettings {
 		g.showHelp = false
 		g.pendingConfig = g.config
+		g.settingsSaveFailed = false
 		g.settingsIndex = 0
 		debugKV("config", "settings_open", "selected_index", g.settingsIndex)
 		return
@@ -86,16 +92,15 @@ func (g *Game) SettingsSave() {
 		g.uiController.CommitSettingsInputs()
 	}
 	debugKV("config", "settings_save_begin", "config_path", g.configPath)
-	if g.configPath != "" {
-		saveConfigToPath(g.pendingConfig, g.configPath)
-		res := loadConfigFromPath(g.configPath)
-		g.applyConfigResult(res)
-	} else {
-		saveConfig(g.pendingConfig)
-		res := loadConfig()
-		g.applyConfigResult(res)
+	path := g.settingsPath()
+	if err := saveConfigToPath(g.pendingConfig, path); err != nil {
+		errorKV("config", "config_save_failed", "path", path, "error", err)
+		g.settingsSaveFailed = true
+		return
 	}
 
+	g.applyConfigResult(validatedConfigResult(g.pendingConfig))
+	g.settingsSaveFailed = false
 	g.showSettings = false
 	g.showOverlayMessage("Settings saved")
 	debugKV("config", "settings_save_complete", "config_path", g.configPath)

@@ -305,12 +305,12 @@ func validateConfig(cfg *Config) []string {
 	}
 
 	// Validate aspect ratio threshold
-	if cfg.AspectRatioThreshold <= aspectRatioThresholdBound.min {
+	if cfg.AspectRatioThreshold < aspectRatioThresholdBound.min {
 		cfg.AspectRatioThreshold = aspectRatioThresholdBound.def
 	}
 
 	// Validate font size (minimum 12px for readability)
-	if cfg.FontSize <= fontSizeBound.min {
+	if cfg.FontSize < fontSizeBound.min {
 		cfg.FontSize = fontSizeBound.def
 	}
 
@@ -411,15 +411,17 @@ func loadConfigFromPath(configPath string) ConfigLoadResult {
 		return result
 	}
 
-	backfillBindings(&config)
-	if warnings := validateConfig(&config); len(warnings) > 0 {
-		result.Status = "Warning"
-		result.Warnings = append(result.Warnings, warnings...)
-	}
+	return validatedConfigResult(config)
+}
 
-	// Update the result with the final config
-	result.Config = config
-	return result
+func validatedConfigResult(config Config) ConfigLoadResult {
+	backfillBindings(&config)
+	warnings := validateConfig(&config)
+	status := "OK"
+	if len(warnings) > 0 {
+		status = "Warning"
+	}
+	return ConfigLoadResult{Config: config, Warnings: warnings, Status: status}
 }
 
 // getSortMethodName returns the human-readable name of a sort method
@@ -428,37 +430,81 @@ func getSortMethodName(sortMethod int) string {
 	return strategy.Name()
 }
 
-func saveConfig(config Config) {
-	saveConfigToPath(config, getConfigPath())
+// Follow the final symlink as a normal write would, including links to new files.
+// Renaming directly over that link would detach the user's config from its target.
+func configWriteTarget(path string) (string, os.FileInfo, error) {
+	for range 40 {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return path, nil, nil
+		}
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return path, info, err
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", nil, err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return "", nil, fmt.Errorf("too many symlinks resolving config path %q", path)
 }
 
-func saveConfigToPath(config Config, configPath string) {
-	// Don't save if size is too small
+func saveConfigToPath(config Config, configPath string) error {
 	if config.WindowWidth < minWidth || config.WindowHeight < minHeight {
-		warnKV("config", "config_save_skipped",
-			"reason", "invalid_window_size",
-			"width", config.WindowWidth,
-			"height", config.WindowHeight,
-		)
-		return
+		return fmt.Errorf("invalid window size %dx%d", config.WindowWidth, config.WindowHeight)
 	}
-
-	// Create directory if it doesn't exist
-	configDir := filepath.Dir(configPath)
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		errorKV("config", "config_dir_create_failed", "path", configDir, "error", err)
-		return
-	}
-
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
-		errorKV("config", "config_marshal_failed", "error", err)
-		return
+		return err
 	}
 
-	if err := os.WriteFile(configPath, data, 0644); err != nil {
-		errorKV("config", "config_save_failed", "path", configPath, "error", err)
-	} else {
-		infoKV("config", "config_saved", "path", configPath)
+	configPath, info, err := configWriteTarget(configPath)
+	if err != nil {
+		return err
 	}
+	dir := filepath.Dir(configPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	if info != nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("config path is not a regular file: %s", configPath)
+		}
+		// A writable directory alone should not allow saving over a read-only config.
+		existing, err := os.OpenFile(configPath, os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		if err := existing.Close(); err != nil {
+			return err
+		}
+	}
+
+	tmp, err := os.CreateTemp(dir, ".nv-config-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if info != nil {
+		err = tmp.Chmod(info.Mode().Perm())
+	}
+	if err == nil {
+		_, err = tmp.Write(data)
+	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Rename(tmp.Name(), configPath); err != nil {
+		return err
+	}
+	infoKV("config", "config_saved", "path", configPath)
+	return nil
 }

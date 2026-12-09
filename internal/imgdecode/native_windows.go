@@ -90,7 +90,7 @@ func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
 
 // decodeNativeWIC runs the shared WIC decode pipeline (nv_wic_query_size,
 // then nv_wic_decode_rgba) for PNG and JPEG. hint is resolved to a
-// contain-fit target via containTarget before ever reaching C; WIC only
+// contain-fit target via ContainTarget before ever reaching C; WIC only
 // actually honours that target for JPEG/WebP containers (see
 // supports_native_scaling in wicdecode_windows.cc) -- for PNG the target is
 // silently ignored and the full source size comes back, which is why
@@ -109,13 +109,13 @@ func decodeNativeWIC(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, fmt.Errorf("wic status 0x%x", uint32(status))
 	}
 
-	// containTarget resolves hint -- the box the decoded image will be
+	// ContainTarget resolves hint -- the box the decoded image will be
 	// displayed in -- to the smallest size that fits inside it ("contain"
 	// scaling, see decode.go), preserving aspect ratio. Only re-query WIC
 	// when that target is actually smaller than the source on some axis;
 	// Hint{} (or a hint that doesn't shrink the source) leaves
 	// outWidth/outHeight at the probe result above.
-	if targetW, targetH := containTarget(int(srcWidth), int(srcHeight), hint); targetW != int(srcWidth) || targetH != int(srcHeight) {
+	if targetW, targetH := ContainTarget(int(srcWidth), int(srcHeight), hint); targetW != int(srcWidth) || targetH != int(srcHeight) {
 		status = C.nv_wic_query_size(
 			(*C.uchar)(unsafe.Pointer(&data[0])), C.size_t(len(data)),
 			C.int(targetW), C.int(targetH),

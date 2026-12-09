@@ -492,6 +492,8 @@ func TestGUI_TierFullLandingRemovesTierBudgetEntry(t *testing.T) {
 	})
 
 	imagePath := ImagePath{Path: fixture}
+	manager.SetPaths([]ImagePath{imagePath})
+	manager.SetVisiblePages(0, -1)
 
 	deallocated := false
 	budgetKey := imgCacheKey{path: imagePath.Path, tier: tierBudget}
@@ -508,11 +510,120 @@ func TestGUI_TierFullLandingRemovesTierBudgetEntry(t *testing.T) {
 	if _, ok := manager.cache.Peek(budgetKey); ok {
 		t.Fatal("expected the budget-tier entry to be removed once the full-tier decode landed")
 	}
+	if deallocated {
+		t.Fatal("worker deallocated the visible budget image during refinement")
+	}
+	manager.SetVisiblePages(0, -1)
 	if !deallocated {
-		t.Fatal("expected the removed budget-tier entry to be deallocated")
+		t.Fatal("budget pixels survived the switch to the full image")
 	}
 	if _, ok := manager.cache.Peek(fullKey); !ok {
 		t.Fatal("expected the full-tier entry to be present after processLoadRequest")
+	}
+}
+
+func TestGUI_VisibleSpreadSurvivesEviction(t *testing.T) {
+	m := newDefaultImageManager(1, 0)
+	t.Cleanup(m.StopPreload)
+	pages := []ImagePath{{Path: "left"}, {Path: "right"}, {Path: "preload"}}
+	m.SetPaths(pages)
+	m.SetVisiblePages(0, 1)
+	left, right := testDisplayImage(4, 6), testDisplayImage(4, 6)
+	m.cache.Add(imgCacheKey{"left", tierFull}, left)
+	m.cache.Add(imgCacheKey{"right", tierFull}, right)
+	m.cache.Add(imgCacheKey{"preload", tierFull}, testDisplayImage(4, 6))
+	if m.GetImage(0, imgdecode.Hint{}) != left || m.GetImage(1, imgdecode.Hint{}) != right || left.TileCount() != 1 || right.TileCount() != 1 {
+		t.Fatal("preload evicted a visible page from the spread")
+	}
+	m.SetVisiblePages(2, -1)
+	if left.TileCount() != 0 || right.TileCount() != 0 {
+		t.Fatal("displaced pages survived the move to a new spread")
+	}
+}
+
+func TestGUI_BookModeLoadsUnknownNeighborWhenPreloadIsOff(t *testing.T) {
+	m := newDefaultImageManager(1, 0)
+	t.Cleanup(m.StopPreload)
+	paths := []ImagePath{{Path: "one"}, {Path: "two"}}
+	m.SetPaths(paths)
+	m.SetVisiblePages(0, -1)
+	portrait := testDisplayImage(60, 100)
+	m.publishLoadResult(loadRequest{path: paths[0], cacheKey: imgCacheKey{"one", tierFull}}, portrait, nil)
+	g := &Game{imageManager: m, config: defaultConfig(), bookMode: true, zoomState: NewZoomState()}
+	g.calculateDisplayContent()
+	if g.displayContent.Metadata.ActualImages != 1 || len(m.loadRequests) != 1 {
+		t.Fatal("provisional single page failed to request the unknown neighbor")
+	}
+	req := <-m.loadRequests
+	if req.path != paths[1] {
+		t.Fatalf("requested %v, want neighbor", req.path)
+	}
+	neighbor := testDisplayImage(60, 100)
+	m.publishLoadResult(req, neighbor, nil)
+	g.calculateDisplayContent()
+	if g.displayContent.LeftImage != portrait || g.displayContent.RightImage != neighbor || len(m.loadRequests) != 0 {
+		t.Fatal("matching neighbor did not complete the spread with a one-entry cache")
+	}
+}
+
+func TestGUI_RefinementUsesContainedSizeAndRetriesAfterQueueFills(t *testing.T) {
+	m := newDefaultImageManager(1, 0)
+	t.Cleanup(m.StopPreload)
+	path := ImagePath{Path: "portrait.jpg"}
+	m.SetPaths([]ImagePath{path})
+	img := &reducedDisplayImage{DisplayImage: testDisplayImage(450, 675), sourceBounds: image.Rect(0, 0, 1200, 1800)}
+	m.cache.Add(imgCacheKey{path.Path, tierBudget}, img)
+	m.GetImage(0, imgdecode.Hint{MaxWidth: 800, MaxHeight: 600})
+	if len(m.refineRequests) != 0 {
+		t.Fatal("fit-window escalated a sufficient portrait decode")
+	}
+	for len(m.refineRequests) < cap(m.refineRequests) {
+		m.refineRequests <- loadRequest{generation: m.generation + 1}
+	}
+	m.GetImage(0, imgdecode.Hint{})
+	m.processLoadRequest(<-m.refineRequests)
+	if !m.ConsumeAsyncRefresh() {
+		t.Fatal("queue space became available without waking the display")
+	}
+	m.GetImage(0, imgdecode.Hint{})
+	if _, ok := m.inflight[imgCacheKey{path.Path, tierFull}]; !ok {
+		t.Fatal("manual zoom did not retry the full-resolution request")
+	}
+}
+
+func TestGUI_ReopenRetriesFailedPathAndIgnoresOldRequests(t *testing.T) {
+	m := newDefaultImageManager(1, 0)
+	t.Cleanup(m.StopPreload)
+	path := ImagePath{Path: filepath.Join(t.TempDir(), "page.png")}
+	pages := []ImagePath{path}
+	m.SetPaths(pages)
+	m.GetImage(0, imgdecode.Hint{})
+	old := <-m.loadRequests
+	m.processLoadRequest(old)
+	if _, failed := displayImageFailure(m.GetImage(0, imgdecode.Hint{})); !failed {
+		t.Fatal("expected a cached load failure")
+	}
+
+	copyFileForTest(t, requireFixture(t, filepath.Join("test_images", "debian-logo.png")), path.Path)
+	m.SetPaths(pages)
+	if _, failed := displayImageFailure(m.GetImage(0, imgdecode.Hint{})); !failed {
+		t.Fatal("sorting discarded the cache")
+	}
+	m.ReopenPaths(pages)
+	if m.SourceSize(0) != (image.Point{}) || m.GetImage(0, imgdecode.Hint{}) != m.loadingPlaceholder {
+		t.Fatal("explicit reopen retained the old entry")
+	}
+	m.processLoadRequest(old)
+	stalePixels := testDisplayImage(4, 4)
+	if m.publishLoadResult(old, stalePixels, nil) || stalePixels.TileCount() != 0 {
+		t.Fatal("an old decode completing after reopen retained stale pixels")
+	}
+	if m.cache.Len() != 0 || len(m.inflight) != 1 {
+		t.Fatal("stale request affected the new collection")
+	}
+	m.processLoadRequest(<-m.loadRequests)
+	if img := m.GetImage(0, imgdecode.Hint{}); img.TileCount() == 0 || img == m.loadingPlaceholder || m.SourceSize(0) != img.SourceBounds().Size() {
+		t.Fatal("reopen did not decode the replacement file")
 	}
 }
 
@@ -537,9 +648,9 @@ func TestGUI_EnsureResolutionNoopWhenAlreadyMaximal(t *testing.T) {
 	if got := len(manager.refineRequests); got != 0 {
 		t.Fatalf("refineRequests queued = %d, want 0 (SourceBounds() == Bounds() must suppress escalation)", got)
 	}
-	manager.fullRequestedMu.Lock()
+	manager.mu.Lock()
 	_, requested := manager.fullRequested[path.Path]
-	manager.fullRequestedMu.Unlock()
+	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected fullRequested to remain unset when nothing was escalated")
 	}
@@ -554,7 +665,7 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 	// A path that does not exist on disk: any refinement the worker
 	// happens to dequeue while this test runs will fail to decode, and a
 	// failed refinement must not clear the fullRequested guard (only
-	// eviction does) -- see processLoadRequest and clearFullRequested.
+	// eviction does) -- see processLoadRequest.
 	path := ImagePath{Path: "reduced-repeat.png"}
 	manager.SetPaths([]ImagePath{path})
 
@@ -567,21 +678,21 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 	hint := imgdecode.Hint{MaxWidth: 400, MaxHeight: 300}
 
 	manager.EnsureResolution(0, hint)
-	manager.fullRequestedMu.Lock()
+	manager.mu.Lock()
 	_, requestedAfterFirst := manager.fullRequested[path.Path]
-	manager.fullRequestedMu.Unlock()
+	manager.mu.Unlock()
 	if !requestedAfterFirst {
 		t.Fatal("expected fullRequested to be set after the first EnsureResolution call")
 	}
 
-	// requestFullResolution checks fullRequested before ever touching the
+	// ensureResolution checks fullRequested before ever touching the
 	// refine queue, so repeated calls must not re-arm it.
 	manager.EnsureResolution(0, hint)
 	manager.EnsureResolution(0, hint)
 
-	manager.fullRequestedMu.Lock()
+	manager.mu.Lock()
 	_, stillRequested := manager.fullRequested[path.Path]
-	manager.fullRequestedMu.Unlock()
+	manager.mu.Unlock()
 	if !stillRequested {
 		t.Fatal("expected fullRequested guard to remain set across repeated EnsureResolution calls")
 	}
@@ -926,9 +1037,9 @@ func TestGUI_CheckDecodeBudgetRequestsRefinementWhenZoomedPastDecodedSize(t *tes
 
 	g.checkDecodeBudget()
 
-	manager.fullRequestedMu.Lock()
+	manager.mu.Lock()
 	_, requested := manager.fullRequested[path.Path]
-	manager.fullRequestedMu.Unlock()
+	manager.mu.Unlock()
 	if !requested {
 		t.Fatal("expected checkDecodeBudget to request a full-resolution refinement when zoomed past the decoded size")
 	}
@@ -963,9 +1074,9 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementWhenNotYetZoomedPastDecodedSize(t *
 
 	g.checkDecodeBudget()
 
-	manager.fullRequestedMu.Lock()
+	manager.mu.Lock()
 	_, requested := manager.fullRequested[path.Path]
-	manager.fullRequestedMu.Unlock()
+	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected checkDecodeBudget not to request a refinement while still drawn within the decoded size")
 	}
@@ -997,19 +1108,16 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementAtSourceResolution(t *testing.T) {
 
 	g.checkDecodeBudget()
 
-	manager.fullRequestedMu.Lock()
+	manager.mu.Lock()
 	_, requested := manager.fullRequested[path.Path]
-	manager.fullRequestedMu.Unlock()
+	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected checkDecodeBudget not to request a refinement when no higher-resolution decode exists")
 	}
 }
 
-// TestGUI_PageMetricsAtUsesSingleSlotBudget confirms pageMetricsAt threads
-// decodeBudgetForSlot(false) through to GetImage instead of an unconstrained
-// (always-full-resolution) hint.
-func TestGUI_PageMetricsAtUsesSingleSlotBudget(t *testing.T) {
-	images := []DisplayImage{testDisplayImage(200, 100)}
+func TestGUI_PageMetricsUsesSourceSizeWithoutLoading(t *testing.T) {
+	images := []DisplayImage{&reducedDisplayImage{DisplayImage: testDisplayImage(20, 10), sourceBounds: image.Rect(0, 0, 200, 100)}}
 	manager := &stubImageManager{
 		paths:  []ImagePath{{Path: "solo.png"}},
 		images: images,
@@ -1026,14 +1134,8 @@ func TestGUI_PageMetricsAtUsesSingleSlotBudget(t *testing.T) {
 	if metrics.Width != 200 || metrics.Height != 100 {
 		t.Fatalf("pageMetricsAt() = %+v, want the stub image's own bounds", metrics)
 	}
-	if len(manager.getImageHints) != 1 {
-		t.Fatalf("GetImage called %d times, want 1", len(manager.getImageHints))
-	}
-
-	deviceScale := ebiten.Monitor().DeviceScaleFactor()
-	want := decodeBudgetHint(ZoomModeFitWindow, 1200, 800, deviceScale, false)
-	if manager.getImageHints[0] != want {
-		t.Fatalf("pageMetricsAt hint = %+v, want single-slot budget %+v", manager.getImageHints[0], want)
+	if len(manager.getImageHints) != 0 {
+		t.Fatalf("pageMetricsAt caused %d image loads", len(manager.getImageHints))
 	}
 }
 
@@ -1065,13 +1167,9 @@ func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 		t.Fatalf("expected a book-mode spread, got %+v", g.displayContent)
 	}
 
-	// Both navlogic.PlanDisplay (spread-pairing probes) and
-	// logDisplayPlan's debug decision logging also call pageMetricsAt
-	// (single-slot budget) around the two displayImageAt calls this test
-	// cares about, so getImageHints holds more than just those two. Instead
-	// of relying on position, just confirm the book-slot budget was
-	// actually requested (for both LeftIndex and RightIndex) somewhere in
-	// the sequence.
+	if len(manager.getImageHints) != 2 {
+		t.Fatalf("GetImage hints = %v, want one per displayed page", manager.getImageHints)
+	}
 	deviceScale := ebiten.Monitor().DeviceScaleFactor()
 	wantHint := decodeBudgetHint(ZoomModeFitWidth, 1600, 900, deviceScale, true)
 	count := 0

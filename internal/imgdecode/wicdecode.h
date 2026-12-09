@@ -11,7 +11,7 @@ extern "C" {
 // image's source pixel dimensions and, when target_w/target_h request a
 // reduced size, the target dimensions nv_wic_decode_rgba should be called
 // with -- without copying any pixels. target_w/target_h are expected to
-// already be a contain-fit box (see containTarget in decode.go, on the Go
+// already be a contain-fit box (see ContainTarget in decode.go, on the Go
 // side): the smallest size that still fits inside the caller's requested
 // display box while preserving aspect ratio, not the raw display box
 // itself. Passing target_w == target_h == 0 -- the "probe" call the Go side

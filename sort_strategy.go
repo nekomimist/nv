@@ -10,6 +10,7 @@ import (
 type SortStrategy interface {
 	// Sort returns a new sorted slice without modifying the original
 	Sort(images []ImagePath) []ImagePath
+	SortInPlace(images []ImagePath)
 	// Name returns the human-readable name of the strategy
 	Name() string
 	// ID returns the numeric identifier for config storage
@@ -20,19 +21,15 @@ type SortStrategy interface {
 type NaturalSortStrategy struct{}
 
 func (s *NaturalSortStrategy) Sort(images []ImagePath) []ImagePath {
-	if len(images) == 0 {
-		return []ImagePath{}
-	}
-
-	// Create a copy to avoid modifying the original
-	result := make([]ImagePath, len(images))
-	copy(result, images)
-
-	sort.Slice(result, func(i, j int) bool {
-		return natural.Less(result[i].Path, result[j].Path)
-	})
-
+	result := append([]ImagePath{}, images...)
+	s.SortInPlace(result)
 	return result
+}
+
+func (s *NaturalSortStrategy) SortInPlace(images []ImagePath) {
+	sort.Slice(images, func(i, j int) bool {
+		return natural.Less(images[i].Path, images[j].Path)
+	})
 }
 
 func (s *NaturalSortStrategy) Name() string {
@@ -47,19 +44,15 @@ func (s *NaturalSortStrategy) ID() int {
 type SimpleSortStrategy struct{}
 
 func (s *SimpleSortStrategy) Sort(images []ImagePath) []ImagePath {
-	if len(images) == 0 {
-		return []ImagePath{}
-	}
-
-	// Create a copy to avoid modifying the original
-	result := make([]ImagePath, len(images))
-	copy(result, images)
-
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].Path < result[j].Path
-	})
-
+	result := append([]ImagePath{}, images...)
+	s.SortInPlace(result)
 	return result
+}
+
+func (s *SimpleSortStrategy) SortInPlace(images []ImagePath) {
+	sort.Slice(images, func(i, j int) bool {
+		return images[i].Path < images[j].Path
+	})
 }
 
 func (s *SimpleSortStrategy) Name() string {
@@ -74,16 +67,10 @@ func (s *SimpleSortStrategy) ID() int {
 type EntryOrderSortStrategy struct{}
 
 func (s *EntryOrderSortStrategy) Sort(images []ImagePath) []ImagePath {
-	if len(images) == 0 {
-		return []ImagePath{}
-	}
-
-	// Create a copy to avoid modifying the original
-	result := make([]ImagePath, len(images))
-	copy(result, images)
-
-	return result
+	return append([]ImagePath{}, images...)
 }
+
+func (s *EntryOrderSortStrategy) SortInPlace(images []ImagePath) {}
 
 func (s *EntryOrderSortStrategy) Name() string {
 	return "Entry Order"

@@ -351,12 +351,15 @@ func (pm *PreloadManager) processPreloadRequest(req PreloadRequest) {
 
 // calculatePreloadIndices calculates which image indices to preload
 func (pm *PreloadManager) calculatePreloadIndices(currentIdx int, direction NavigationDirection, pathsCount int) []int {
+	pm.mu.RLock()
+	limit := pm.maxPreload
+	pm.mu.RUnlock()
 	var indices []int
 
 	switch direction {
 	case NavigationForward:
 		// Preload forward
-		for i := 1; i <= pm.maxPreload; i++ {
+		for i := 1; i <= limit; i++ {
 			idx := currentIdx + i
 			if idx < pathsCount {
 				indices = append(indices, idx)
@@ -364,7 +367,7 @@ func (pm *PreloadManager) calculatePreloadIndices(currentIdx int, direction Navi
 		}
 	case NavigationBackward:
 		// Preload backward
-		for i := 1; i <= pm.maxPreload; i++ {
+		for i := 1; i <= limit; i++ {
 			idx := currentIdx - i
 			if idx >= 0 {
 				indices = append(indices, idx)
@@ -372,7 +375,7 @@ func (pm *PreloadManager) calculatePreloadIndices(currentIdx int, direction Navi
 		}
 	case NavigationJump:
 		// Preload both directions from jump point
-		half := pm.maxPreload / 2
+		half := limit / 2
 
 		// Forward
 		for i := 1; i <= half; i++ {
@@ -396,51 +399,32 @@ func (pm *PreloadManager) calculatePreloadIndices(currentIdx int, direction Navi
 
 // preloadImage loads a single image into cache if not already cached
 func (pm *PreloadManager) preloadImage(idx int) {
-	if idx < 0 || idx >= pm.imageManager.GetPathsCount() {
+	m := pm.imageManager
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if idx < 0 || idx >= len(m.paths) {
 		return
 	}
-
-	imagePath, ok := pm.imageManager.getPath(idx)
-	if !ok {
+	path := m.paths[idx]
+	if _, ok := m.cachedImage(imgCacheKey{path.Path, tierFull}); ok {
 		return
 	}
-	// Preload at the same budget the display path uses, so a page that is
-	// preloaded and then navigated to is decoded once, not once per tier.
-	hint := pm.imageManager.decodeBudget()
-	tier := requestTier(hint)
-	cacheKey := imgCacheKey{path: imagePath.Path, tier: tier}
-
-	// A full-resolution entry satisfies any budget, so treat it as cached
-	// too rather than decoding a smaller duplicate of something we already
-	// hold at better quality.
-	if _, ok := pm.imageManager.cache.Get(imgCacheKey{path: imagePath.Path, tier: tierFull}); ok {
-		debugKV("cache", "preload_skip", "reason", "already_cached", "idx", idx, "path", cacheKey.path)
-		return
-	}
-	if _, ok := pm.imageManager.cache.Get(cacheKey); ok {
-		debugKV("cache", "preload_skip", "reason", "already_cached", "idx", idx, "path", cacheKey.path)
-		return // Already cached
-	}
-
-	pm.imageManager.requestPreload(imagePath, tier, hint)
-	pm.updateQueueSize(len(pm.imageManager.preloadRequests))
+	m.enqueueLoadRequest(path, requestTier(m.displayBudget), m.displayBudget, loadSourcePreload)
 }
 
 // ImageManager interface for managing image loading and caching
 type ImageManager interface {
 	GetImage(idx int, hint imgdecode.Hint) DisplayImage
 	GetBookModeImages(idx int, rightToLeft bool, leftHint, rightHint imgdecode.Hint) (DisplayImage, DisplayImage)
-	// EnsureResolution is the write-trigger counterpart to GetImage's read
-	// path: it queues a full-resolution refinement when the cached image
-	// for idx falls short of hint and a better decode actually exists. It
-	// is deliberately separate from GetImage (which never blocks on or
-	// queues a refinement itself beyond its normal cache-miss load) and is
-	// safe to call every frame.
+	// EnsureResolution schedules a refinement when the displayed pixels are insufficient.
 	EnsureResolution(idx int, hint imgdecode.Hint)
 	// SetDecodeBudget publishes the box images are currently displayed in
 	// so preloading decodes at the same size the display path asks for.
 	SetDecodeBudget(hint imgdecode.Hint)
 	GetPath(idx int) (ImagePath, bool)
+	SourceSize(idx int) image.Point
+	SetVisiblePages(left, right int)
+	ReopenPaths(paths []ImagePath)
 	SetPaths(paths []ImagePath)
 	GetPathsCount() int
 	StartPreload(currentIdx int, direction NavigationDirection)
@@ -497,9 +481,15 @@ func (k loadSourceKind) String() string {
 
 // DefaultImageManager implements ImageManager
 type DefaultImageManager struct {
-	paths []ImagePath
-	cache *lru.Cache[imgCacheKey, DisplayImage]
-	mu    sync.RWMutex
+	paths            []ImagePath
+	generation       uint64
+	retryOnDequeue   bool
+	workerGeneration uint64 // owned by the decode worker
+	sourceSizes      map[string]image.Point
+	visiblePaths     [2]string
+	evictedVisible   map[imgCacheKey]DisplayImage
+	cache            *lru.Cache[imgCacheKey, DisplayImage]
+	mu               sync.RWMutex
 	// displayBudget is the box the viewer currently shows images in,
 	// published by SetDecodeBudget and read by the preload goroutine.
 	// Guarded by mu.
@@ -514,17 +504,14 @@ type DefaultImageManager struct {
 	// preload work.
 	refineRequests chan loadRequest
 	inflight       map[imgCacheKey]struct{}
-	inflightMu     sync.Mutex
 	// fullRequested guards against refinement request storms: once a
 	// path's tierFull load has been requested there is nothing more to
 	// escalate to (tierFull is a single maximal target), so further
 	// EnsureResolution calls for that path are no-ops until its cache
 	// entries are evicted (see the cache's onEvicted callback).
 	fullRequested      map[string]struct{}
-	fullRequestedMu    sync.Mutex
 	loadCtx            context.Context
 	loadCancel         context.CancelFunc
-	loadWorkerOnce     sync.Once
 	loadingPlaceholder DisplayImage
 	asyncRefresh       atomic.Bool
 	// archiveCache is owned exclusively by asyncLoadWorker; see the
@@ -533,8 +520,9 @@ type DefaultImageManager struct {
 }
 
 type loadRequest struct {
-	path     ImagePath
-	cacheKey imgCacheKey
+	generation uint64
+	path       ImagePath
+	cacheKey   imgCacheKey
 	// hint is the exact imgdecode.Hint the decoder should target. It is
 	// always imgdecode.Hint{} (unconstrained) for a tierFull request --
 	// tierFull is the single maximal target regardless of whatever hint (if
@@ -557,48 +545,31 @@ type loadTimings struct {
 	upload time.Duration
 }
 
-// newManagedCache creates the tiered image LRU cache with an eviction
-// callback that deallocates the evicted DisplayImage and clears the owning
-// manager's "full resolution already requested" guard for that path (see
-// DefaultImageManager.fullRequested). The cache must exist before the
-// DefaultImageManager does (it's one of the struct's fields), so the
-// callback closes over managerRef and reads through it lazily; callers
-// fill *managerRef in immediately after construction, before any Add/Get
-// can trigger an eviction.
-func newManagedCache(cacheSize int, managerRef **DefaultImageManager) *lru.Cache[imgCacheKey, DisplayImage] {
-	onEvict := func(key imgCacheKey, img DisplayImage) {
-		if img != nil {
-			img.Deallocate()
-		}
-		if m := *managerRef; m != nil {
-			m.clearFullRequested(key.path)
-		}
+// The caller holds mu for every cache mutation, including this callback.
+func (m *DefaultImageManager) onEvict(key imgCacheKey, img DisplayImage) {
+	if key.path == m.visiblePaths[0] || key.path == m.visiblePaths[1] {
+		m.evictedVisible[key] = img
+		return
 	}
-	cache, err := lru.NewWithEvict[imgCacheKey, DisplayImage](cacheSize, onEvict)
-	if err != nil {
-		errorKV("cache", "cache_create_failed", "requested_size", cacheSize, "error", err)
-		cache, _ = lru.NewWithEvict[imgCacheKey, DisplayImage](16, onEvict)
-	}
-	return cache
+	delete(m.fullRequested, key.path)
+	img.Deallocate()
 }
 
 // NewImageManager creates a new DefaultImageManager
 func NewImageManager(cacheSize int) ImageManager {
-	var manager *DefaultImageManager
-	cache := newManagedCache(cacheSize, &manager)
-	manager = newDefaultImageManager(cache, 0)
+	manager := newDefaultImageManager(cacheSize, 0)
+	go manager.asyncLoadWorker()
 	return manager
 }
 
 // NewImageManagerWithPreload creates a new DefaultImageManager with preload configuration
 func NewImageManagerWithPreload(cacheSize int, preloadCount int, preloadEnabled bool) ImageManager {
-	var manager *DefaultImageManager
-	cache := newManagedCache(cacheSize, &manager)
-	manager = newDefaultImageManager(cache, preloadCount)
+	manager := newDefaultImageManager(cacheSize, preloadCount)
 
 	// Initialize preload manager with configuration
 	manager.preloadManager = NewPreloadManager(manager, preloadCount)
 	manager.preloadManager.SetEnabled(preloadEnabled)
+	go manager.asyncLoadWorker()
 
 	return manager
 }
@@ -632,14 +603,15 @@ func preloadQueueCapacity(preloadCount int) int {
 // queue-full skip) rather than accumulate.
 const refineQueueCapacity = 4
 
-func newDefaultImageManager(cache *lru.Cache[imgCacheKey, DisplayImage], preloadCount int) *DefaultImageManager {
+func newDefaultImageManager(cacheSize, preloadCount int) *DefaultImageManager {
 	loadCtx, loadCancel := context.WithCancel(context.Background())
 	manager := &DefaultImageManager{
 		paths:              []ImagePath{},
-		cache:              cache,
 		loadRequests:       make(chan loadRequest, 8),
 		preloadRequests:    make(chan loadRequest, preloadQueueCapacity(preloadCount)),
 		refineRequests:     make(chan loadRequest, refineQueueCapacity),
+		sourceSizes:        make(map[string]image.Point),
+		evictedVisible:     make(map[imgCacheKey]DisplayImage),
 		inflight:           make(map[imgCacheKey]struct{}),
 		fullRequested:      make(map[string]struct{}),
 		loadCtx:            loadCtx,
@@ -647,7 +619,12 @@ func newDefaultImageManager(cache *lru.Cache[imgCacheKey, DisplayImage], preload
 		loadingPlaceholder: createLoadingPlaceholder(),
 		archiveCache:       newArchiveHandleCache(),
 	}
-	manager.startLoadWorker()
+	cache, err := lru.NewWithEvict(cacheSize, manager.onEvict)
+	if err != nil {
+		errorKV("cache", "cache_create_failed", "requested_size", cacheSize, "error", err)
+		cache, _ = lru.NewWithEvict(cacheSizeBound.def, manager.onEvict)
+	}
+	manager.cache = cache
 	return manager
 }
 
@@ -658,12 +635,6 @@ func (m *DefaultImageManager) SetMaxImageDimension(limit int) {
 		limit = 0
 	}
 	m.maxImageDimension.Store(int64(limit))
-}
-
-func (m *DefaultImageManager) startLoadWorker() {
-	m.loadWorkerOnce.Do(func() {
-		go m.asyncLoadWorker()
-	})
 }
 
 // asyncLoadWorker drains loadRequests, preloadRequests, and refineRequests
@@ -713,12 +684,20 @@ func (m *DefaultImageManager) asyncLoadWorker() {
 
 func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
 	start := time.Now()
-	defer func() {
-		m.inflightMu.Lock()
-		delete(m.inflight, req.cacheKey)
-		m.inflightMu.Unlock()
-	}()
-
+	m.mu.Lock()
+	if m.retryOnDequeue {
+		m.asyncRefresh.Store(true)
+		m.retryOnDequeue = false
+	}
+	current := req.generation == m.generation
+	m.mu.Unlock()
+	if !current {
+		return
+	}
+	if req.generation != m.workerGeneration {
+		m.archiveCache.closeAll()
+		m.workerGeneration = req.generation
+	}
 	img, timings, err := m.loadImage(req.path, req.hint)
 	if err != nil {
 		errorKV("cache", "cache_load_failed",
@@ -728,34 +707,14 @@ func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
 			"error", err,
 			"total_ms", formatMillis(time.Since(start)),
 		)
-		// A refinement is optional: if its budget-tier source is still
-		// usable, retain that image and only log the failed upgrade. Adding a
-		// failure entry could otherwise evict the working image when the
-		// configured cache size is one.
-		if req.source == loadSourceRefine {
-			if budget, ok := m.cache.Peek(imgCacheKey{path: req.cacheKey.path, tier: tierBudget}); ok {
-				if _, failed := displayImageFailure(budget); !failed {
-					return
-				}
-			}
-		}
-		m.cache.Add(req.cacheKey, newFailedDisplayImage(req.path.Path, err))
-		m.asyncRefresh.Store(true)
-		m.recordPreloadResult(req.source == loadSourcePreload, false)
+	}
+	if !m.publishLoadResult(req, img, err) {
 		return
 	}
-
-	m.cache.Add(req.cacheKey, img)
-	if req.cacheKey.tier == tierFull {
-		// A full-resolution decode landed: drop the now-redundant budget
-		// entry (if any) for the same path so steady-state cache usage
-		// stays at one entry per path. The evict callback deallocates it.
-		// This only runs on success -- a failed refinement must never
-		// evict a working budget-tier image out from under the reader.
-		m.cache.Remove(imgCacheKey{path: req.cacheKey.path, tier: tierBudget})
+	m.recordPreloadResult(req.source == loadSourcePreload, err == nil)
+	if err != nil {
+		return
 	}
-	m.asyncRefresh.Store(true)
-	m.recordPreloadResult(req.source == loadSourcePreload, true)
 
 	if debugMode {
 		var mem runtime.MemStats
@@ -783,20 +742,43 @@ func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
 	)
 }
 
+// publishLoadResult commits a worker result only to the collection that requested it.
+func (m *DefaultImageManager) publishLoadResult(req loadRequest, img DisplayImage, err error) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if req.generation != m.generation {
+		if img != nil {
+			img.Deallocate()
+		}
+		return false
+	}
+	delete(m.inflight, req.cacheKey)
+	budgetKey := imgCacheKey{req.path.Path, tierBudget}
+	if err != nil {
+		if req.source == loadSourceRefine {
+			if budget, ok := m.cachedImage(budgetKey); ok {
+				if _, failed := displayImageFailure(budget); !failed {
+					return false
+				}
+			}
+		}
+		img = newFailedDisplayImage(req.path.Path, err)
+	}
+	m.sourceSizes[req.path.Path] = img.SourceBounds().Size()
+	m.cache.Add(req.cacheKey, img)
+	if err == nil && req.cacheKey.tier == tierFull {
+		m.cache.Remove(budgetKey)
+	}
+	m.asyncRefresh.Store(true)
+	return true
+}
+
 // formatMillis formats a duration as milliseconds with a fixed two-decimal
 // precision for log output. It's a plain string (not a bare float) so the
 // value round-trips through formatLogValue exactly as written here, rather
 // than through strconv.FormatFloat's shortest-round-trip formatting.
 func formatMillis(d time.Duration) string {
 	return strconv.FormatFloat(float64(d.Nanoseconds())/1e6, 'f', 2, 64)
-}
-
-func (m *DefaultImageManager) requestAsyncLoad(imagePath ImagePath, tier resTier, hint imgdecode.Hint) {
-	m.enqueueLoadRequest(imagePath, tier, hint, loadSourceAsync)
-}
-
-func (m *DefaultImageManager) requestPreload(imagePath ImagePath, tier resTier, hint imgdecode.Hint) {
-	m.enqueueLoadRequest(imagePath, tier, hint, loadSourcePreload)
 }
 
 // SetDecodeBudget records the box the viewer is currently displaying images
@@ -809,12 +791,6 @@ func (m *DefaultImageManager) SetDecodeBudget(hint imgdecode.Hint) {
 	m.mu.Lock()
 	m.displayBudget = hint
 	m.mu.Unlock()
-}
-
-func (m *DefaultImageManager) decodeBudget() imgdecode.Hint {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.displayBudget
 }
 
 // queueFor picks the channel (and its debug name) a request of kind should
@@ -831,38 +807,35 @@ func (m *DefaultImageManager) queueFor(kind loadSourceKind) (chan loadRequest, s
 	}
 }
 
-func (m *DefaultImageManager) enqueueLoadRequest(imagePath ImagePath, tier resTier, hint imgdecode.Hint, kind loadSourceKind) {
+func (m *DefaultImageManager) enqueueLoadRequest(imagePath ImagePath, tier resTier, hint imgdecode.Hint, kind loadSourceKind) bool {
 	cacheKey := imgCacheKey{path: imagePath.Path, tier: tier}
-	if _, ok := m.cache.Get(cacheKey); ok {
+	if _, ok := m.cachedImage(cacheKey); ok {
 		debugKV("cache", "cache_enqueue_skip",
 			"path", cacheKey.path,
 			"tier", cacheKey.tier,
 			"source", kind,
 			"reason", "already_cached",
 		)
-		return
+		return true
 	}
 
-	m.inflightMu.Lock()
 	if _, exists := m.inflight[cacheKey]; exists {
-		m.inflightMu.Unlock()
 		debugKV("cache", "cache_enqueue_skip",
 			"path", cacheKey.path,
 			"tier", cacheKey.tier,
 			"source", kind,
 			"reason", "already_inflight",
 		)
-		return
+		return true
 	}
 	m.inflight[cacheKey] = struct{}{}
-	m.inflightMu.Unlock()
 
-	req := loadRequest{path: imagePath, cacheKey: cacheKey, hint: hint, source: kind}
+	req := loadRequest{generation: m.generation, path: imagePath, cacheKey: cacheKey, hint: hint, source: kind}
 	queue, queueName := m.queueFor(kind)
 
 	select {
 	case <-m.loadCtx.Done():
-		m.clearInflight(cacheKey)
+		delete(m.inflight, cacheKey)
 		debugKV("cache", "cache_enqueue_skip",
 			"path", cacheKey.path,
 			"tier", cacheKey.tier,
@@ -878,8 +851,12 @@ func (m *DefaultImageManager) enqueueLoadRequest(imagePath ImagePath, tier resTi
 			"queue", queueName,
 			"queue_len", len(queue),
 		)
+		return true
 	default:
-		m.clearInflight(cacheKey)
+		delete(m.inflight, cacheKey)
+		if kind != loadSourcePreload {
+			m.retryOnDequeue = true
+		}
 		debugKV("cache", "cache_enqueue_skip",
 			"path", cacheKey.path,
 			"tier", cacheKey.tier,
@@ -888,12 +865,7 @@ func (m *DefaultImageManager) enqueueLoadRequest(imagePath ImagePath, tier resTi
 			"reason", "queue_full",
 		)
 	}
-}
-
-func (m *DefaultImageManager) clearInflight(cacheKey imgCacheKey) {
-	m.inflightMu.Lock()
-	delete(m.inflight, cacheKey)
-	m.inflightMu.Unlock()
+	return false
 }
 
 func (m *DefaultImageManager) updatePreloadQueueSize() {
@@ -908,16 +880,6 @@ func (m *DefaultImageManager) recordPreloadResult(preload bool, success bool) {
 		return
 	}
 	m.preloadManager.recordResult(success, len(m.preloadRequests))
-}
-
-// clearFullRequested drops path's "full resolution already requested"
-// guard. It runs from the cache's onEvicted callback, so once every entry
-// for a path has left the cache, a future EnsureResolution call is free to
-// request tierFull again from scratch.
-func (m *DefaultImageManager) clearFullRequested(path string) {
-	m.fullRequestedMu.Lock()
-	delete(m.fullRequested, path)
-	m.fullRequestedMu.Unlock()
 }
 
 func createLoadingPlaceholder() DisplayImage {
@@ -998,6 +960,7 @@ func (m *DefaultImageManager) GetPath(idx int) (ImagePath, bool) {
 func (m *DefaultImageManager) GetBookModeImages(idx int, rightToLeft bool, leftHint, rightHint imgdecode.Hint) (DisplayImage, DisplayImage) {
 	var leftImg, rightImg DisplayImage
 
+	m.SetVisiblePages(idx, idx+1)
 	if rightToLeft {
 		// Right-to-left reading (Japanese manga style): [next][current]
 		leftImg = m.GetImage(idx+1, leftHint) // Next image on left
@@ -1026,17 +989,16 @@ func requestTier(hint imgdecode.Hint) resTier {
 }
 
 func (m *DefaultImageManager) GetImage(idx int, hint imgdecode.Hint) DisplayImage {
-	m.mu.RLock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if idx < 0 || idx >= len(m.paths) {
-		m.mu.RUnlock()
 		return nil
 	}
 	imagePath := m.paths[idx]
-	m.mu.RUnlock()
 
 	// Prefer usable pixels across tiers. In particular, a failed
 	// full-resolution refinement must not hide a working budget decode.
-	fullImg, fullOK := m.cache.Get(imgCacheKey{path: imagePath.Path, tier: tierFull})
+	fullImg, fullOK := m.cachedImage(imgCacheKey{path: imagePath.Path, tier: tierFull})
 	if fullOK {
 		if _, failed := displayImageFailure(fullImg); !failed {
 			return fullImg
@@ -1048,10 +1010,10 @@ func (m *DefaultImageManager) GetImage(idx int, hint imgdecode.Hint) DisplayImag
 	// placeholder when real pixels exist. Whether it's actually too small
 	// is EnsureResolution's decision (the write-triggered path), queued
 	// here as a side effect but not blocking this read.
-	budgetImg, budgetOK := m.cache.Get(imgCacheKey{path: imagePath.Path, tier: tierBudget})
+	budgetImg, budgetOK := m.cachedImage(imgCacheKey{path: imagePath.Path, tier: tierBudget})
 	if budgetOK {
 		if _, failed := displayImageFailure(budgetImg); !failed {
-			m.EnsureResolution(idx, hint)
+			m.ensureResolution(imagePath, budgetImg, hint)
 			return budgetImg
 		}
 	}
@@ -1066,81 +1028,103 @@ func (m *DefaultImageManager) GetImage(idx int, hint imgdecode.Hint) DisplayImag
 	}
 
 	debugKV("cache", "cache_lookup_miss", "idx", idx, "path", imagePath.Path)
-	m.startLoadWorker()
-	m.requestAsyncLoad(imagePath, requestTier(hint), hint)
+	m.enqueueLoadRequest(imagePath, requestTier(hint), hint, loadSourceAsync)
 	return m.loadingPlaceholder
 }
 
-// sufficientForHint reports whether an already-decoded image's bounds meet
-// hint's requested display box. A zero field in hint (imgdecode.Hint's
-// documented "no limit" zero value) is always satisfied on that axis.
-func sufficientForHint(bounds image.Rectangle, hint imgdecode.Hint) bool {
-	if hint.MaxWidth > 0 && bounds.Dx() < hint.MaxWidth {
-		return false
+// cachedImage also finds visible pages displaced by preloading or a small LRU.
+func (m *DefaultImageManager) cachedImage(key imgCacheKey) (DisplayImage, bool) {
+	if img, ok := m.cache.Get(key); ok {
+		return img, true
 	}
-	if hint.MaxHeight > 0 && bounds.Dy() < hint.MaxHeight {
-		return false
-	}
-	return true
+	img, ok := m.evictedVisible[key]
+	return img, ok
 }
 
-// EnsureResolution queues a tierFull refinement for idx when the cached
-// image falls short of hint and a higher-resolution decode actually
-// exists. It never blocks and is safe to call every frame -- every check
-// here is a cheap cache Peek or guarded map lookup, and the actual escalate
-// happens (if at all) on the background load worker.
 func (m *DefaultImageManager) EnsureResolution(idx int, hint imgdecode.Hint) {
-	imagePath, ok := m.getPath(idx)
-	if !ok {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if idx < 0 || idx >= len(m.paths) {
 		return
 	}
-
-	if _, ok := m.cache.Peek(imgCacheKey{path: imagePath.Path, tier: tierFull}); ok {
-		// Already at the maximal tier; nothing left to escalate to.
+	path := m.paths[idx]
+	if _, ok := m.cachedImage(imgCacheKey{path.Path, tierFull}); ok {
 		return
 	}
-
-	img, ok := m.cache.Peek(imgCacheKey{path: imagePath.Path, tier: tierBudget})
-	if !ok {
-		// Nothing cached yet for this path; GetImage's own cache-miss
-		// path is responsible for the initial load.
-		return
+	if img, ok := m.cachedImage(imgCacheKey{path.Path, tierBudget}); ok {
+		m.ensureResolution(path, img, hint)
 	}
-
-	// Reduced == false (imgdecode.Info) means no higher-resolution version
-	// of this image exists, which is exactly SourceBounds() == Bounds()
-	// here. Treating that as "already maximal" keeps this structurally
-	// true even for a stdlib-only build, where every decode always
-	// reports Reduced == false and so can never trigger a refinement.
-	if img.SourceBounds() == img.Bounds() {
-		return
-	}
-
-	if sufficientForHint(img.Bounds(), hint) {
-		return
-	}
-
-	m.requestFullResolution(imagePath)
 }
 
-// requestFullResolution escalates path to tierFull, guarded by
-// fullRequested so a path already requested (still loading, or resolved
-// and still cached) is never re-queued -- tierFull is a single maximal
-// target, so there is nothing further to escalate to once it has been
-// asked for. The guard is cleared when the path's cache entries are
-// evicted (see newManagedCache), allowing a fresh request afterward.
-func (m *DefaultImageManager) requestFullResolution(imagePath ImagePath) {
-	m.fullRequestedMu.Lock()
-	if _, already := m.fullRequested[imagePath.Path]; already {
-		m.fullRequestedMu.Unlock()
+func (m *DefaultImageManager) ensureResolution(path ImagePath, img DisplayImage, hint imgdecode.Hint) {
+	source, decoded := img.SourceBounds(), img.Bounds()
+	if source == decoded {
 		return
 	}
-	m.fullRequested[imagePath.Path] = struct{}{}
-	m.fullRequestedMu.Unlock()
+	w, h := imgdecode.ContainTarget(source.Dx(), source.Dy(), hint)
+	if decoded.Dx() >= w && decoded.Dy() >= h {
+		return
+	}
+	if _, requested := m.fullRequested[path.Path]; requested {
+		return
+	}
+	if m.enqueueLoadRequest(path, tierFull, imgdecode.Hint{}, loadSourceRefine) {
+		m.fullRequested[path.Path] = struct{}{}
+	}
+}
 
-	// tierFull always decodes unconstrained -- it's the maximal target, not
-	// whatever hint (if any) EnsureResolution's caller happened to pass.
-	m.enqueueLoadRequest(imagePath, tierFull, imgdecode.Hint{}, loadSourceRefine)
+func (m *DefaultImageManager) SourceSize(idx int) image.Point {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if idx < 0 || idx >= len(m.paths) {
+		return image.Point{}
+	}
+	return m.sourceSizes[m.paths[idx].Path]
+}
+
+// SetVisiblePages runs between draws. Evicted textures stay available to both
+// halves of a spread until the display moves off their pages.
+func (m *DefaultImageManager) SetVisiblePages(left, right int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var paths [2]string
+	for slot, idx := range [2]int{left, right} {
+		if idx >= 0 && idx < len(m.paths) {
+			paths[slot] = m.paths[idx].Path
+		}
+	}
+	m.setVisiblePaths(paths)
+}
+
+func (m *DefaultImageManager) setVisiblePaths(paths [2]string) {
+	m.visiblePaths = paths
+	for key, img := range m.evictedVisible {
+		if key.path == paths[0] || key.path == paths[1] {
+			if key.tier != tierBudget {
+				continue
+			}
+			full, ok := m.cachedImage(imgCacheKey{key.path, tierFull})
+			if _, failed := displayImageFailure(full); !ok || failed {
+				continue
+			}
+		}
+		img.Deallocate()
+		delete(m.evictedVisible, key)
+		delete(m.fullRequested, key.path)
+	}
+}
+
+// Reopening rereads pixels, failures and archive directories even when the names match.
+func (m *DefaultImageManager) ReopenPaths(paths []ImagePath) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.generation++
+	m.setVisiblePaths([2]string{})
+	m.cache.Purge()
+	clear(m.sourceSizes)
+	clear(m.fullRequested)
+	clear(m.inflight)
+	m.paths = paths
 }
 
 // getPath safely returns the ImagePath at index if available
@@ -1152,8 +1136,6 @@ func (m *DefaultImageManager) getPath(idx int) (ImagePath, bool) {
 	}
 	return m.paths[idx], true
 }
-
-// cache operations are goroutine-safe via golang-lru; no extra locking needed
 
 // Image loading functions
 
@@ -1307,13 +1289,9 @@ func createTiledDisplayImage(src image.Image, tileSize int) (DisplayImage, error
 	// power-of-two boundary avoids a 2048-wide tile being rounded up to a
 	// 4096-wide GPU texture just to accommodate its gutters.
 	//
-	// Reuse a scratch buffer for full-size tiles. Edge tiles, whose core is
-	// smaller than coreTileSize, allocate a right-sized buffer below.
-	// drawTileWithClampedGutter fully overwrites the buffer on every draw, and
-	// ebiten.NewImageFromImageWithOptions (via newUnmanagedEbitenImage)
-	// copies pixel data synchronously without retaining the source
-	// image, so reusing this buffer across tiles is safe.
-	tileScratch := image.NewRGBA(image.Rect(0, 0, tileSize, tileSize))
+	// Ebiten copies pixels during upload. Reuse the same tightly packed
+	// buffer for interior and edge tiles, sized for the largest actual tile.
+	tileSrc := image.NewRGBA(image.Rect(0, 0, min(width, coreTileSize)+2*tileGutterSize, min(height, coreTileSize)+2*tileGutterSize))
 
 	for y := 0; y < height; y += coreTileSize {
 		tileH := min(coreTileSize, height-y)
@@ -1321,10 +1299,9 @@ func createTiledDisplayImage(src image.Image, tileSize int) (DisplayImage, error
 			tileW := min(coreTileSize, width-x)
 			textureW := tileW + 2*tileGutterSize
 			textureH := tileH + 2*tileGutterSize
-			tileSrc := tileScratch
-			if textureW != tileSize || textureH != tileSize {
-				tileSrc = image.NewRGBA(image.Rect(0, 0, textureW, textureH))
-			}
+			tileSrc.Rect = image.Rect(0, 0, textureW, textureH)
+			tileSrc.Stride = 4 * textureW
+			tileSrc.Pix = tileSrc.Pix[:tileSrc.Stride*textureH]
 
 			sampleRect := image.Rect(
 				bounds.Min.X+x-tileGutterSize,
@@ -1434,18 +1411,16 @@ func queryEbitenMaxImageSize() (int, bool) {
 
 // File collection functions
 
-// extractImagesFromArchive enumerates archivePath's supported image
-// entries via a one-shot archiveHandle. This runs on the UI goroutine and
-// must not touch the worker-owned archiveHandleCache: it opens its own
-// handle and closes it immediately after enumeration.
-func extractImagesFromArchive(archivePath string) ([]ImagePath, error) {
+// Enumeration uses a short-lived handle independent of the decode worker.
+func appendArchiveImages(images []ImagePath, archivePath string) []ImagePath {
 	handle, err := openArchiveHandle(archivePath)
 	if err != nil {
-		return nil, err
+		warnKV("collection", "archive_skipped", "path", archivePath, "error", err)
+		return images
 	}
 	defer handle.Close()
 
-	var images []ImagePath
+	start := len(images)
 	for _, entry := range handle.Entries() {
 		if !entry.IsDir && isSupportedExt(entry.Name) {
 			images = append(images, ImagePath{
@@ -1455,29 +1430,8 @@ func extractImagesFromArchive(archivePath string) ([]ImagePath, error) {
 			})
 		}
 	}
-	return images, nil
-}
-
-func processArchive(archivePath string) ([]ImagePath, error) {
-	if !isArchiveExt(archivePath) {
-		return []ImagePath{}, nil
-	}
-
-	archiveImages, err := extractImagesFromArchive(archivePath)
-	if err != nil {
-		errorKV("collection", "archive_process_failed", "archive_path", archivePath, "error", err)
-		return []ImagePath{}, err
-	}
-
-	debugKV("collection", "archive_processed", "archive_path", archivePath, "entries", len(archiveImages))
-	return archiveImages, nil
-}
-
-// sortImagePaths sorts the given image paths using the specified sort strategy.
-// Returns a new sorted slice without modifying the original.
-func sortImagePaths(images []ImagePath, sortMethod int) []ImagePath {
-	strategy := GetSortStrategy(sortMethod)
-	return strategy.Sort(images)
+	debugKV("collection", "archive_processed", "archive_path", archivePath, "entries", len(images)-start)
+	return images
 }
 
 // collectImagesFromSameDirectory collects image files from the same directory as the given file
@@ -1511,25 +1465,26 @@ func collectImagesFromSameDirectory(filePath string, sortMethod int) ([]ImagePat
 	}
 
 	// Sort the images
-	sortedImages := sortImagePaths(images, sortMethod)
+	GetSortStrategy(sortMethod).SortInPlace(images)
 	debugKV("collection", "collect_same_directory_complete",
 		"file_path", filePath,
 		"directory", dir,
 		"sort_method", sortMethod,
-		"paths_count", len(sortedImages),
+		"paths_count", len(images),
 	)
-	return sortedImages, nil
+	return images, nil
 }
 
 func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
 	var list []ImagePath
+	strategy := GetSortStrategy(sortMethod)
 	for _, p := range args {
 		info, err := os.Stat(p)
 		if err != nil {
 			return nil, err
 		}
 		if info.IsDir() {
-			var dirImages []ImagePath
+			start := len(list)
 			archiveCount := 0
 			err := filepath.Walk(p, func(path string, fi os.FileInfo, err error) error {
 				if err != nil {
@@ -1539,32 +1494,25 @@ func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
 					return nil
 				}
 				if isSupportedExt(path) {
-					dirImages = append(dirImages, ImagePath{
+					list = append(list, ImagePath{
 						Path:        path,
 						ArchivePath: "",
 						EntryPath:   "",
 					})
 				} else if isArchiveExt(path) {
 					archiveCount++
-					archiveImages, err := processArchive(path)
-					if err == nil {
-						sortedArchiveImages := sortImagePaths(archiveImages, sortMethod)
-						dirImages = append(dirImages, sortedArchiveImages...)
-					} else {
-						warnKV("collection", "archive_skipped", "path", path, "error", err)
-					}
+					list = appendArchiveImages(list, path)
 				}
 				return nil
 			})
 			if err != nil {
 				return nil, err
 			}
-			sortedDirImages := sortImagePaths(dirImages, sortMethod)
-			list = append(list, sortedDirImages...)
+			strategy.SortInPlace(list[start:])
 			debugKV("collection", "collect_directory_complete",
 				"path", p,
 				"sort_method", sortMethod,
-				"paths_count", len(sortedDirImages),
+				"paths_count", len(list)-start,
 				"archives_seen", archiveCount,
 			)
 		} else {
@@ -1575,18 +1523,9 @@ func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
 					EntryPath:   "",
 				})
 			} else if isArchiveExt(p) {
-				archiveImages, err := processArchive(p)
-				if err == nil {
-					sortedArchiveImages := sortImagePaths(archiveImages, sortMethod)
-					list = append(list, sortedArchiveImages...)
-					debugKV("collection", "collect_archive_complete",
-						"path", p,
-						"sort_method", sortMethod,
-						"paths_count", len(sortedArchiveImages),
-					)
-				} else {
-					warnKV("collection", "archive_skipped", "path", p, "error", err)
-				}
+				start := len(list)
+				list = appendArchiveImages(list, p)
+				strategy.SortInPlace(list[start:])
 			}
 		}
 	}

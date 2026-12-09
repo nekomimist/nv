@@ -36,7 +36,7 @@ type Info struct {
 	Reduced                   bool // true when Width/Height < Source*
 }
 
-// containTarget resolves hint -- the box the decoded image will be
+// ContainTarget resolves hint -- the box the decoded image will be
 // displayed in -- to the smallest size a decoder must produce so that the
 // image fits entirely inside that box on both axes ("contain"/fit-inside
 // scaling), preserving the source's aspect ratio. This is deliberately not
@@ -57,14 +57,14 @@ type Info struct {
 // Each backend is responsible for rounding this ideal target *up* to
 // whatever concrete size its codec can actually produce (e.g. the nearest
 // libjpeg-turbo DCT scaling factor, or the nearest WIC power-of-two
-// division) -- containTarget only computes the shared "contain" math, not
+// division) -- ContainTarget only computes the shared "contain" math, not
 // that codec-specific step.
 //
 // All arithmetic is integer cross-multiplication (no floating point), so
 // results are exact regardless of image size; products are computed in
 // int64 so a very large source (tens of thousands of pixels per side)
 // cannot silently overflow.
-func containTarget(srcW, srcH int, hint Hint) (int, int) {
+func ContainTarget(srcW, srcH int, hint Hint) (int, int) {
 	if srcW <= 0 || srcH <= 0 {
 		return srcW, srcH
 	}
@@ -109,7 +109,7 @@ func ceilDiv(a, b int64) int64 {
 	return (a + b - 1) / b
 }
 
-// clampDim converts v to int, clamping up to 1 so containTarget can never
+// clampDim converts v to int, clamping up to 1 so ContainTarget can never
 // report a zero or negative dimension.
 func clampDim(v int64) int {
 	if v < 1 {

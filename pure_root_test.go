@@ -655,6 +655,27 @@ func TestPureReplaceCollectionFromArgsResetsRuntimeState(t *testing.T) {
 	}
 }
 
+func TestPureConfigSaveFollowsSymlinkAcrossReplacements(t *testing.T) {
+	dir := t.TempDir()
+	link, target := filepath.Join(dir, "config.json"), filepath.Join(dir, "settings.json")
+	if err := os.Symlink(filepath.Base(target), link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	cfg := defaultConfig()
+	for _, size := range []float64{12, 36} {
+		cfg.FontSize = size
+		if err := saveConfigToPath(cfg, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Readlink(link); err != nil {
+			t.Fatal("config link was replaced:", err)
+		}
+		if got := loadConfigFromPath(target).Config.FontSize; got != size {
+			t.Fatalf("target font size = %g, want %g", got, size)
+		}
+	}
+}
+
 func TestPureCollectImages(t *testing.T) {
 	tempDir := t.TempDir()
 
@@ -1495,12 +1516,11 @@ func TestPureMousebindingManagerRebuildsParsedOnUpdate(t *testing.T) {
 }
 
 func TestPureWheelOnlyFrameDoesNotDeferActionThatAlsoUsesLeftClick(t *testing.T) {
-	handler := &InputHandler{
-		mousebindingManager: NewMousebindingManager(map[string][]string{
-			"next": {"LeftClick", "WheelDown"},
-		}, GetDefaultMouseSettings()),
+	handler := &InputHandler{pendingMouseAction: &PendingMouseAction{}}
+	if handler.shouldDeferLeftClickAction("next", true) {
+		t.Fatal("left-click action deferred without a pending release")
 	}
-
+	handler.pendingMouseAction.SetPending("next", 0, 0)
 	if handler.shouldDeferLeftClickAction("next", false) {
 		t.Fatalf("wheel-only next action was incorrectly deferred as a left-click action")
 	}

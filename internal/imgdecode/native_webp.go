@@ -89,7 +89,7 @@ import (
 )
 
 // decodeNativeWebP decodes data through libwebp, scaled to fit inside hint
-// (see containTarget in decode.go). Shared by native_linux.go's decodeNative
+// (see ContainTarget in decode.go). Shared by native_linux.go's decodeNative
 // (the only WebP path on Linux) and native_windows.go's decodeNative (which
 // uses libwebp instead of WIC for WebP; WIC's WebP support depends on an
 // optionally-installed codec and its scaling behavior is unverified, see
@@ -103,7 +103,7 @@ func decodeNativeWebP(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, fmt.Errorf("libwebp status %d", int(status))
 	}
 
-	outWidth, outHeight := containTarget(int(srcWidth), int(srcHeight), hint)
+	outWidth, outHeight := ContainTarget(int(srcWidth), int(srcHeight), hint)
 
 	buf, stride, err := newRGBABuffer(outWidth, outHeight)
 	if err != nil {

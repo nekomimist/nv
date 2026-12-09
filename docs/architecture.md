@@ -199,10 +199,15 @@ decode and can have high transient memory use for very large sources.
 The cache is keyed by `imgCacheKey{path, tier}` with a budget tier and a
 full tier, so both can coexist and a late budget result can never overwrite
 a full-resolution one. `GetImage` prefers the full tier and otherwise
-returns the budget image rather than a placeholder. `EnsureResolution` is
-the separate write-trigger path: when the user zooms past the decoded size
-it queues a full-resolution decode on a low-priority queue, which swaps in
-through the usual async refresh.
+returns the budget image. A refinement requests full resolution when the
+current decode falls short of the aspect-preserving display target.
+Visible pages keep their textures across LRU eviction, including both
+pages of a spread when the configured cache size is one.
+
+Page planning reads source dimensions recorded during decode. Sorting
+reuses those dimensions and cached images. An explicit open starts a
+new collection generation so replaced files and archives are read again
+and outstanding loads from the previous collection cannot publish stale pixels.
 
 Because a texture can now be smaller than its source, zoom and layout are
 measured in source pixels (`DisplayImage.SourceBounds`) while sampling and

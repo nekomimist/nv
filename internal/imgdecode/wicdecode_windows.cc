@@ -191,7 +191,7 @@ struct wic_pipeline {
 // for WebP, see supports_native_scaling above): the largest power-of-two
 // division (1/1, 1/2, 1/4, 1/8) of the source whose dimensions still meet
 // target_w/target_h -- the contain-fit box the Go side already computed via
-// containTarget in decode.go, not the caller's raw display box -- on every
+// ContainTarget in decode.go, not the caller's raw display box -- on every
 // constrained axis (target_w/target_h <= 0 means unconstrained on that
 // axis; in practice this function is only called once both are known to be
 // positive, see nv_wic_query_size below). Falls back to the full source
@@ -238,7 +238,7 @@ int nv_wic_query_size(const unsigned char *data, size_t len, int target_w, int t
 
 	// scale_w/scale_h = 0 -- this probe pass exists only to learn the
 	// frame's natural size and container format, which the Go side needs
-	// before it can compute target_w/target_h (see containTarget in
+	// before it can compute target_w/target_h (see ContainTarget in
 	// decode.go) for a second, scaled call to this same function.
 	wic_pipeline probe(data, len, 0, 0);
 	HRESULT hr = probe.hr;

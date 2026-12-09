@@ -82,10 +82,9 @@ func (b *singleInstanceBridge) prepareRequest(req singleInstanceRequest) singleI
 	}
 
 	args := append([]string(nil), req.Args...)
-	preparedPaths := append([]ImagePath(nil), paths...)
 	return b.enqueue(pendingLaunchRequest{
 		Args:  args,
-		Paths: preparedPaths,
+		Paths: paths,
 	})
 }
 

@@ -7,6 +7,10 @@ import (
 )
 
 func (g *Game) Update() error {
+	if ebiten.IsWindowBeingClosed() {
+		g.shutdown()
+		return ebiten.Termination
+	}
 	if g.applyPendingOpenRequests() {
 		g.wasInputHandled = true
 		g.renderer.hasSnapshot = false

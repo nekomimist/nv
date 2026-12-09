@@ -163,6 +163,7 @@ func initializeBookModeForLaunch(g *Game, paths []ImagePath) {
 }
 
 func configureWindow(g *Game) {
+	ebiten.SetWindowClosingHandled(true)
 	ebiten.SetWindowTitle(getWindowTitle())
 	ebiten.SetWindowSize(g.config.WindowWidth, g.config.WindowHeight)
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)

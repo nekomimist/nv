@@ -18,7 +18,7 @@ func (g *Game) navigationState() navlogic.State {
 		TempSingleMode:       g.tempSingleMode,
 		RightToLeft:          g.config.RightToLeft,
 		AspectRatioThreshold: g.config.AspectRatioThreshold,
-		LearnedSpreadAspects: append([]float64(nil), g.learnedSpreadAspects...),
+		LearnedSpreadAspects: g.learnedSpreadAspects,
 	}
 }
 
@@ -33,24 +33,12 @@ func (g *Game) pageMetricsAt(idx int) navlogic.PageMetrics {
 		return navlogic.PageMetrics{}
 	}
 
-	// pageMetricsAt only needs the aspect ratio, and a reduced decode
-	// preserves the source's aspect ratio (imgdecode.containTarget always
-	// scales both axes by the same factor), so the ordinary single-slot
-	// display budget is enough here -- no need to force a full decode just
-	// to learn width/height proportions. idx here is a generic "any page"
-	// probe (e.g. the book-mode neighbor being considered for pairing), not
-	// necessarily the currently displayed slot, so the non-book-slot budget
-	// is used regardless of the current book-mode state.
-	img := g.imageManager.GetImage(idx, g.decodeBudgetForSlot(false))
-	if img == nil {
-		return navlogic.PageMetrics{}
+	size := g.imageManager.SourceSize(idx)
+	if size.X == 0 {
+		// Plan a provisional page with the loading placeholder's proportions.
+		return navlogic.PageMetrics{Width: 4, Height: 3}
 	}
-
-	bounds := img.Bounds()
-	return navlogic.PageMetrics{
-		Width:  bounds.Dx(),
-		Height: bounds.Dy(),
-	}
+	return navlogic.PageMetrics{Width: size.X, Height: size.Y}
 }
 
 func (g *Game) displayImageAt(idx int, hint imgdecode.Hint) DisplayImage {
@@ -61,14 +49,17 @@ func (g *Game) displayImageAt(idx int, hint imgdecode.Hint) DisplayImage {
 }
 
 func (g *Game) pageAspectAt(idx int) float64 {
-	metrics := g.pageMetricsAt(idx)
-	if metrics.Width <= 0 || metrics.Height <= 0 {
+	size := g.imageManager.SourceSize(idx)
+	if size.X <= 0 || size.Y <= 0 {
 		return 0
 	}
-	return float64(metrics.Width) / float64(metrics.Height)
+	return float64(size.X) / float64(size.Y)
 }
 
 func (g *Game) logDisplayPlan(context string, state navlogic.State, plan navlogic.DisplayPlan) {
+	if !debugMode {
+		return
+	}
 	if plan.TotalPages == 0 {
 		debugKV("nav", "display_plan", "context", context, "reason", "no_pages")
 		return
@@ -143,6 +134,7 @@ func (g *Game) addLearnedSpreadAspect(aspect float64) bool {
 func (g *Game) calculateDisplayContent() {
 	state := g.navigationState()
 	plan := navlogic.PlanDisplay(state, g.pageMetricsAt)
+	g.imageManager.SetVisiblePages(plan.LeftIndex, plan.RightIndex)
 	if plan.TotalPages == 0 {
 		g.displayContent = nil
 		return
@@ -162,6 +154,13 @@ func (g *Game) calculateDisplayContent() {
 			TotalPages:   plan.TotalPages,
 			ActualImages: plan.ActualImages,
 		},
+	}
+
+	// The provisional aspect ratio can reject a pair before its neighbor has
+	// loaded. Fetch that candidate even when background preloading is off.
+	neighbor := state.Index + 1
+	if state.BookMode && !state.TempSingleMode && plan.ActualImages == 1 && neighbor < state.PageCount && g.imageManager.SourceSize(neighbor).X == 0 {
+		g.displayImageAt(neighbor, g.decodeBudgetForSlot(true))
 	}
 
 	if g.zoomState.Mode != ZoomModeManual && !g.needsInitialZoomUpdate {

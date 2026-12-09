@@ -313,7 +313,7 @@ func (h *InputHandler) isLeftClickAction(actionName string) bool {
 }
 
 func (h *InputHandler) shouldDeferLeftClickAction(actionName string, leftJustPressed bool) bool {
-	return leftJustPressed && h.isLeftClickAction(actionName)
+	return leftJustPressed && h.pendingMouseAction.HasPending && h.pendingMouseAction.Action == actionName
 }
 
 // handlePendingMouseAction processes pending mouse actions (delayed execution)
@@ -341,7 +341,7 @@ func (h *InputHandler) handlePendingMouseAction() bool {
 func (h *InputHandler) handleMouseDragWithConflictResolution() bool {
 	// Get mouse settings for drag threshold
 	mouseSettings := h.mousebindingManager.GetSettings()
-	if !mouseSettings.EnableMouse || !mouseSettings.EnableDragPan {
+	if !mouseSettings.EnableMouse {
 		return false
 	}
 
@@ -354,7 +354,7 @@ func (h *InputHandler) handleMouseDragWithConflictResolution() bool {
 		h.checkAndSetPendingLeftClickActions(mouseX, mouseY)
 
 		// Initialize drag state only if drag is allowed
-		if h.shouldAllowDrag() {
+		if mouseSettings.EnableDragPan && h.shouldAllowDrag() {
 			h.dragState.StartX = mouseX
 			h.dragState.StartY = mouseY
 			h.dragState.LastX = mouseX
@@ -372,7 +372,7 @@ func (h *InputHandler) handleMouseDragWithConflictResolution() bool {
 	}
 
 	// Check for drag continuation (left mouse button held down)
-	if ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft) && h.shouldAllowDrag() {
+	if ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft) && mouseSettings.EnableDragPan && h.shouldAllowDrag() {
 		// Calculate movement from start position
 		deltaX := mouseX - h.dragState.StartX
 		deltaY := mouseY - h.dragState.StartY

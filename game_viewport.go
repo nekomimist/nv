@@ -539,14 +539,7 @@ func decodeBudgetDimension(devicePixels float64) int {
 // points above (zoomIn, zoomOut, switchToManual100, zoomFit's fit-mode
 // switches) and Game.Layout (only when the logical size actually changed).
 //
-// The refinement condition itself -- ZoomLevel * SourceBounds().Dx() >
-// Bounds().Dx(), and a higher-resolution decode actually existing -- is
-// entirely EnsureResolution's job (via sufficientForHint and its own
-// SourceBounds()==Bounds() check, see image.go). All this has to provide is
-// *how large* the image is currently being drawn, in the same device-pixel
-// units as SourceBounds/Bounds. EnsureResolution's fullRequested guard
-// means calling this every frame (or on every wheel-scrolled zoom step)
-// cannot produce a request storm.
+// EnsureResolution compares this device-pixel budget with the cached decode.
 func (g *Game) checkDecodeBudget() {
 	if g.imageManager == nil {
 		return

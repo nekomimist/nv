@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	lru "github.com/hashicorp/golang-lru/v2"
 	"nv/internal/imgdecode"
 	"nv/navlogic"
 )
@@ -148,16 +147,7 @@ func TestLogDisplayPlanEmitsStructuredNavigationEvents(t *testing.T) {
 }
 
 func TestDefaultImageManagerGetImageLogsCacheMiss(t *testing.T) {
-	cache, err := lru.NewWithEvict[imgCacheKey, DisplayImage](2, func(_ imgCacheKey, img DisplayImage) {
-		if img != nil {
-			img.Deallocate()
-		}
-	})
-	if err != nil {
-		t.Fatalf("failed to create cache: %v", err)
-	}
-
-	manager := newDefaultImageManager(cache, 0)
+	manager := newDefaultImageManager(2, 0)
 	t.Cleanup(func() {
 		manager.StopPreload()
 	})

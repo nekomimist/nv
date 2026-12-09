@@ -80,6 +80,7 @@ type UIController struct {
 	settingsHorizontalSlider *widget.Slider
 	settingsSelectionPending bool
 	lastSettingsDrawSize     image.Point
+	settingsTitle            *widget.Label
 	settingsRows             []uiSettingRow
 	numericInputs            map[string]*widget.TextInput
 	settingCheckboxes        map[string]*widget.Checkbox
@@ -354,6 +355,14 @@ func (c *UIController) syncModalState() {
 		c.lastSettingsVisible = c.game.showSettings
 	}
 	if c.game.showSettings {
+		title := "Settings"
+		if c.game.settingsSaveFailed {
+			title = "Settings — Could not save changes"
+		}
+		if c.settingsTitle.Label != title {
+			c.settingsTitle.Label = title
+			c.redrawRequested = true
+		}
 		if c.game.settingsIndex != c.lastSettingsIndex {
 			c.updateSettingsSelection(c.lastSettingsIndex, c.game.settingsIndex)
 			c.lastSettingsIndex = c.game.settingsIndex
@@ -852,10 +861,11 @@ func (c *UIController) buildSettingsPanel() {
 	c.numericInputs = make(map[string]*widget.TextInput)
 	c.settingCheckboxes = make(map[string]*widget.Checkbox)
 	c.settingEnums = make(map[string]*uiEnumStepper)
-	c.settingsPanel.AddChild(widget.NewLabel(
+	c.settingsTitle = widget.NewLabel(
 		widget.LabelOpts.LabelText("Settings"),
 		widget.LabelOpts.LabelPadding(widget.NewInsetsSimple(10)),
-	))
+	)
+	c.settingsPanel.AddChild(c.settingsTitle)
 
 	content := widget.NewContainer(widget.ContainerOpts.Layout(widget.NewGridLayout(
 		widget.GridLayoutOpts.Columns(2),
@@ -1003,37 +1013,25 @@ func (c *UIController) buildSettingCells(index int, spec settingSpec) (*widget.C
 }
 
 func editableSettingsEqual(a, b Config) bool {
-	for _, spec := range editableSettingSpecs {
-		// Keep float comparisons independent from the rounded display text. The
-		// text renderer intentionally uses fewer decimal places than the editor
-		// accepts, so comparing it would make distinct pending values look equal.
-		switch spec.ID {
-		case "FontSize":
-			if a.FontSize != b.FontSize {
-				return false
-			}
-			continue
-		case "AspectRatioThreshold":
-			if a.AspectRatioThreshold != b.AspectRatioThreshold {
-				return false
-			}
-			continue
-		case "Mouse.WheelSensitivity":
-			if a.MouseSettings.WheelSensitivity != b.MouseSettings.WheelSensitivity {
-				return false
-			}
-			continue
-		case "Mouse.DragSensitivity":
-			if a.MouseSettings.DragSensitivity != b.MouseSettings.DragSensitivity {
-				return false
-			}
-			continue
-		}
-		if getSettingValueStringFromConfig(a, spec.ID) != getSettingValueStringFromConfig(b, spec.ID) {
-			return false
-		}
-	}
-	return true
+	return a.WindowWidth == b.WindowWidth &&
+		a.WindowHeight == b.WindowHeight &&
+		a.DefaultWindowWidth == b.DefaultWindowWidth &&
+		a.DefaultWindowHeight == b.DefaultWindowHeight &&
+		a.Fullscreen == b.Fullscreen &&
+		a.FontSize == b.FontSize &&
+		a.BookMode == b.BookMode &&
+		a.RightToLeft == b.RightToLeft &&
+		a.SortMethod == b.SortMethod &&
+		a.AspectRatioThreshold == b.AspectRatioThreshold &&
+		a.InitialZoomMode == b.InitialZoomMode &&
+		a.FitWidthAlignTop == b.FitWidthAlignTop &&
+		a.FitHeightAlignLeft == b.FitHeightAlignLeft &&
+		a.MaxImageDimension == b.MaxImageDimension &&
+		a.CacheSize == b.CacheSize &&
+		a.TransitionFrames == b.TransitionFrames &&
+		a.PreloadEnabled == b.PreloadEnabled &&
+		a.PreloadCount == b.PreloadCount &&
+		a.MouseSettings == b.MouseSettings
 }
 
 func (c *UIController) updateSettingsSelection(previous, current int) {

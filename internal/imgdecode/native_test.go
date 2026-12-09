@@ -92,7 +92,7 @@ func assertPremultiplied(t *testing.T, got color.RGBA, want color.NRGBA) {
 
 // interlacedAdam7PNGBase64 is an 8x8, color-type-6 (truecolor+alpha) PNG
 // using Adam7 interlacing, exercising nv_png_decode's interlaced fallback
-// path (the post-png_read_image sweep, not the fused per-row transform,
+// path (the post-decode sweep, not the fused per-row transform,
 // which is deliberately skipped for interlaced images -- see the comment
 // on png_set_interlace_handling in native_linux.go's cgo preamble).
 //
@@ -133,7 +133,7 @@ func interlacedAdam7Pixels() [8][8]color.NRGBA {
 // fallback branch of nv_png_decode: with Adam7, the per-row user-transform
 // hook is skipped (a given output row is revisited across passes, so
 // premultiplying per row-callback would multiply by alpha more than once),
-// and a single post-png_read_image sweep runs instead. This asserts every
+// and a single post-decode sweep runs instead. This asserts every
 // pixel of a genuinely interlaced source still comes out correctly (and
 // only once) premultiplied.
 func TestNativeDecodeInterlacedPNGAlphaIsPremultiplied(t *testing.T) {
@@ -314,13 +314,13 @@ const scaledWebPBase64 = "UklGRkYAAABXRUJQVlA4TDkAAAAvT8AJAAmASNoffYGI/qewUJC2AV
 // TestNativeDecodeWebPScaledReducesResolution proves the WebP native
 // decoder honours a Hint smaller than the source: libwebp's scaler accepts
 // arbitrary target dimensions (unlike libjpeg-turbo's fixed M/8 DCT
-// factors), so containTarget's contain-fit computation, not a factor
+// factors), so ContainTarget's contain-fit computation, not a factor
 // table, determines the output size directly. The 20x20 hint against an
 // 80x40 (2:1) source must fit entirely inside that box while preserving
 // aspect ratio -- "contain", not "cover": scale = min(20/80, 20/40) = 0.25,
 // giving the one deterministically correct answer of 20x10 (not 40x20,
 // which is what covering both axes of the hint would produce, and was
-// this decoder's behavior before containTarget replaced webpTargetSize).
+// this decoder's behavior before ContainTarget replaced webpTargetSize).
 func TestNativeDecodeWebPScaledReducesResolution(t *testing.T) {
 	data, err := base64.StdEncoding.DecodeString(scaledWebPBase64)
 	if err != nil {

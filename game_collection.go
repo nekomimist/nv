@@ -239,7 +239,7 @@ func (g *Game) applyPendingOpenRequest(req pendingLaunchRequest) {
 }
 
 func (g *Game) replaceCollectionFromArgs(args []string, paths []ImagePath) {
-	g.imageManager.SetPaths(paths)
+	g.imageManager.ReopenPaths(paths)
 	g.collectionSource = newArgsCollectionSource(args)
 	g.launchSingleFile = ""
 	g.idx = 0

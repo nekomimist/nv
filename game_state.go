@@ -80,9 +80,10 @@ type Game struct {
 	configStatus ConfigLoadResult
 
 	// Settings UI state
-	showSettings  bool
-	settingsIndex int
-	pendingConfig Config
+	showSettings       bool
+	settingsSaveFailed bool
+	settingsIndex      int
+	pendingConfig      Config
 
 	externalOpenRequests <-chan pendingLaunchRequest
 	instanceBridge       *singleInstanceBridge

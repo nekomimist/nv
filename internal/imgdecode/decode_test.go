@@ -184,7 +184,7 @@ func TestDecodeLargeJXLFixture(t *testing.T) {
 	t.Logf("decoded large JPEG XL fixture at full resolution: %dx%d (%T)", b.Dx(), b.Dy(), img)
 }
 
-// TestContainTarget covers containTarget's "contain" (fit-inside) math in
+// TestContainTarget covers ContainTarget's "contain" (fit-inside) math in
 // isolation, without cgo: the smallest size that fits entirely inside
 // hint's box while preserving the source's aspect ratio, never upscaled
 // past the source, and never below 1 on either axis.
@@ -270,7 +270,7 @@ func TestContainTarget(t *testing.T) {
 		},
 		{
 			// Large enough that a naive int32 product (srcW*hint or
-			// srcH*hint) could overflow; containTarget must compute this
+			// srcH*hint) could overflow; ContainTarget must compute this
 			// with int64 products and still land on the exact answer.
 			name: "very large source: no overflow",
 			srcW: 30000, srcH: 30000,
@@ -290,16 +290,16 @@ func TestContainTarget(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gotW, gotH := containTarget(tc.srcW, tc.srcH, tc.hint)
+			gotW, gotH := ContainTarget(tc.srcW, tc.srcH, tc.hint)
 			if gotW != tc.wantW || gotH != tc.wantH {
-				t.Fatalf("containTarget(%d, %d, %+v) = (%d, %d), want (%d, %d)",
+				t.Fatalf("ContainTarget(%d, %d, %+v) = (%d, %d), want (%d, %d)",
 					tc.srcW, tc.srcH, tc.hint, gotW, gotH, tc.wantW, tc.wantH)
 			}
 			if gotW > tc.srcW || gotH > tc.srcH {
-				t.Fatalf("containTarget produced %dx%d, larger than source %dx%d", gotW, gotH, tc.srcW, tc.srcH)
+				t.Fatalf("ContainTarget produced %dx%d, larger than source %dx%d", gotW, gotH, tc.srcW, tc.srcH)
 			}
 			if gotW < 1 || gotH < 1 {
-				t.Fatalf("containTarget produced %dx%d, want both dimensions >= 1", gotW, gotH)
+				t.Fatalf("ContainTarget produced %dx%d, want both dimensions >= 1", gotW, gotH)
 			}
 		})
 	}

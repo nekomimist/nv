@@ -46,8 +46,6 @@ var (
 	// Aspect ratio threshold used to decide book-mode page compatibility.
 	aspectRatioThresholdBound = floatBound{min: 1.0, max: 3.0, def: 1.5}
 
-	// UI font size, in points. The floor is unified at 12.0 between
-	// config load (reset-if-at-or-below) and the settings UI
-	// (clamp-to-floor); the UI's previous floor of 10.0 is now 12.0.
+	// UI font size, in points.
 	fontSizeBound = floatBound{min: 12.0, max: 72.0, def: 24.0}
 )

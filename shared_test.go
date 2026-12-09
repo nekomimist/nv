@@ -2,6 +2,7 @@ package main
 
 import (
 	"github.com/hajimehoshi/ebiten/v2"
+	"image"
 
 	"nv/internal/imgdecode"
 )
@@ -59,6 +60,15 @@ func (m *stubImageManager) GetPath(idx int) (ImagePath, bool) {
 func (m *stubImageManager) SetPaths(paths []ImagePath) {
 	m.paths = make([]ImagePath, len(paths))
 	copy(m.paths, paths)
+}
+
+func (m *stubImageManager) SetVisiblePages(left, right int) {}
+func (m *stubImageManager) ReopenPaths(paths []ImagePath)   { m.SetPaths(paths) }
+func (m *stubImageManager) SourceSize(idx int) image.Point {
+	if idx < 0 || idx >= len(m.images) || m.images[idx] == nil {
+		return image.Point{}
+	}
+	return m.images[idx].SourceBounds().Size()
 }
 
 func (m *stubImageManager) GetPathsCount() int {

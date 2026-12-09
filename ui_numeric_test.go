@@ -7,6 +7,44 @@ import (
 	"testing"
 )
 
+func BenchmarkEditableSettingsEqual(b *testing.B) {
+	a, c := defaultConfig(), defaultConfig()
+	b.ReportAllocs()
+	for b.Loop() {
+		if !editableSettingsEqual(a, c) {
+			b.Fatal("identical settings compare unequal")
+		}
+	}
+}
+
+func TestGUI_SettingsSaveFailurePreservesEditsForRetry(t *testing.T) {
+	cfg := defaultConfig()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := saveConfigToPath(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	g := &Game{config: cfg, pendingConfig: cfg, configPath: filepath.Join(path, "blocked.json"), showSettings: true,
+		imageManager: &stubImageManager{}, zoomState: NewZoomState()}
+	g.pendingConfig.FontSize = fontSizeBound.min
+	g.pendingConfig.AspectRatioThreshold = aspectRatioThresholdBound.min
+	g.uiController = NewUIController(g)
+	g.uiController.Update()
+	g.SettingsSave()
+	g.uiController.Update()
+	if !g.showSettings || !g.settingsSaveFailed || g.uiController.settingsTitle.Label == "Settings" || g.pendingConfig.FontSize != fontSizeBound.min || g.config.FontSize != cfg.FontSize {
+		t.Fatal("failed save closed the editor, discarded edits, or omitted feedback")
+	}
+	if saved := loadConfigFromPath(path); saved.HasError || saved.Config.FontSize != cfg.FontSize {
+		t.Fatal("failed save changed the existing file")
+	}
+	g.configPath = path
+	g.SettingsSave()
+	loaded := loadConfigFromPath(path)
+	if g.showSettings || g.settingsSaveFailed || loaded.HasError || loaded.Config.FontSize != fontSizeBound.min || loaded.Config.AspectRatioThreshold != aspectRatioThresholdBound.min {
+		t.Fatalf("retry failed to save the edited minimum values: %+v", loaded)
+	}
+}
+
 func TestGUI_SettingsNumericInputCommitPreservesPrecision(t *testing.T) {
 	tests := []struct {
 		name    string
