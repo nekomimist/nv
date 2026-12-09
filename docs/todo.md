@@ -135,11 +135,11 @@ inspection and cross-review comparison on March 12, 2026.
 
 ## Lower Priority
 
-- Reassess whether settings UI should stay index-based.
-  - Why: the current flat index and string-based dispatch are simple, but
-    they require multiple lists and switch statements to stay in sync.
-  - Done when: either the current approach is documented as intentional or
-    a more structured model is introduced.
+- Reassess dispatch by setting ID in `settings_ui.go`. The `settingSpec`
+  catalog defines display order and control types. Adding a numeric setting
+  still requires matching switch cases for formatting, text entry, and
+  keyboard adjustment. Decide whether to keep those cases or move the
+  per-setting behavior into the catalog.
 
 - Revisit global runtime helpers that obstruct isolation.
   - Why: globals like the action executor and shared graphics/font state
@@ -173,19 +173,6 @@ inspection and cross-review comparison on March 12, 2026.
     not a meaningful optimization relative to current defects.
   - Revisit when: sorting becomes hot enough in profiles to justify the
     extra indirection.
-
-- Reject the claim that `getActionDescriptions()` is dead code.
-  - Why: the wrapper is thin, but it is currently used by help overlay
-    layout and rendering paths.
-  - Revisit when: help overlay helpers are refactored and the wrapper
-    becomes truly unreferenced.
-
-- Treat worker/channel shutdown details as part of async loading and exit.
-  - Why: the important current issue is unbounded fan-out, while channel
-    closure and worker lifetime should be redesigned together with bounded
-    loading and graceful termination.
-  - Revisit when: the async loading and shutdown model is being rewritten
-    as one cohesive change.
 
 ## Notes
 

@@ -42,8 +42,8 @@ A simple image viewer built with Go and Ebiten, featuring seamless archive suppo
 ## Controls
 
 ### Navigation
-- `Space` / `N` - Next image (2 pages in book mode)
-- `Backspace` / `P` - Previous image (2 pages in book mode)
+- `Space` / `N` - Move past the current page or two-page spread
+- `Backspace` / `P` - Show the previous page or two-page spread
 - `Shift+Space` / `Shift+N` - Single page forward
 - `Shift+Backspace` / `Shift+P` - Single page backward
 - `G` - Jump to specific page
@@ -54,6 +54,7 @@ A simple image viewer built with Go and Ebiten, featuring seamless archive suppo
 - `B` - Toggle book mode (side-by-side view)
 - `Shift+B` - Toggle reading direction (LTR ↔ RTL)
 - `J` - Mark current image(s) as already-joined spreads for this session
+- `H` - Flip horizontally
 - `Enter` - Toggle fullscreen
 
 ### Zoom and Pan
@@ -71,7 +72,7 @@ A simple image viewer built with Go and Ebiten, featuring seamless archive suppo
 - `Mouse Drag` - Pan image (width/height/manual zoom modes)
 
 ### Other
-- `H` - Show/hide help overlay
+- `Shift+/` (`?`) - Show/hide help overlay
 - `Escape` / `Q` - Quit
 
 ## Book Mode
@@ -126,7 +127,7 @@ Application builds require CGO and the following decode dependencies:
 - Windows x64 cross-build from Linux/WSL: `gcc-mingw-w64`, `g++-mingw-w64`, `rsrc`, and `cmake`
 - Windows ARM64 cross-build from Linux/WSL: Zig (`zig` on `PATH`, tested with Nix-installed Zig 0.16.0), `rsrc`, and `cmake`. Override `WINDOWS_ZIG` to use a specific Zig executable.
 
-Windows targets automatically run `make windows-deps` for their architecture.
+Windows application builds automatically run `make windows-deps` for their architecture.
 It fetches and cross-builds static libdeflate/libwebp libraries into
 `third_party/mingw` for x64 and `third_party/zig-arm64` for ARM64, reusing
 existing installations. ARM64 uses `zig cc` / `zig c++` with
@@ -154,10 +155,11 @@ Decode benchmarks:
 make bench-decode
 make bench-decode-native
 
-# Full-decode the optional test_images/jpegxltest.jxl large-image fixture
+# Requires a local copy of test_images/jpegxltest.jxl
 make test-jxl-large
 
-# From WSL, cross-build Windows benchmark executables and run them via Windows
+# From WSL, prepare the x64 libraries, then build and run the Windows benchmarks
+make windows-deps WINDOWS_ARCH=amd64
 make bench-decode-windows
 ```
 

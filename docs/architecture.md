@@ -2,14 +2,10 @@
 
 ## Summary
 
-This repository is a single-package Go application built on Ebiten.
-The current design centers on a still-large `Game` type in
-`game_state.go`, with startup, runtime, navigation, viewport, loop,
-rendering, input, image loading, sorting, and configuration split into
-separate root-level files.
-
-These notes summarize the design as observed on March 15, 2026, with
-updates from the July 4, 2026 performance and refactoring pass.
+The root Go package contains the Ebiten application. Its `Game` type in
+`game_state.go` coordinates input, rendering, and image loading.
+`navlogic/` plans navigation and book-mode layouts, and
+`internal/imgdecode/` decodes images. Both packages run independently of Ebiten.
 
 ## Current Layout
 
@@ -63,15 +59,16 @@ updates from the July 4, 2026 performance and refactoring pass.
 
 The application startup path in `startup.go` is:
 
-1. Parse flags.
+1. Parse flags and configure log output.
 2. Load config from the default path or `-c`.
-3. Collect image paths from files, directories, or archives.
-4. Create `ImageManager` with cache and preload settings.
-5. Create `Game`.
-6. Create keybinding and mousebinding managers.
-7. Create `InputHandler`, `Renderer`, and `UIController`.
-8. Apply initial display state and Ebiten window settings.
-9. Run `ebiten.RunGame`.
+3. Acquire the single-instance endpoint for that config path. If another
+   instance owns it, forward the open request to that instance and exit.
+4. In the primary instance, collect image paths from files, directories, or archives.
+5. Create `ImageManager` with cache and preload settings, then create `Game`.
+6. Set up keyboard and mouse bindings, `InputHandler`, `Renderer`, and `UIController`.
+7. Apply the initial display state, connect the single-instance bridge to
+   the game, and configure the window.
+8. Run `ebiten.RunGame`.
 
 ## Main Design Boundaries
 
@@ -148,8 +145,7 @@ image decoders for testing and benchmark comparisons.
 
 With native decode enabled:
 
-- Linux uses libpng, libdeflate, TurboJPEG and libwebp (all linked as shared
-  libraries via `pkg-config`).
+- Linux links libpng, libdeflate, TurboJPEG and libwebp as shared libraries.
 - Windows uses libdeflate and libwebp (statically linked from
   `third_party/mingw` for x64 or `third_party/zig-arm64` for ARM64,
   fetched by `make windows-deps` with the matching `WINDOWS_ARCH`; see
@@ -160,11 +156,11 @@ With native decode enabled:
 - JPEG and WebP always try native decode first in native builds.
 - PNG only tries native decode for images of at least 1 megapixel; smaller
   PNG files stay on the standard decoder to avoid native setup overhead.
-- On both platforms, PNGs that are 8-bit, non-interlaced and free of `tRNS`
-  take a shared libdeflate path (`internal/imgdecode/native_png_fastpath.go`)
-  that inflates the whole IDAT stream at once and unfilters straight into
-  premultiplied RGBA. Anything else, and any failure, falls back to the
-  platform's full decoder -- libpng on Linux, WIC on Windows.
+- The native PNG fast path accepts 8-bit grayscale or RGB, each with or
+  without alpha, when the image is non-interlaced and has no `tRNS` chunk.
+  It uses libdeflate to inflate the IDAT stream and unfilters into premultiplied
+  RGBA. Indexed-color PNGs, other unsupported layouts, and fast-path failures
+  fall back to libpng on Linux or WIC on Windows.
 - WebP decodes through a shared libwebp path
   (`internal/imgdecode/native_webp.go`) on both platforms; Windows does not
   use WIC for WebP, so there is no dependency on an installed WIC WebP
@@ -274,40 +270,6 @@ frame.
 `RenderStateSnapshot` is used to detect changes that happen without key
 input, such as overlay expiration or window resizing.
 
-## Testing and Validation Status
-
-Observed during repository inspection:
-
-- `gofmt -l *.go`: clean
-- `go vet ./...`: passes when `GOCACHE` is redirected to `/tmp`
-- `go build -o /tmp/nv-testbuild .`: passes
-- `go test ./...`: works when the root package can initialize Ebiten, but
-  fresh root-package runs in this headless shell still fail during
-  GLFW/X11 startup
-
-The repo now treats tests in three practical buckets:
-
-- strict pure tests
-  - currently the `navlogic` package
-  - headless-safe because they do not build the Ebiten-backed root package
-- logic-oriented root-package tests
-  - named `TestPure...` in the root package
-  - cover config validation, path collection, sorting, and other
-    behavior that avoids constructing Ebiten-backed display images, but they still
-    build the root package and therefore still need an environment where
-    Ebiten package startup succeeds
-- GUI-dependent root-package tests
-  - named `TestGUI...` in the root package
-  - cover renderer caches, display content using Ebiten images, and
-    image-manager behavior that depends on Ebiten image types
-
-Supported commands:
-
-- `make test`: full suite
-- `make test-pure`: strictly headless-safe pure tests (`navlogic`)
-- `make test-root-pure`: logic-oriented root-package subset
-- `make test-gui`: GUI-dependent tests only
-
 ## Design Risks
 
 ### `Game` remains a broad ownership boundary
@@ -321,7 +283,8 @@ navigation, rendering, and runtime settings.
 Some logic is cleanly isolated in `navlogic`, sorting, and config/binding
 validation, but the root package still imports Ebiten broadly enough that
 even logic-oriented root tests need a graphics-capable package startup
-path. That keeps the strict-pure / root-pure / GUI distinction important.
+path. The [repository guide](../AGENTS.md#choosing-checks) lists the
+test targets and their display requirements.
 
 ### Some tests mirror logic instead of calling production paths
 

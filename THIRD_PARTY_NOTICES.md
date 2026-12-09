@@ -6,7 +6,7 @@ Windows builds (`make windows` / `make windows-arm64` / `make debug`, the
 the two C image libraries below, plus the architecture-specific compiler
 runtimes and MinGW-w64 runtime noted at the end. The Linux
 build (`make linux`) links libpng, libjpeg-turbo, libwebp, and libdeflate as
-*shared* libraries via `pkg-config` instead.
+*shared* libraries.
 
 ## github.com/gen2brain/jxl
 
