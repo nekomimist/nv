@@ -1,9 +1,7 @@
 package viewer
 
 import (
-	"os"
 	"slices"
-	"time"
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
@@ -18,22 +16,7 @@ const (
 
 // A loader owns one immutable collection. An index identifies the entry
 // within it, and a version identifies the underlying file or archive.
-type fileVersion struct {
-	size     int64
-	modified time.Time
-}
-
-func versionOf(path collection.ImagePath) (fileVersion, error) {
-	name := path.Path
-	if path.ArchivePath != "" {
-		name = path.ArchivePath
-	}
-	info, err := os.Stat(name)
-	if err != nil {
-		return fileVersion{}, err
-	}
-	return fileVersion{size: info.Size(), modified: info.ModTime()}, nil
-}
+type fileVersion = collection.FileVersion
 
 type cachedPage struct {
 	index   int
@@ -76,7 +59,7 @@ func (c *pageCache) get(index int, version fileVersion, hint imgdecode.Hint) (Pa
 		return Page{}, false
 	}
 	item := c.entries[i]
-	if item.version != version {
+	if !item.version.Equal(version) {
 		c.remove(i)
 		return Page{}, false
 	}

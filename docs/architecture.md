@@ -98,9 +98,9 @@ decode lets it reuse a slot across book-mode changes without retaining the
 Go pixels. Reversing a spread swaps the two resources on the UI thread.
 
 The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
-index belongs to a fixed collection. File size and modification time identify
-the backing file or archive. F5 drops the cache and reopens archives even
-when those fields match. A higher resolution can satisfy a smaller request.
+index belongs to a fixed collection. File identity, size and modification
+time identify the backing file or archive. F5 drops the cache and reopens
+archives even when those fields match. A higher resolution can satisfy a smaller request.
 The reverse requires another decode. When opening a spread, the worker
 looks up its partner before caching the required page. It can then reuse
 the partner even if inserting the first page evicts it. The budget charges
@@ -286,6 +286,13 @@ and mouse navigation keep working while the pointer is over a card.
 - bounded reuse of open archive handles (via `archive_cache.go`) so
   sequential reads through solid RAR/7z archives do not re-decompress
   preceding entries on every load
+
+On Windows, cached ZIP, 7z and RAR handles allow delete sharing so that
+Explorer can rename or replace a book. Each worker checks the opened
+handle's volume, file index, size and write time against the current path
+before reusing it. Other platforms use `os.SameFile` for identity. A change
+invalidates the handle. Already uploaded pages in the regular viewer are
+refreshed on an explicit open. Directory listings remain snapshots.
 
 The regular Windows viewer selects storage through `internal/textureplan`.
 The DirectX driver in Ebitengine 2.8 rounds each texture axis to a power

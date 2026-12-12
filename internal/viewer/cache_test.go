@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
@@ -50,7 +51,7 @@ func TestSpreadDoesNotEvictItsNeighborBeforeUse(t *testing.T) {
 
 func TestCacheEvictsByCapacityAndRecency(t *testing.T) {
 	p := Page{Pixels: image.NewRGBA(image.Rect(0, 0, 2, 2)), Source: image.Pt(2, 2)}
-	version := fileVersion{size: 1}
+	version := fileVersion{Size: 1}
 	c := pageCache{budget: 2 * p.bytes()}
 	c.put(0, version, p)
 	c.put(1, version, p)
@@ -71,7 +72,7 @@ func TestCacheEvictsByCapacityAndRecency(t *testing.T) {
 	if c.used != c.budget || len(c.entries) != 2 {
 		t.Fatal("replacement counted twice")
 	}
-	if _, ok := c.get(0, fileVersion{size: 2}, imgdecode.Hint{}); ok || c.used != p.bytes() {
+	if _, ok := c.get(0, fileVersion{Size: 2}, imgdecode.Hint{}); ok || c.used != p.bytes() {
 		t.Fatal("stale page retained")
 	}
 	if c.entries[:cap(c.entries)][len(c.entries)].page.Pixels != nil {
@@ -152,6 +153,26 @@ func TestLoaderCacheInvalidation(t *testing.T) {
 			updated := load(false)
 			if first == updated {
 				t.Fatal("used stale pixels after file changed")
+			}
+			if tc.budget >= 4 {
+				// Preserve both the file length and the timestamp. Only
+				// the filesystem identity distinguishes these revisions.
+				when := time.Now().Add(-time.Hour).Truncate(time.Second)
+				if err := os.Chtimes(path, when, when); err != nil {
+					t.Fatal(err)
+				}
+				old := load(false)
+				if err := os.Rename(path, path+".previous"); err != nil {
+					t.Fatal(err)
+				}
+				write("changed contents")
+				if err := os.Chtimes(path, when, when); err != nil {
+					t.Fatal(err)
+				}
+				updated = load(false)
+				if updated == old || updated != load(false) {
+					t.Fatal("failed to distinguish same-size replacements from cache hits")
+				}
 			}
 			if updated == load(true) || closed != 1 {
 				t.Fatal("explicit reload did not reset pixels and archive handles")

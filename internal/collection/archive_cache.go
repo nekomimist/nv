@@ -6,9 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 )
 
 // maxCachedArchiveHandles bounds how many archive files can be kept open
@@ -18,15 +17,6 @@ import (
 // memory use predictable.
 const maxCachedArchiveHandles = 3
 
-// cachedArchiveHandle pairs an open archiveHandle with the archive file's
-// stat data at open time, so staleness (the file changing on disk) can be
-// detected before serving a read from it.
-type cachedArchiveHandle struct {
-	handle  archiveHandle
-	modTime time.Time
-	size    int64
-}
-
 // ArchiveCache is a small bounded cache of open archiveHandles,
 // keyed by archive path. It exists to avoid the O(n^2) cost of reopening
 // (and, for solid RAR/7z archives, re-decompressing entries 0..k-1) an
@@ -35,18 +25,13 @@ type cachedArchiveHandle struct {
 // Ownership: ArchiveCache is NOT safe for concurrent use and takes
 // no locks of its own. Each image worker owns one cache and closes it on exit.
 type ArchiveCache struct {
-	lru *lru.Cache[string, *cachedArchiveHandle]
+	lru *simplelru.LRU[string, archiveHandle]
 }
 
 func NewArchiveCache() *ArchiveCache {
-	l, err := lru.NewWithEvict[string, *cachedArchiveHandle](maxCachedArchiveHandles,
-		func(_ string, cached *cachedArchiveHandle) {
-			if cached != nil && cached.handle != nil {
-				cached.handle.Close()
-			}
-		})
+	l, err := simplelru.NewLRU(maxCachedArchiveHandles, func(_ string, h archiveHandle) { _ = h.Close() })
 	if err != nil {
-		// maxCachedArchiveHandles is a positive constant; NewWithEvict only
+		// maxCachedArchiveHandles is a positive constant; NewLRU only
 		// errors when size <= 0, so this is unreachable in practice.
 		panic(fmt.Sprintf("archive handle cache: %v", err))
 	}
@@ -98,16 +83,12 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byt
 		// Filesystem size comes from the open file, unlike archive metadata.
 		return readExact(f, size)
 	}
-	info, err := os.Stat(path.ArchivePath)
-	if err != nil {
-		return nil, err
-	}
-	cached, err := c.handleFor(path.ArchivePath, info)
+	cached, err := c.handleFor(path)
 	if err != nil {
 		return nil, err
 	}
 	if ahead {
-		h, ok := cached.handle.(*zipArchiveHandle)
+		h, ok := cached.(*zipArchiveHandle)
 		if !ok {
 			return nil, errors.New("archive does not support random reads")
 		}
@@ -115,40 +96,42 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byt
 			return nil, errors.New("entry ineligible for read-ahead")
 		}
 	}
-	data, err := cached.handle.ReadEntry(path.EntryPath, limit)
+	data, err := cached.ReadEntry(path.EntryPath, limit)
 	if errors.Is(err, errArchivePositionPassed) {
 		c.lru.Remove(path.ArchivePath)
-		cached, err = c.open(path.ArchivePath, info)
+		cached, err = c.open(path.ArchivePath)
 		if err != nil {
 			return nil, err
 		}
-		data, err = cached.handle.ReadEntry(path.EntryPath, limit)
+		data, err = cached.ReadEntry(path.EntryPath, limit)
 	}
 	return data, err
 }
 
-// handleFor returns a cached handle for archivePath, transparently
-// reopening it if it's missing or stale (mtime/size no longer match the
-// handle that was cached).
-func (c *ArchiveCache) handleFor(archivePath string, info os.FileInfo) (*cachedArchiveHandle, error) {
-	if cached, ok := c.lru.Get(archivePath); ok {
-		if cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
+// Compare with the original handle's snapshot. A renamed book can have
+// the same size and timestamp as the file now occupying its path.
+func (c *ArchiveCache) handleFor(path ImagePath) (archiveHandle, error) {
+	if cached, ok := c.lru.Get(path.ArchivePath); ok {
+		version, err := path.Version()
+		if err != nil {
+			c.lru.Remove(path.ArchivePath)
+			return nil, err
+		}
+		if cached.Version().Equal(version) {
 			return cached, nil
 		}
-		// The archive on disk changed since we cached it; drop and reopen.
-		c.lru.Remove(archivePath)
+		c.lru.Remove(path.ArchivePath)
 	}
-	return c.open(archivePath, info)
+	return c.open(path.ArchivePath)
 }
 
-func (c *ArchiveCache) open(archivePath string, info os.FileInfo) (*cachedArchiveHandle, error) {
+func (c *ArchiveCache) open(archivePath string) (archiveHandle, error) {
 	handle, err := openArchiveHandle(archivePath)
 	if err != nil {
 		return nil, err
 	}
-	cached := &cachedArchiveHandle{handle: handle, modTime: info.ModTime(), size: info.Size()}
-	c.lru.Add(archivePath, cached)
-	return cached, nil
+	c.lru.Add(archivePath, handle)
+	return handle, nil
 }
 
 // CloseAll closes and purges every cached handle. Call this when the

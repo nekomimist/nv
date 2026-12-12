@@ -119,7 +119,7 @@ func (l *Loader) preload(backward, spread bool) {
 }
 
 func (l *Loader) preloadPage(req *ticket, index, keep int, decode preloadFunc) {
-	version, err := versionOf(l.paths[index])
+	version, err := l.paths[index].Version()
 	if err != nil {
 		return
 	}

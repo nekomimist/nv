@@ -226,6 +226,14 @@ Windows の通常版では `cache_size`（既定 16 件）に加え、LRU 内の
 
 Win32 版の `-max-input-mib 256` はファイルまたは展開した 1 エントリ、`-max-image-mib 1024` はデコード後の寸法 × 4 を検査する。この例は両方を通過する。小さいメモリの環境でこのサイズを避けるには、例えば `-max-image-mib 256` を指定する。高ビット深度、複数フレーム、書庫辞書、デコーダー内部、同時処理中の画像、GPU はこの計算に含まれない。通常版の前景デコードにも同じ制限があるとは想定しない。両版とも JXL を先読みから外した。
 
+### 書庫のリネームと差し替え
+
+Windows x64 の 8c05da1 で、読み込み後も保持する ZIP が使用中となり、名前変更に失敗することを確認した。Linux では移動できたが、同じサイズと更新日時の別ファイルを置くと古い内容を読んだ。Windows では ZIP・7z・RAR を移動可能な共有モードで開き、ボリュームとファイル番号も照合するようにした。Linux では `os.SameFile` で識別する。各形式のテスト用コピーで、閲覧中の名前変更と元のパスが消えたときのハンドル破棄を確認した。
+
+Windows x64 のローカル一時フォルダで、4 KiB の ZIP Store エントリを繰り返し読み込んだ。`BenchmarkArchiveCacheRead` の 400 ms × 6 組の中央値は 26.41 → 29.28 µs、Go の割り当て回数は 11 → 10 回だった。照合に通常の読み取りハンドルを使った試作は約 38 µs かかったので、メタデータ取得用のハンドルに絞った。ネットワークドライブでは未測定。
+
+Win32 版の展開済みページにも単体ファイル・書庫の識別を適用した。同一条件の `BenchmarkRevisit`（1000 回 × 3 組）で ZIP 内 JPEG は 18.19 → 20.89 µs、512 → 400 B/op。既存ファイルを上書きし、サイズと更新日時まで保った変更は検出できない。Win32 版では F5 で明示的に再読込できる。一覧の作り直しと通常版の表示済みテクスチャの更新には開き直しが必要。
+
 ### Explorer からの連続起動
 
 通常版で別プロセスから画像を開く経路を、専用のローカル通信先で検証した。Windows x64 の変更前は 3 回とも、待ち受けの終了後も接続待ちが 300 ms 以上残った。また接続を閉じてから次の受付を始めるまでに、別の親インスタンスが同じ名前を取得できた。これは隙間を意図的に作った再現試験で、通常の起動での発生率は未計測。
@@ -264,6 +272,8 @@ go test -c -o /tmp/nv-timing.exe ./testdata/viewperf
   -width 719 -height 496 -trials 4 -turns 5 -idle 4s -test.timeout 160s)
 
 go test -tags native_decode -c -o /tmp/nv-pages.exe ./internal/viewer
+go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
+(cd internal/collection && /tmp/nv-archives.exe -test.run '^TestArchive' -test.bench BenchmarkArchiveCacheRead -test.benchmem -test.benchtime=400ms -test.count=6)
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkPreparePixels -test.benchmem -test.benchtime=5x -test.count=3

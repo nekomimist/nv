@@ -196,7 +196,7 @@ func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
 	if l.cache.budget <= 0 {
 		return item, nil
 	}
-	version, err := versionOf(l.paths[index])
+	version, err := l.paths[index].Version()
 	if err != nil {
 		return item, err
 	}
@@ -204,7 +204,7 @@ func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for l.current == req && l.flight != nil && l.flight.owner == req && l.flight.index == index {
-		if l.flight.version != version {
+		if !l.flight.version.Equal(version) {
 			l.flight.owner = nil
 			break
 		}
