@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"weak"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
 )
@@ -29,14 +30,14 @@ type ArchiveCache struct {
 	input inputBuffer
 }
 
-// One worker can retain at most this much input storage, including a
-// spare buffer for inspecting two pages together. Only the most recent
-// archive entry can be reused without a read.
+// Maximum strongly held input per worker, including a second buffer for
+// a spread. Only the last archive entry can be reused without a read.
 const maxBufferedInput = 8 << 20
 
 type inputBuffer struct {
 	data    []byte
 	spare   []byte
+	extra   weak.Pointer[[]byte]
 	path    ImagePath
 	version FileVersion
 }
@@ -49,6 +50,12 @@ func (b *inputBuffer) take() []byte {
 	}
 	b.path = ImagePath{}
 	b.version = FileVersion{}
+	if b.data == nil {
+		if p := b.extra.Value(); p != nil {
+			b.extra = weak.Pointer[[]byte]{}
+			return *p
+		}
+	}
 	return b.data
 }
 
@@ -56,6 +63,11 @@ func (b *inputBuffer) keep(data []byte, path ImagePath, version FileVersion) []b
 	if b != nil && cap(data) <= maxBufferedInput {
 		b.data, b.path, b.version = data, path, version
 		if cap(b.spare) > maxBufferedInput-cap(data) {
+			// A pair can exceed the budget even when each page fits.
+			// Let GC reclaim the older buffer on its next cycle. Keep
+			// its capacity usable until then, never its previous content.
+			spare := b.spare
+			b.extra = weak.Make(&spare)
 			b.spare = nil
 		}
 	}
@@ -107,7 +119,7 @@ func (c *ArchiveCache) BorrowImage(path ImagePath, limit int64) ([]byte, error) 
 // additional borrow on the same worker. Call it once between the two
 // reads. The next read uses separate storage, including on failure.
 func (c *ArchiveCache) PreserveInput() {
-	c.input = inputBuffer{data: c.input.spare, spare: c.input.data}
+	c.input = inputBuffer{data: c.input.spare, spare: c.input.data, extra: c.input.extra}
 }
 
 func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input *inputBuffer) ([]byte, error) {

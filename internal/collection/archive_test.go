@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
+	"weak"
 )
 
 // requireFixture skips the test if the given fixture file is not present.
@@ -532,14 +534,41 @@ func TestPreserveInput(t *testing.T) {
 		backing = pair
 	}
 	c.input.keep(make([]byte, maxBufferedInput), second, FileVersion{})
-	if c.input.spare != nil || cap(c.input.data) != maxBufferedInput {
+	if c.input.spare != nil || cap(c.input.data) != maxBufferedInput || c.input.extra == (weak.Pointer[[]byte]{}) {
 		t.Fatal("spare exceeded the worker budget")
 	}
 	c.PreserveInput()
 	c.CloseAll()
-	if c.input.spare != nil {
+	if c.input.spare != nil || c.input.extra != (weak.Pointer[[]byte]{}) {
 		t.Fatal("spare survived a cache flush")
 	}
+}
+
+func TestPreserveInputReclaimsCapacity(t *testing.T) {
+	c := NewArchiveCache()
+	defer c.CloseAll()
+	path := ImagePath{Path: filepath.Join(t.TempDir(), "new.png")}
+	if err := os.WriteFile(path.Path, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the slice header live in the test so the spare survives until
+	// take. The worker itself keeps only a weak reference.
+	spare := []byte("stale")
+	first := []byte("first")
+	c.input.data = first
+	c.input.extra = weak.Make(&spare)
+	c.PreserveInput()
+	got, err := c.BorrowImage(path, 3)
+	if err != nil || string(got) != "new" || string(first) != "first" ||
+		&got[0] != &spare[0] || cap(got) != 3 || c.input.extra.Value() != nil {
+		t.Fatalf("recovered buffer %q, first %q: %v", got, first, err)
+	}
+	c.PreserveInput()
+	next, err := c.BorrowImage(path, 3)
+	if err != nil || &next[0] != &first[0] || &next[0] == &got[0] {
+		t.Fatalf("reused a live borrow: %v", err)
+	}
+	runtime.KeepAlive(&spare)
 }
 
 func TestBorrowedInputBoundAndFailedRead(t *testing.T) {
