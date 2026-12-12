@@ -134,16 +134,17 @@ func (a *Session) showingCurrent() bool {
 
 // Keep the first page in reading order, including in an RTL spread.
 func (a *Session) keepFirst() {
-	if a.right.X == 0 {
-		return
+	a.loader.retain(Request{Index: a.index, Book: a.book, pair: standalone, Hint: a.residentHint, learned: a.learned})
+	if a.right.X != 0 {
+		if a.rtl {
+			a.swap()
+		}
+		a.window.Clear(1)
+		a.slots[1] = residentPage{}
+		a.right = image.Point{}
+		a.Redraw()
 	}
-	if a.rtl {
-		a.swap()
-	}
-	a.window.Clear(1)
-	a.slots[1] = residentPage{}
-	a.right = image.Point{}
-	a.Redraw()
+	a.preload()
 }
 
 // MarkSpread learns the source proportions of the pages actually visible.
@@ -335,9 +336,13 @@ func (a *Session) Receive() {
 	a.residentHint = r.Hint
 	if a.pending == idle {
 		a.window.Title(a.label())
-		if a.zoom == 0 && a.displayed == a.index {
-			a.loader.preload(a.backward, a.right.X != 0)
-		}
+		a.preload()
+	}
+}
+
+func (a *Session) preload() {
+	if a.zoom == 0 && a.showingCurrent() {
+		a.loader.preload(a.backward, a.right.X != 0, a.singles)
 	}
 }
 

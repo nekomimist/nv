@@ -169,7 +169,7 @@ func TestArchiveSpread(t *testing.T) {
 			req := Request{Hint: imgdecode.Hint{MaxWidth: 50, MaxHeight: 50}}
 			l.Request(req)
 			nextResult(t, l, ready)
-			l.preload(false, false)
+			l.preload(false, false, nil)
 			synctest.Wait()
 			i := l.cache.find(1)
 			if i < 0 || len(ready) != 0 {
@@ -314,7 +314,7 @@ func TestForegroundLimitAlsoAppliesToPreload(t *testing.T) {
 		req := Request{Hint: imgdecode.Hint{MaxWidth: 64, MaxHeight: 64}}
 		l.Request(req)
 		first := nextResult(t, l, ready)
-		l.preload(false, false)
+		l.preload(false, false, nil)
 		synctest.Wait()
 		if l.cache.find(1) >= 0 {
 			t.Fatal("preload bypassed image limit")

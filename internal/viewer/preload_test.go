@@ -3,6 +3,7 @@ package viewer
 import (
 	"errors"
 	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -51,7 +52,7 @@ func TestPreloadPromotion(t *testing.T) {
 				defer l.Close()
 				defer release()
 				f := syntheticPage()
-				l.startPreload(func(i int, _ imgdecode.Hint, _ int64, _ func() bool) (Frame, error) {
+				l.startPreload(func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
 					predicted = append(predicted, i)
 					<-resume
 					if mode == "error" {
@@ -61,7 +62,7 @@ func TestPreloadPromotion(t *testing.T) {
 				}, func() {})
 				l.Request(Request{Hint: hint})
 				nextResult(t, l, ready)
-				l.preload(false, false)
+				l.preload(false, false, nil)
 				synctest.Wait()
 				if !slices.Equal(predicted, []int{1}) || len(ready) != 0 {
 					t.Fatalf("preload %v, wakeups %d", predicted, len(ready))
@@ -122,6 +123,7 @@ func TestPreloadPlan(t *testing.T) {
 		{"spread", 2, true, false, false, 64, []int{4, 5}},
 		{"previous spread", 3, true, true, false, 64, []int{2, 1}},
 		{"backward pair", 3, true, true, false, 64, []int{1, 0}},
+		{"previous single", 3, true, true, false, 64, []int{2}},
 		{"end", 7, false, false, false, 64, nil},
 		{"end spread", 5, true, false, false, 64, []int{7}},
 		{"no room", 2, true, false, false, 32, nil},
@@ -136,8 +138,8 @@ func TestPreloadPlan(t *testing.T) {
 					return syntheticPage(), nil
 				}, func() { ready <- struct{}{} }, func() {})
 				defer l.Close()
-				l.startPreload(func(i int, _ imgdecode.Hint, limit int64, _ func() bool) (Frame, error) {
-					if limit < 16 {
+				l.startPreload(func(i int, hint imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+					if limit := hint.MaxRGBABytes; limit < 16 {
 						t.Errorf("unexpected limit: %d", limit)
 					}
 					predicted = append(predicted, i)
@@ -152,7 +154,11 @@ func TestPreloadPlan(t *testing.T) {
 				}
 				l.Request(req)
 				r := nextResult(t, l, ready)
-				l.preload(tc.backward, r.Second.Pixels != nil)
+				var singles map[int]bool
+				if tc.name == "previous single" {
+					singles = map[int]bool{2: true}
+				}
+				l.preload(tc.backward, r.Second.Pixels != nil, singles)
 				synctest.Wait()
 				if !slices.Equal(predicted, tc.want) || len(ready) != 0 || l.cache.used > tc.budget || l.cache.find(tc.index) < 0 {
 					t.Fatalf("got %v, expected %v, bytes %d", predicted, tc.want, l.cache.used)
@@ -170,7 +176,7 @@ func TestPreloadAfterRejectedCacheHit(t *testing.T) {
 			return syntheticPage(), nil
 		}, func() { ready <- struct{}{} }, func() {})
 		defer l.Close()
-		l.startPreload(func(i int, _ imgdecode.Hint, _ int64, _ func() bool) (Frame, error) {
+		l.startPreload(func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
 			return syntheticPage(), nil
 		}, func() {})
 		hint := imgdecode.Hint{MaxWidth: 20, MaxHeight: 20}
@@ -186,10 +192,104 @@ func TestPreloadAfterRejectedCacheHit(t *testing.T) {
 		if shown.Second.Pixels != nil || shown.First.Pixels != start.First.Pixels {
 			t.Fatal("expected a single visible page from cache")
 		}
-		l.preload(true, false)
+		l.preload(true, false, nil)
 		synctest.Wait()
 		if l.cache.find(3) < 0 || l.cache.find(2) < 0 || l.cache.find(4) >= 0 {
 			t.Fatal("preload kept the rejected partner over the visible page")
 		}
 	})
+}
+
+func TestPreloadSpreadSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second int
+		learned       []float64
+		pair          bool
+	}{
+		{"compatible", 12, 11, nil, true},
+		{"standalone", 3, 12, nil, false},
+		{"incompatible", 12, 24, nil, false},
+		{"learned", 12, 11, []float64{1}, false},
+		{"one learned", 12, 9, []float64{1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			var paths []collection.ImagePath
+			for _, w := range []int{tc.second, tc.first, 12, tc.first, tc.second} {
+				f, err := os.CreateTemp(dir, "*.png")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := png.Encode(f, image.NewGray(image.Rect(0, 0, w, 12))); err != nil {
+					f.Close()
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+				paths = append(paths, collection.ImagePath{Path: f.Name()})
+			}
+			synctest.Test(t, func(t *testing.T) {
+				for _, step := range []int{-1, 1} {
+					ready := make(chan struct{}, 1)
+					l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultOptions())
+					defer l.Close()
+					l.Request(Request{Index: 2, Book: true, pair: standalone, learned: tc.learned,
+						Hint: imgdecode.Hint{MaxWidth: 100, MaxHeight: 100}})
+					nextResult(t, l, ready)
+					l.preload(step < 0, false, nil)
+					synctest.Wait()
+					if l.cache.find(2+step) < 0 || (l.cache.find(2+2*step) >= 0) != tc.pair {
+						t.Errorf("step %d: cached %d pages, want pair %v", step, len(l.cache.entries), tc.pair)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestRetainedViewCancelsOldSpreadPreload(t *testing.T) {
+	paths := preloadPaths(t)
+	for _, action := range []string{"leave book", "mark spread"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				w.size, w.ready = image.Pt(16, 16), make(chan struct{}, 2)
+				a := &Session{window: w, paths: paths, displayed: -1, book: true}
+				a.loader = startLoader(paths, DefaultCacheBytes, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+					return syntheticPage(), nil
+				}, w.Wake, func() {})
+				defer a.Close()
+				resume := make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				defer release()
+				var decoded []int
+				a.loader.startPreload(func(i int, _ imgdecode.Hint, accept imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+					if accept != nil && !accept(2, 2) {
+						return Frame{}, nil
+					}
+					decoded = append(decoded, i)
+					<-resume
+					return syntheticPage(), nil
+				}, func() {})
+				a.load(loadView)
+				receiveView(t, a, w)
+				synctest.Wait()
+				if !slices.Equal(decoded, []int{2}) {
+					t.Fatalf("expected in-flight prediction for page 2, got %v", decoded)
+				}
+				if action == "leave book" {
+					a.ToggleBook()
+				} else {
+					a.MarkSpread()
+				}
+				release()
+				synctest.Wait()
+				if !slices.Equal(decoded, []int{2}) || a.loader.cache.find(2) >= 0 || len(w.ready) != 0 {
+					t.Fatalf("obsolete prediction survived, decoded %v, cache size %d", decoded, len(a.loader.cache.entries))
+				}
+			})
+		})
+	}
 }

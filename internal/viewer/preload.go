@@ -5,6 +5,7 @@ import (
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
+	"nv/navlogic"
 )
 
 // Bound both compressed input and worst-case retained RGBA independently.
@@ -15,8 +16,9 @@ const (
 )
 
 type preloadPlan struct {
-	owner                       *ticket
-	first, step, count, visible int
+	owner                *ticket
+	first, step, visible int
+	pair                 bool
 }
 
 type preloadJob struct {
@@ -25,14 +27,13 @@ type preloadJob struct {
 	version fileVersion
 }
 
-type preloadFunc func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error)
+type preloadFunc func(index int, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error)
 
 func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
-	l.startPreload(func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error) {
-		hint.MaxRGBABytes = limit
+	l.startPreload(func(index int, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 		hint.FastJPEG = options.FastJPEG
-		return DecodeAhead(archives, l.paths[index], hint, options, wanted)
+		return decodeAhead(archives, l.paths[index], hint, options, accept, wanted)
 	}, archives.CloseAll)
 }
 
@@ -40,6 +41,10 @@ func (l *Loader) enablePreload(options Options) {
 // decoding. A nil image means to leave the page for a foreground request.
 // The caller must not cache an error or a skipped prediction as a failure.
 func DecodeAhead(archives *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, options Options, wanted func() bool) (Frame, error) {
+	return decodeAhead(archives, path, hint, options, nil, wanted)
+}
+
+func decodeAhead(archives *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, options Options, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 	if !path.PreloadCandidate() {
 		return Frame{}, nil
 	}
@@ -56,7 +61,7 @@ func DecodeAhead(archives *collection.ArchiveCache, path collection.ImagePath, h
 	hint.MaxRGBABytes = limit
 	start := time.Now()
 	data, err := archives.BorrowAhead(path, inputLimit)
-	if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit) {
+	if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit, accept) {
 		return Frame{}, err
 	}
 	f := Frame{Read: time.Since(start)}
@@ -76,20 +81,31 @@ func (l *Loader) startPreload(decode preloadFunc, closeCache func()) {
 				closeCache()
 				generation = plan.owner.generation
 			}
-			for i := range plan.count {
-				index := plan.first + i*plan.step
-				if index < 0 || index >= len(l.paths) || !l.active(plan.owner) {
-					break
-				}
-				l.preloadPage(plan, index, plan.visible+i, decode)
+			first := l.preloadPage(plan, plan.first, plan.visible, nil, decode)
+			if plan.pair && navlogic.CanPairPage(first) {
+				l.preloadPage(plan, plan.first+plan.step, plan.visible+1, plan.owner.partnerFilter(first), decode)
 			}
 		}
 	})
 }
 
+// A completed view can change without a foreground load. Retire its old
+// prediction and publish the new anchor and learning snapshot together.
+func (l *Loader) retain(req Request) {
+	if l.plans == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.current = &ticket{Request: req, generation: l.current.generation}
+	if l.flight != nil {
+		l.flight.owner = nil
+	}
+}
+
 // Called by the UI after a successful presentation, including any
-// resolution refinement. A newer request cancels the rest of this plan.
-func (l *Loader) preload(backward, spread bool) {
+// resolution refinement. Only the UI reads its page boundary history.
+func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	if l.plans == nil {
 		return
 	}
@@ -99,17 +115,15 @@ func (l *Loader) preload(backward, spread bool) {
 	if req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 {
 		return
 	}
-	plan := preloadPlan{owner: req, step: 1, count: 1, visible: 1}
+	plan := preloadPlan{owner: req, step: 1, pair: req.Book, visible: 1}
 	if spread {
 		plan.visible = 2
-	}
-	if req.Book {
-		plan.count = 2
 	}
 	first := req.firstIndex(spread)
 	plan.first = first + plan.visible
 	if backward {
 		plan.first, plan.step = first-1, -1
+		plan.pair = req.Book && !singles[plan.first]
 	}
 	select {
 	case <-l.plans:
@@ -118,26 +132,29 @@ func (l *Loader) preload(backward, spread bool) {
 	l.plans <- plan
 }
 
-func (l *Loader) preloadPage(plan preloadPlan, index, keep int, decode preloadFunc) {
+func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode.SourceFilter, decode preloadFunc) navlogic.PageMetrics {
 	req := plan.owner
+	if index < 0 || index >= len(l.paths) || !l.active(req) {
+		return navlogic.PageMetrics{}
+	}
 	version, err := l.paths[index].Version()
 	if err != nil {
-		return
+		return navlogic.PageMetrics{}
 	}
 
 	l.mu.Lock()
 	if l.current != req {
 		l.mu.Unlock()
-		return
+		return navlogic.PageMetrics{}
 	}
-	if _, hit := l.cache.get(index, version, req.Hint); hit {
+	if p, hit := l.cache.get(index, version, req.Hint); hit {
 		l.mu.Unlock()
-		return
+		return p.metrics()
 	}
 	limit := min(l.cache.preloadSpace(index, plan.step, keep), int64(maxPreloadRGBA))
 	if limit < 4 {
 		l.mu.Unlock()
-		return
+		return navlogic.PageMetrics{}
 	}
 	job := &preloadJob{owner: req, index: index, version: version}
 	l.flight = job
@@ -148,7 +165,9 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, decode preloadFu
 		defer l.mu.Unlock()
 		return job.owner != nil && job.owner == l.current
 	}
-	f, err := decode(index, req.Hint, limit, wanted)
+	hint := req.Hint
+	hint.MaxRGBABytes = limit
+	f, err := decode(index, hint, accept, wanted)
 	var p Page
 	if err == nil && f.Pixels != nil && wanted() {
 		p = f.page()
@@ -160,4 +179,5 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, decode preloadFu
 	l.flight = nil
 	l.changed.Broadcast()
 	l.mu.Unlock()
+	return p.metrics()
 }

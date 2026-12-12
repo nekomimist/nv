@@ -53,6 +53,10 @@ type Page struct {
 	revision uint64
 }
 
+func (p Page) metrics() navlogic.PageMetrics {
+	return navlogic.PageMetrics{Width: p.Source.X, Height: p.Source.Y}
+}
+
 type Result struct {
 	Request
 	First, Second  Page
@@ -269,7 +273,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	// evict it. Release unrelated LRU entries before decoding a second
 	// miss so both new pages don't sit outside the budget at once.
 	neighbor := req.neighbor()
-	a := navlogic.PageMetrics{Width: first.page.Source.X, Height: first.page.Source.Y}
+	a := first.page.metrics()
 	wantPair := neighbor >= 0 && neighbor < count && navlogic.CanPairPage(a)
 	var next cachedPage
 	if wantPair {
@@ -283,9 +287,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	// The codec already reads the original dimensions before allocating
 	// pixels. Ask it to stop there for an incompatible optional page.
 	if next.page.Pixels == nil {
-		r.SecondErr = l.fill(req, &next, decode, func(w, h int) bool {
-			return req.canPair(a, w, h)
-		})
+		r.SecondErr = l.fill(req, &next, decode, req.partnerFilter(a))
 	}
 	if r.SecondErr != nil || next.page.Pixels == nil {
 		return r
@@ -303,4 +305,8 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 
 func (req *ticket) canPair(first navlogic.PageMetrics, w, h int) bool {
 	return navlogic.ShouldUseBookMode(first, navlogic.PageMetrics{Width: w, Height: h}, 1.5, req.learned)
+}
+
+func (req *ticket) partnerFilter(first navlogic.PageMetrics) imgdecode.SourceFilter {
+	return func(w, h int) bool { return req.canPair(first, w, h) }
 }

@@ -121,8 +121,13 @@ Temporary buffers, uncached results and Direct2D resources are additional.
 After a fit-mode presentation, the session can schedule one view in the
 direction of travel. One extra worker owns the latest plan and decodes at
 most one page at a time. It checks input length, file signatures and source
-dimensions before decoding and reserves room for the most recently viewed
-pages. RAR and 7z reads stay on the foreground worker. A matching request
+dimensions before decoding. The second prediction requires an eligible
+first page and uses the same spread rules as the foreground, including
+learned ratios and known single-page boundaries. Keeping the first bitmap
+after B or J replaces the plan without a foreground read. The LRU reserves
+space by index for cached visible pages and the first prediction, even
+when a rejected neighbor was accessed more recently.
+RAR and 7z reads stay on the foreground worker. A matching request
 can take over a prediction in progress. A jump, reload or change of resolution
 releases that wait. Speculative completion never posts a window message.
 Neither worker holds the shared lock across file reads, codecs or UI callbacks.
