@@ -287,6 +287,14 @@ and mouse navigation keep working while the pointer is over a card.
   sequential reads through solid RAR/7z archives do not re-decompress
   preceding entries on every load
 
+Each collected archive page carries its one-based directory position in
+`ImagePath.EntryNumber`. The position counts directories and non-image
+members too. ZIP and 7z reuse the reader's directory slice and check the
+name at that position. RAR advances to the position and reopens for a
+backward read. A name-only request (number zero) scans for the first
+match. This keeps duplicate names distinct through sorting, preloading
+and caching. The Win32 session indexes its immutable list directly.
+
 On Windows, cached ZIP, 7z and RAR handles allow delete sharing so that
 Explorer can rename or replace a book. Each worker checks the opened
 handle's volume, file index, size and write time against the current path
@@ -398,9 +406,10 @@ report `Reduced: false`, which means "no higher-resolution version exists".
 JPEG XL therefore reaches the tiling stage only after a full-resolution
 decode and can have high transient memory use for very large sources.
 
-The cache is keyed by `imgCacheKey{path, tier}` with a budget tier and a
-full tier, so both can coexist and a late budget result can never overwrite
-a full-resolution one. `GetImage` prefers the full tier and otherwise
+The regular viewer uses `imgCacheKey{pageID, tier}`. The page ID combines
+the display path and archive entry number. Separate budget and full tiers
+prevent a late budget result from overwriting a full-resolution one.
+`GetImage` prefers the full tier and otherwise
 returns the budget image. A refinement requests full resolution when the
 current decode falls short of the aspect-preserving display target.
 An arriving full image frees its smaller cache slot before insertion and

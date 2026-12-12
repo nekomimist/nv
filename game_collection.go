@@ -69,26 +69,29 @@ func (s CollectionSource) collect(sortMethod int) ([]ImagePath, error) {
 	}
 }
 
-func (g *Game) getCurrentImagePath() string {
-	imagePath, ok := g.imageManager.GetPath(g.idx)
-	if !ok {
-		return ""
-	}
-	return imagePath.Path
+func findImagePathIndex(paths []ImagePath, targetPath string) int {
+	return findPageIndex(paths, ImagePath{Path: targetPath})
 }
 
-func findImagePathIndex(paths []ImagePath, targetPath string) int {
-	if targetPath == "" {
+func findPageIndex(paths []ImagePath, target ImagePath) int {
+	if target.Path == "" {
 		return -1
 	}
 
-	for i, imagePath := range paths {
-		if imagePath.Path == targetPath {
+	first := -1
+	for i, p := range paths {
+		if p.Path != target.Path {
+			continue
+		}
+		if target.EntryNumber == 0 || p.EntryNumber == target.EntryNumber {
 			return i
 		}
+		if first == -1 {
+			first = i
+		}
 	}
-
-	return -1
+	// A replaced book may have moved this member to another position.
+	return first
 }
 
 func (g *Game) setCurrentIndex(targetIdx int) {
@@ -96,14 +99,14 @@ func (g *Game) setCurrentIndex(targetIdx int) {
 }
 
 func (g *Game) reloadPathsForCurrentSource() bool {
-	currentPath := g.getCurrentImagePath()
+	current, _ := g.imageManager.GetPath(g.idx)
 
 	paths, err := g.collectionSource.collect(g.config.SortMethod)
 	if err != nil || len(paths) == 0 {
 		debugKV("collection", "reload_paths_failed",
 			"source_mode", g.collectionSource.Mode,
 			"sort_method", g.config.SortMethod,
-			"current_path", currentPath,
+			"current_path", current.Path,
 			"paths_count", len(paths),
 			"error", err,
 		)
@@ -113,7 +116,7 @@ func (g *Game) reloadPathsForCurrentSource() bool {
 	g.imageManager.SetPaths(paths)
 	g.presented = navlogic.DisplayPlan{}
 
-	targetIdx := findImagePathIndex(paths, currentPath)
+	targetIdx := findPageIndex(paths, current)
 	if targetIdx < 0 && g.collectionSource.Mode == CollectionSourceExpandedSingleDirectory {
 		targetIdx = findImagePathIndex(paths, g.collectionSource.ExpandedFilePath)
 	}
@@ -126,7 +129,7 @@ func (g *Game) reloadPathsForCurrentSource() bool {
 	debugKV("collection", "reload_paths_complete",
 		"source_mode", g.collectionSource.Mode,
 		"sort_method", g.config.SortMethod,
-		"current_path", currentPath,
+		"current_path", current.Path,
 		"target_idx", targetIdx,
 		"paths_count", len(paths),
 	)

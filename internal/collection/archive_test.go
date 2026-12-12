@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -32,7 +33,7 @@ func firstFileEntryName(t *testing.T, archivePath string) string {
 	}
 	defer h.Close()
 
-	for _, e := range h.Entries() {
+	for e := range h.Entries {
 		if !e.IsDir {
 			return e.Name
 		}
@@ -50,7 +51,7 @@ func fileEntryNames(t *testing.T, archivePath string) []string {
 	defer h.Close()
 
 	var names []string
-	for _, e := range h.Entries() {
+	for e := range h.Entries {
 		if !e.IsDir {
 			names = append(names, e.Name)
 		}
@@ -98,7 +99,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("openArchiveHandle: %v", err)
 			}
-			entries := listHandle.Entries()
+			entries := slices.Collect(listHandle.Entries)
 			if err := listHandle.Close(); err != nil {
 				t.Fatalf("closing enumeration handle: %v", err)
 			}
@@ -119,7 +120,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 				}
 				sawFile = true
 
-				data, err := readHandle.ReadEntry(entry.Name, 0)
+				data, err := readHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0)
 				if err != nil {
 					t.Fatalf("ReadEntry(%q): %v", entry.Name, err)
 				}
@@ -131,7 +132,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("openArchiveHandle (compare): %v", err)
 				}
-				want, err := compareHandle.ReadEntry(entry.Name, 0)
+				want, err := compareHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0)
 				if err != nil {
 					compareHandle.Close()
 					t.Fatalf("compare ReadEntry(%q): %v", entry.Name, err)
@@ -178,11 +179,11 @@ func TestPureArchiveHandleOutOfOrder(t *testing.T) {
 			}
 			defer handle.Close()
 
-			if _, err := handle.ReadEntry(later, 0); err != nil {
+			if _, err := handle.ReadEntry(ImagePath{EntryPath: later}, 0); err != nil {
 				t.Fatalf("ReadEntry(later=%q): %v", later, err)
 			}
 
-			_, err = handle.ReadEntry(earlier, 0)
+			_, err = handle.ReadEntry(ImagePath{EntryPath: earlier}, 0)
 			if tc.expectRarErr {
 				if !errors.Is(err, errArchivePositionPassed) {
 					t.Fatalf("ReadEntry(earlier=%q) after later: got err=%v, want errArchivePositionPassed", earlier, err)
@@ -260,7 +261,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 			return nil, err
 		}
 		defer h.Close()
-		return h.ReadEntry(originalEntry, 0)
+		return h.ReadEntry(ImagePath{EntryPath: originalEntry}, 0)
 	})()
 	if err != nil {
 		t.Fatalf("reading ground truth from %s: %v", original, err)
@@ -285,7 +286,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 			return nil, err
 		}
 		defer h.Close()
-		return h.ReadEntry(replacementEntry, 0)
+		return h.ReadEntry(ImagePath{EntryPath: replacementEntry}, 0)
 	})()
 	if err != nil {
 		t.Fatalf("reading ground truth from %s: %v", replacement, err)
@@ -364,6 +365,77 @@ func TestReadSizedEntry(t *testing.T) {
 			data, err := readSizedEntry(tc.r, tc.size)
 			if (err == nil) != tc.ok || (tc.ok && len(data) != int(tc.size)) {
 				t.Fatalf("%q: %v", data, err)
+			}
+		})
+	}
+}
+
+func TestDuplicateMembersKeepPhysicalNumbers(t *testing.T) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for i, name := range []string{"chapter/", "p.png", "info.txt", "p.png", "a.png"} {
+		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i > 0 {
+			if _, err := w.Write([]byte{byte(i + 1)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	book := filepath.Join(t.TempDir(), "pages.zip")
+	if err := os.WriteFile(book, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := Collect([]string{book}, NaturalOrder, func(_ string, e error) { t.Fatal(e) })
+	if err != nil || len(paths) != 3 || paths[1].Path != paths[2].Path {
+		t.Fatalf("listing: %v, %v", paths, err)
+	}
+	cache := NewArchiveCache()
+	defer cache.CloseAll()
+	for i, number := range []int{5, 2, 4} {
+		p := paths[i]
+		for _, read := range []func(ImagePath, int64) ([]byte, error){cache.ReadImage, cache.ReadAhead} {
+			data, err := read(p, 1)
+			if err != nil || p.EntryNumber != number || !bytes.Equal(data, []byte{byte(number)}) {
+				t.Fatalf("%+v: got %v, %v, want entry %d", p, data, err, number)
+			}
+		}
+	}
+	stale := paths[0]
+	stale.EntryNumber = 2
+	if _, err := cache.ReadImage(stale, 1); err == nil {
+		t.Fatal("read a different member after an archive reorder")
+	}
+	if data, err := cache.ReadEntry(book, "p.png"); err != nil || !bytes.Equal(data, []byte{2}) {
+		t.Fatalf("name-only lookup: %v, %v", data, err)
+	}
+}
+
+func TestNumberedArchiveReads(t *testing.T) {
+	for _, name := range []string{"test_archive.zip", "test_archive.7z", "test11.rar", "test_solid.rar"} {
+		t.Run(name, func(t *testing.T) {
+			book := requireFixture(t, filepath.Join("..", "..", "test_images", name))
+			paths, err := Collect([]string{book}, func([]ImagePath) {}, func(_ string, e error) { t.Fatal(e) })
+			if err != nil || len(paths) == 0 {
+				t.Fatalf("image listing: %v, %v", paths, err)
+			}
+			cache, reference := NewArchiveCache(), NewArchiveCache()
+			defer cache.CloseAll()
+			defer reference.CloseAll()
+			for _, p := range append(paths, paths[0]) {
+				got, err := cache.ReadImage(p, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, err := reference.ReadEntry(book, p.EntryPath)
+				if p.EntryNumber == 0 || err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("numbered and named lookups disagree: %+v, %v", p, err)
+				}
 			}
 		})
 	}

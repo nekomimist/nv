@@ -92,18 +92,20 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byt
 		if !ok {
 			return nil, errors.New("archive does not support random reads")
 		}
-		if entry := h.files[path.EntryPath]; entry == nil || entry.CompressedSize64 > uint64(limit) {
+		entry := h.entry(path)
+		if entry == nil || entry.CompressedSize64 > uint64(limit) {
 			return nil, errors.New("entry ineligible for read-ahead")
 		}
+		return readZIPFile(entry, limit)
 	}
-	data, err := cached.ReadEntry(path.EntryPath, limit)
+	data, err := cached.ReadEntry(path, limit)
 	if errors.Is(err, errArchivePositionPassed) {
 		c.lru.Remove(path.ArchivePath)
 		cached, err = c.open(path.ArchivePath)
 		if err != nil {
 			return nil, err
 		}
-		data, err = cached.ReadEntry(path.EntryPath, limit)
+		data, err = cached.ReadEntry(path, limit)
 	}
 	return data, err
 }

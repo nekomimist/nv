@@ -49,6 +49,9 @@ func (s *SimpleSortStrategy) Sort(images []ImagePath) []ImagePath {
 
 func (s *SimpleSortStrategy) SortInPlace(images []ImagePath) {
 	sort.Slice(images, func(i, j int) bool {
+		if images[i].Path == images[j].Path {
+			return images[i].EntryNumber < images[j].EntryNumber
+		}
 		return images[i].Path < images[j].Path
 	})
 }

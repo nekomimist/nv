@@ -226,6 +226,19 @@ Windows の通常版では `cache_size`（既定 16 件）に加え、LRU 内の
 
 Win32 版の `-max-input-mib 256` はファイルまたは展開した 1 エントリ、`-max-image-mib 1024` はデコード後の寸法 × 4 を検査する。この例は両方を通過する。小さいメモリの環境でこのサイズを避けるには、例えば `-max-image-mib 256` を指定する。高ビット深度、複数フレーム、書庫辞書、デコーダー内部、同時処理中の画像、GPU はこの計算に含まれない。通常版の前景デコードにも同じ制限があるとは想定しない。両版とも JXL を先読みから外した。
 
+### 同名ページと一覧作成
+
+同じ名前の画像が複数ある書庫で、別のページを表示したり、並べ替えで選択を失ったりする問題を修正した。ディレクトリや画像以外の項目も数えた 1 始まりの番号を保持する。ZIP と 7z はライブラリが持つ目次を番号で引き、名前も照合する。RAR は番号まで読み進め、戻るときだけ開き直す。番号のない名前指定は先頭からの検索になる。64 ビット環境ではパス情報が 1 件 8 バイト増える一方、目次の複製や名前から引くためのマップを省ける。
+
+Windows x64 で 0078ff7 と変更後を比較した。空の `chapter/00000.png` から `chapter/09999.png` を ZIP Store に入れた合成書庫を使い、各 15 回 × 6 組の中央値を取った。並べ替えと画像のデコードは含まない。初回読み込みは取得済みの一覧から末尾を指定し、毎回書庫を開いて閉じる。
+
+| 処理 | 時間 | Go の割り当て量 |
+|---|---:|---:|
+| 1 万件の一覧作成 | 4.16 → 3.11 ms | 6.78 → 4.34 MB/op |
+| 末尾の初回読み込み | 2.76 → 1.89 ms | 3.50 → 2.81 MB/op |
+
+同名で寸法の異なる 2 枚を入れた ZIP も用意した。通常版で 2 枚目を選び、自然順、文字列順、書庫順を切り替えても同じ画像を再デコードせずに表示できた。
+
 ### 書庫のリネームと差し替え
 
 Windows x64 の 8c05da1 で、読み込み後も保持する ZIP が使用中となり、名前変更に失敗することを確認した。Linux では移動できたが、同じサイズと更新日時の別ファイルを置くと古い内容を読んだ。Windows では ZIP・7z・RAR を移動可能な共有モードで開き、ボリュームとファイル番号も照合するようにした。Linux では `os.SameFile` で識別する。各形式のテスト用コピーで、閲覧中の名前変更と元のパスが消えたときのハンドル破棄を確認した。
@@ -273,6 +286,7 @@ go test -c -o /tmp/nv-timing.exe ./testdata/viewperf
 
 go test -tags native_decode -c -o /tmp/nv-pages.exe ./internal/viewer
 go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
+(cd internal/collection && /tmp/nv-archives.exe -test.run '^$' -test.bench BenchmarkZIPDirectory -test.benchmem -test.benchtime=15x -test.count=6)
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestArchive' -test.bench BenchmarkArchiveCacheRead -test.benchmem -test.benchtime=400ms -test.count=6)
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3

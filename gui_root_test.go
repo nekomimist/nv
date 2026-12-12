@@ -390,7 +390,7 @@ func TestGUI_GetImageReturnsBudgetTierInsteadOfPlaceholder(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	budgetImg := testDisplayImage(40, 30)
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	got := manager.GetImage(0, imgdecode.Hint{})
 	if got != budgetImg {
@@ -412,8 +412,8 @@ func TestGUI_GetImageTierFullWinsOverTierBudget(t *testing.T) {
 
 	budgetImg := testDisplayImage(40, 30)
 	fullImg := testDisplayImage(400, 300)
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierFull}, fullImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierFull), fullImg)
 
 	got := manager.GetImage(0, imgdecode.Hint{})
 	if got != fullImg {
@@ -431,9 +431,9 @@ func TestGUI_GetImageKeepsBudgetTierWhenFullTierFailed(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	budgetImg := testDisplayImage(40, 30)
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 	manager.storeImage(
-		imgCacheKey{path: path.Path, tier: tierFull},
+		cacheKeyFor(path, tierFull),
 		newFailedDisplayImage(path.Path, fmt.Errorf("full decode failed")),
 	)
 
@@ -452,12 +452,12 @@ func TestGUI_FailedRefinementDoesNotEvictSingleEntryBudgetCache(t *testing.T) {
 	path := ImagePath{Path: filepath.Join(t.TempDir(), "missing.png")}
 	manager.SetPaths([]ImagePath{path})
 	budgetImg := testDisplayImage(40, 30)
-	budgetKey := imgCacheKey{path: path.Path, tier: tierBudget}
+	budgetKey := cacheKeyFor(path, tierBudget)
 	manager.storeImage(budgetKey, budgetImg)
 
 	manager.processLoadRequest(loadRequest{
 		path:     path,
-		cacheKey: imgCacheKey{path: path.Path, tier: tierFull},
+		cacheKey: cacheKeyFor(path, tierFull),
 		source:   loadSourceRefine,
 	})
 
@@ -465,7 +465,7 @@ func TestGUI_FailedRefinementDoesNotEvictSingleEntryBudgetCache(t *testing.T) {
 	if !ok || got.image != budgetImg {
 		t.Fatalf("budget cache entry after failed refinement = (%v, %v), want original image", got, ok)
 	}
-	if _, ok := manager.cache.Peek(imgCacheKey{path: path.Path, tier: tierFull}); ok {
+	if _, ok := manager.cache.Peek(cacheKeyFor(path, tierFull)); ok {
 		t.Fatal("failed refinement was cached over a usable budget image")
 	}
 }
@@ -500,7 +500,7 @@ func TestGUI_TierFullLandingRemovesTierBudgetEntry(t *testing.T) {
 	manager.SetVisiblePages(0, -1)
 
 	deallocated := false
-	budgetKey := imgCacheKey{path: imagePath.Path, tier: tierBudget}
+	budgetKey := cacheKeyFor(imagePath, tierBudget)
 	manager.storeImage(budgetKey, &deallocateTrackingDisplayImage{
 		DisplayImage: testDisplayImage(10, 10),
 		deallocated:  &deallocated,
@@ -508,7 +508,7 @@ func TestGUI_TierFullLandingRemovesTierBudgetEntry(t *testing.T) {
 
 	// Simulate a tierFull decode landing, as processLoadRequest does on
 	// the async load worker after a real decode succeeds.
-	fullKey := imgCacheKey{path: imagePath.Path, tier: tierFull}
+	fullKey := cacheKeyFor(imagePath, tierFull)
 	manager.processLoadRequest(loadRequest{path: imagePath, cacheKey: fullKey, source: loadSourceAsync})
 
 	if _, ok := manager.cache.Peek(budgetKey); ok {
@@ -533,9 +533,9 @@ func TestGUI_VisibleSpreadSurvivesEviction(t *testing.T) {
 	m.SetPaths(pages)
 	m.SetVisiblePages(0, 1)
 	left, right := testDisplayImage(4, 6), testDisplayImage(4, 6)
-	m.storeImage(imgCacheKey{"left", tierFull}, left)
-	m.storeImage(imgCacheKey{"right", tierFull}, right)
-	m.storeImage(imgCacheKey{"preload", tierFull}, testDisplayImage(4, 6))
+	m.storeImage(cacheKeyFor(ImagePath{Path: "left"}, tierFull), left)
+	m.storeImage(cacheKeyFor(ImagePath{Path: "right"}, tierFull), right)
+	m.storeImage(cacheKeyFor(ImagePath{Path: "preload"}, tierFull), testDisplayImage(4, 6))
 	if m.GetImage(0, imgdecode.Hint{}) != left || m.GetImage(1, imgdecode.Hint{}) != right || left.TileCount() != 1 || right.TileCount() != 1 {
 		t.Fatal("preload evicted a visible page from the spread")
 	}
@@ -548,7 +548,7 @@ func TestGUI_VisibleSpreadSurvivesEviction(t *testing.T) {
 func TestGUI_BookModeSkipsUnknownNeighborOfLongStrip(t *testing.T) {
 	m := queuedManager(t, []ImagePath{{Path: "strip.png"}, {Path: "unknown.jxl"}})
 	m.SetVisiblePages(0, -1)
-	m.publishLoadResult(loadRequest{path: m.paths[0], cacheKey: imgCacheKey{"strip.png", tierFull}}, texturePage(100, 800), nil)
+	m.publishLoadResult(loadRequest{path: m.paths[0], cacheKey: cacheKeyFor(ImagePath{Path: "strip.png"}, tierFull)}, texturePage(100, 800), nil)
 	g := &Game{imageManager: m, config: defaultConfig(), bookMode: true, zoomState: NewZoomState()}
 	g.calculateDisplayContent()
 	if g.displayContent.Metadata.ActualImages != 1 || len(m.loadRequests) != 0 {
@@ -563,7 +563,7 @@ func TestGUI_BookModeLoadsUnknownNeighborWhenPreloadIsOff(t *testing.T) {
 	m.SetPaths(paths)
 	m.SetVisiblePages(0, -1)
 	portrait := testDisplayImage(60, 100)
-	m.publishLoadResult(loadRequest{path: paths[0], cacheKey: imgCacheKey{"one", tierFull}}, portrait, nil)
+	m.publishLoadResult(loadRequest{path: paths[0], cacheKey: cacheKeyFor(ImagePath{Path: "one"}, tierFull)}, portrait, nil)
 	g := &Game{imageManager: m, config: defaultConfig(), bookMode: true, zoomState: NewZoomState()}
 	g.calculateDisplayContent()
 	if g.displayContent.Metadata.ActualImages != 1 || len(m.loadRequests) != 1 {
@@ -587,7 +587,7 @@ func TestGUI_RefinementUsesContainedSizeAndRetriesAfterQueueFills(t *testing.T) 
 	path := ImagePath{Path: "portrait.jpg"}
 	m.SetPaths([]ImagePath{path})
 	img := &reducedDisplayImage{DisplayImage: testDisplayImage(450, 675), sourceBounds: image.Rect(0, 0, 1200, 1800)}
-	m.storeImage(imgCacheKey{path.Path, tierBudget}, img)
+	m.storeImage(cacheKeyFor(path, tierBudget), img)
 	m.GetImage(0, imgdecode.Hint{MaxWidth: 800, MaxHeight: 600})
 	if len(m.refineRequests) != 0 {
 		t.Fatal("fit-window escalated a sufficient portrait decode")
@@ -601,7 +601,7 @@ func TestGUI_RefinementUsesContainedSizeAndRetriesAfterQueueFills(t *testing.T) 
 		t.Fatal("queue space became available without waking the display")
 	}
 	m.GetImage(0, imgdecode.Hint{})
-	if _, ok := m.inflight[imgCacheKey{path.Path, tierFull}]; !ok {
+	if _, ok := m.inflight[cacheKeyFor(path, tierFull)]; !ok {
 		t.Fatal("manual zoom did not retry the full-resolution request")
 	}
 }
@@ -656,7 +656,7 @@ func TestGUI_EnsureResolutionNoopWhenAlreadyMaximal(t *testing.T) {
 	// exists, so EnsureResolution must not escalate even though this
 	// image is smaller than the hint below.
 	budgetImg := testDisplayImage(40, 30)
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	manager.EnsureResolution(0, imgdecode.Hint{MaxWidth: 400, MaxHeight: 300})
 
@@ -664,7 +664,7 @@ func TestGUI_EnsureResolutionNoopWhenAlreadyMaximal(t *testing.T) {
 		t.Fatalf("refineRequests queued = %d, want 0 (SourceBounds() == Bounds() must suppress escalation)", got)
 	}
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected fullRequested to remain unset when nothing was escalated")
@@ -688,13 +688,13 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 		DisplayImage: testDisplayImage(40, 30),
 		sourceBounds: image.Rect(0, 0, 400, 300),
 	}
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	hint := imgdecode.Hint{MaxWidth: 400, MaxHeight: 300}
 
 	manager.EnsureResolution(0, hint)
 	manager.mu.Lock()
-	_, requestedAfterFirst := manager.fullRequested[path.Path]
+	_, requestedAfterFirst := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if !requestedAfterFirst {
 		t.Fatal("expected fullRequested to be set after the first EnsureResolution call")
@@ -706,7 +706,7 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 	manager.EnsureResolution(0, hint)
 
 	manager.mu.Lock()
-	_, stillRequested := manager.fullRequested[path.Path]
+	_, stillRequested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if !stillRequested {
 		t.Fatal("expected fullRequested guard to remain set across repeated EnsureResolution calls")
@@ -1113,7 +1113,7 @@ func TestGUI_CheckDecodeBudgetRequestsRefinementWhenZoomedPastDecodedSize(t *tes
 		DisplayImage: testDisplayImage(100, 75),
 		sourceBounds: image.Rect(0, 0, 1000, 750),
 	}
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	g := &Game{
 		imageManager: manager,
@@ -1128,7 +1128,7 @@ func TestGUI_CheckDecodeBudgetRequestsRefinementWhenZoomedPastDecodedSize(t *tes
 	g.checkDecodeBudget()
 
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if !requested {
 		t.Fatal("expected checkDecodeBudget to request a full-resolution refinement when zoomed past the decoded size")
@@ -1150,7 +1150,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementWhenNotYetZoomedPastDecodedSize(t *
 		DisplayImage: testDisplayImage(1000, 750),
 		sourceBounds: image.Rect(0, 0, 2000, 1500),
 	}
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	g := &Game{
 		imageManager: manager,
@@ -1165,7 +1165,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementWhenNotYetZoomedPastDecodedSize(t *
 	g.checkDecodeBudget()
 
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected checkDecodeBudget not to request a refinement while still drawn within the decoded size")
@@ -1184,7 +1184,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementAtSourceResolution(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	img := testDisplayImage(1000, 750)
-	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, img)
+	manager.storeImage(cacheKeyFor(path, tierBudget), img)
 
 	g := &Game{
 		imageManager: manager,
@@ -1199,7 +1199,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementAtSourceResolution(t *testing.T) {
 	g.checkDecodeBudget()
 
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected checkDecodeBudget not to request a refinement when no higher-resolution decode exists")

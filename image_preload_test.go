@@ -55,7 +55,7 @@ func TestGUI_PreloadQueueTracksLatestView(t *testing.T) {
 	if len(m.preloadRequests) != 1 || len(m.inflight) != 1 || m.cache.Len() != 0 {
 		t.Fatalf("obsolete prediction survived: %v", m.inflight)
 	}
-	if _, ok := m.inflight[imgCacheKey{"e.jpeg", tierFull}]; !ok {
+	if _, ok := m.inflight[cacheKeyFor(ImagePath{Path: "e.jpeg"}, tierFull)]; !ok {
 		t.Fatal("new prediction dropped")
 	}
 	m.preloadManager.SetEnabled(false)
@@ -161,7 +161,7 @@ func TestGUI_PreloadPriorityAndObsoleteTurns(t *testing.T) {
 	m.StartPreload(1, NavigationForward)
 	m.mu.Lock()
 	m.enqueueLoadRequest(paths[0], tierFull, imgdecode.Hint{}, loadSourceRefine)
-	m.fullRequested[paths[0].Path] = struct{}{}
+	m.fullRequested[pageIDOf(paths[0])] = struct{}{}
 	m.enqueueLoadRequest(paths[1], tierFull, imgdecode.Hint{}, loadSourceAsync)
 	m.mu.Unlock()
 	for i, kind := range []loadSourceKind{loadSourceAsync, loadSourceRefine, loadSourcePreload} {
@@ -177,7 +177,7 @@ func TestGUI_PreloadPriorityAndObsoleteTurns(t *testing.T) {
 	m.GetImage(1, imgdecode.Hint{})
 	m.mu.Lock()
 	m.enqueueLoadRequest(paths[0], tierFull, imgdecode.Hint{}, loadSourceRefine)
-	m.fullRequested[paths[0].Path] = struct{}{}
+	m.fullRequested[pageIDOf(paths[0])] = struct{}{}
 	m.mu.Unlock()
 	m.SetVisiblePages(1, 2)
 	m.GetImage(2, imgdecode.Hint{})

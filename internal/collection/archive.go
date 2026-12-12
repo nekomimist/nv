@@ -36,10 +36,11 @@ var errArchivePositionPassed = errors.New("archive: entry position already passe
 // reports errArchivePositionPassed so the caller can reopen and retry.
 type archiveHandle interface {
 	Version() FileVersion
-	// Entries returns the archive's entries in physical/on-disk order.
-	Entries() []archiveEntry
+	// EntryCount is zero when unknown. Entries walks the directory in order.
+	EntryCount() int
+	Entries(yield func(archiveEntry) bool)
 	// ReadEntry returns the decompressed entry. A positive limit caps its size.
-	ReadEntry(name string, limit int64) ([]byte, error)
+	ReadEntry(path ImagePath, limit int64) ([]byte, error)
 	Close() error
 }
 
@@ -91,42 +92,64 @@ func openArchiveHandle(archivePath string) (archiveHandle, error) {
 	return handle, err
 }
 
-// zipArchiveHandle wraps a *zip.Reader, indexing all entries at open
-// time so ReadEntry supports random access.
+// The directory already holds an ordered slice. Collected paths can
+// address it directly, even when two members have the same name. Confirm
+// the name before using a position from a possibly older listing.
+func member[T any](files []*T, path ImagePath, name func(*T) string) *T {
+	if n := path.EntryNumber; n != 0 {
+		if n > 0 && n <= len(files) && name(files[n-1]) == path.EntryPath {
+			return files[n-1]
+		}
+		return nil
+	}
+	for _, f := range files {
+		if name(f) == path.EntryPath {
+			return f
+		}
+	}
+	return nil
+}
+
+func (a archiveFile) missing(path ImagePath) error {
+	return fmt.Errorf("entry %s not found in %s", path.EntryPath, a.file.Name())
+}
+
 type zipArchiveHandle struct {
 	archiveFile
-	entries []archiveEntry
-	files   map[string]*zip.File
+	files []*zip.File
 }
 
 func newZipArchiveHandle(src archiveFile) (archiveHandle, error) {
-	rc, err := zip.NewReader(src.file, src.version.Size)
+	r, err := zip.NewReader(src.file, src.version.Size)
 	if err != nil {
 		return nil, err
 	}
-
-	h := &zipArchiveHandle{
-		archiveFile: src,
-		entries:     make([]archiveEntry, 0, len(rc.File)),
-		files:       make(map[string]*zip.File, len(rc.File)),
-	}
-	for _, f := range rc.File {
-		h.entries = append(h.entries, archiveEntry{Name: f.Name, IsDir: f.FileInfo().IsDir()})
-		if _, exists := h.files[f.Name]; !exists {
-			h.files[f.Name] = f
-		}
-	}
-	return h, nil
+	return &zipArchiveHandle{src, r.File}, nil
 }
 
-func (h *zipArchiveHandle) Entries() []archiveEntry { return h.entries }
+func (h *zipArchiveHandle) EntryCount() int { return len(h.files) }
 
-func (h *zipArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
-	f, ok := h.files[name]
-	if !ok {
-		return nil, fmt.Errorf("entry %s not found in %s", name, h.file.Name())
+func (h *zipArchiveHandle) Entries(yield func(archiveEntry) bool) {
+	for _, f := range h.files {
+		if !yield(archiveEntry{Name: f.Name, IsDir: f.FileInfo().IsDir()}) {
+			return
+		}
 	}
+}
 
+func (h *zipArchiveHandle) entry(path ImagePath) *zip.File {
+	return member(h.files, path, func(f *zip.File) string { return f.Name })
+}
+
+func (h *zipArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error) {
+	f := h.entry(path)
+	if f == nil {
+		return nil, h.missing(path)
+	}
+	return readZIPFile(f, limit)
+}
+
+func readZIPFile(f *zip.File, limit int64) ([]byte, error) {
 	if err := checkInputSize(f.UncompressedSize64, limit); err != nil {
 		return nil, err
 	}
@@ -135,48 +158,38 @@ func (h *zipArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer rc.Close()
-
 	return readSizedEntry(rc, f.UncompressedSize64)
 }
 
-// sevenZipArchiveHandle wraps a *sevenzip.Reader, indexing all entries
-// at open time. Keeping the reader open across reads is the main
-// optimization: the library keeps a per-folder decompressed-stream pool
-// scoped to the reader, so repeated opens throw that pool away.
+// Each sevenzip.File retains its reader and its decompressed-stream pool.
 type sevenZipArchiveHandle struct {
 	archiveFile
-	entries []archiveEntry
-	files   map[string]*sevenzip.File
+	files []*sevenzip.File
 }
 
 func newSevenZipArchiveHandle(src archiveFile) (archiveHandle, error) {
-	rc, err := sevenzip.NewReader(src.file, src.version.Size)
+	r, err := sevenzip.NewReader(src.file, src.version.Size)
 	if err != nil {
 		return nil, err
 	}
-
-	h := &sevenZipArchiveHandle{
-		archiveFile: src,
-		entries:     make([]archiveEntry, 0, len(rc.File)),
-		files:       make(map[string]*sevenzip.File, len(rc.File)),
-	}
-	for _, f := range rc.File {
-		h.entries = append(h.entries, archiveEntry{Name: f.Name, IsDir: f.FileInfo().IsDir()})
-		if _, exists := h.files[f.Name]; !exists {
-			h.files[f.Name] = f
-		}
-	}
-	return h, nil
+	return &sevenZipArchiveHandle{src, r.File}, nil
 }
 
-func (h *sevenZipArchiveHandle) Entries() []archiveEntry { return h.entries }
+func (h *sevenZipArchiveHandle) EntryCount() int { return len(h.files) }
 
-func (h *sevenZipArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
-	f, ok := h.files[name]
-	if !ok {
-		return nil, fmt.Errorf("entry %s not found in %s", name, h.file.Name())
+func (h *sevenZipArchiveHandle) Entries(yield func(archiveEntry) bool) {
+	for _, f := range h.files {
+		if !yield(archiveEntry{Name: f.Name, IsDir: f.FileInfo().IsDir()}) {
+			return
+		}
 	}
+}
 
+func (h *sevenZipArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error) {
+	f := member(h.files, path, func(f *sevenzip.File) string { return f.Name })
+	if f == nil {
+		return nil, h.missing(path)
+	}
 	if err := checkInputSize(f.UncompressedSize, limit); err != nil {
 		return nil, err
 	}
@@ -185,23 +198,17 @@ func (h *sevenZipArchiveHandle) ReadEntry(name string, limit int64) ([]byte, err
 		return nil, err
 	}
 	defer rc.Close()
-
 	return readSizedEntry(rc, f.UncompressedSize)
 }
 
-// rarArchiveHandle is a forward-only sequential reader over a RAR archive.
-// rardecode.Reader cannot seek backward — reading entry k must first walk
-// (and, for solid archives, decompress) through entries 0..k-1 — so this
-// type tracks how far the underlying reader has advanced and rejects
-// requests for entries at or before that point rather than silently
-// re-reading (which is impossible) or returning stale data.
+// A RAR cursor can advance only. For a numbered page, the current position
+// alone tells us whether to reopen, even in a solid archive. Only callers
+// without a listing need to track names that the cursor passed.
 type rarArchiveHandle struct {
 	archiveFile
-	r       *rardecode.Reader
-	entries []archiveEntry
-	index   map[string]int // entry name -> position in entries
-	pos     int            // position of the last entry whose data was consumed; -1 initially
-	eof     bool
+	r    *rardecode.Reader
+	pos  int
+	seen map[string]bool
 }
 
 func newRarArchiveHandle(src archiveFile) (archiveHandle, error) {
@@ -209,68 +216,59 @@ func newRarArchiveHandle(src archiveFile) (archiveHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	return &rarArchiveHandle{
-		archiveFile: src,
-		r:           r,
-		index:       make(map[string]int),
-		pos:         -1,
-	}, nil
+	return &rarArchiveHandle{archiveFile: src, r: r}, nil
 }
 
-// advance reads and indexes the next header. It returns io.EOF (without
-// touching the underlying reader again) once the archive is exhausted.
-func (h *rarArchiveHandle) advance() (*rardecode.FileHeader, error) {
-	if h.eof {
-		return nil, io.EOF
-	}
+func (h *rarArchiveHandle) EntryCount() int { return 0 }
 
-	header, err := h.r.Next()
-	if err != nil {
-		if err == io.EOF {
-			h.eof = true
-		}
-		return nil, err
-	}
-
-	h.entries = append(h.entries, archiveEntry{Name: header.Name, IsDir: header.IsDir})
-	h.index[header.Name] = len(h.entries) - 1
-	return header, nil
-}
-
-// Entries performs a full forward walk, indexing every remaining header.
-// It is meant for one-shot enumeration handles that are closed right
-// after — walking to EOF consumes the sequential reader, so a handle used
-// this way should not also be used for ReadEntry.
-func (h *rarArchiveHandle) Entries() []archiveEntry {
+// Enumeration uses a short-lived handle, separate from the reading cursor.
+func (h *rarArchiveHandle) Entries(yield func(archiveEntry) bool) {
 	for {
-		if _, err := h.advance(); err != nil {
-			break
+		header, err := h.r.Next()
+		if err != nil {
+			return
+		}
+		h.pos++
+		if !yield(archiveEntry{Name: header.Name, IsDir: header.IsDir}) {
+			return
 		}
 	}
-	return h.entries
 }
 
-func (h *rarArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
-	if p, ok := h.index[name]; ok && p <= h.pos {
+func (h *rarArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error) {
+	if path.EntryNumber == 0 {
+		if h.seen[path.EntryPath] || h.pos > 0 && h.seen == nil {
+			return nil, errArchivePositionPassed
+		}
+		if h.seen == nil {
+			h.seen = make(map[string]bool)
+		}
+	} else if path.EntryNumber <= h.pos {
 		return nil, errArchivePositionPassed
 	}
 
 	for {
-		header, err := h.advance()
+		header, err := h.r.Next()
 		if err != nil {
 			if err == io.EOF {
-				return nil, fmt.Errorf("entry %s not found in %s", name, h.file.Name())
+				return nil, h.missing(path)
 			}
 			return nil, err
 		}
-
-		if header.Name != name {
+		// A rejected or corrupt entry still advances the cursor.
+		h.pos++
+		if h.seen != nil {
+			h.seen[header.Name] = true
+		}
+		if path.EntryNumber != 0 && path.EntryNumber != h.pos {
 			continue
 		}
-
-		// Even a rejected or corrupt entry has advanced the cursor.
-		h.pos = h.index[name]
+		if header.Name != path.EntryPath {
+			if path.EntryNumber != 0 {
+				return nil, h.missing(path)
+			}
+			continue
+		}
 		if header.UnKnownSize || header.UnPackedSize < 0 {
 			return readStream(h.r, limit)
 		}

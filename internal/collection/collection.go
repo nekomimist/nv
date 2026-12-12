@@ -4,6 +4,7 @@ package collection
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,6 +15,7 @@ type ImagePath struct {
 	Path        string // Local file path or archive:entry format
 	ArchivePath string // Empty for regular files, path to archive for entries
 	EntryPath   string // Empty for regular files, path within archive for entries
+	EntryNumber int    // One-based position in the archive, zero for a name-only lookup
 }
 
 // PreloadCandidate avoids speculative reads of unsupported formats and
@@ -49,7 +51,12 @@ func IsImage(path string) bool {
 }
 
 func NaturalOrder(paths []ImagePath) {
-	sort.Slice(paths, func(i, j int) bool { return natural.Less(paths[i].Path, paths[j].Path) })
+	sort.Slice(paths, func(i, j int) bool {
+		if paths[i].Path == paths[j].Path {
+			return paths[i].EntryNumber < paths[j].EntryNumber
+		}
+		return natural.Less(paths[i].Path, paths[j].Path)
+	})
 }
 
 // Siblings lists only regular images alongside a single opened file.
@@ -83,9 +90,17 @@ func Collect(args []string, order func([]ImagePath), skipped func(string, error)
 				return
 			}
 			defer h.Close()
-			for _, e := range h.Entries() {
+			base := len(paths)
+			number := 0
+			for e := range h.Entries {
+				number++
 				if !e.IsDir && IsImage(e.Name) {
-					paths = append(paths, ImagePath{Path: path + ":" + e.Name, ArchivePath: path, EntryPath: e.Name})
+					// Reserve only after finding an image. Bound the initial
+					// guess for archives with many unrelated members.
+					if len(paths) == base && h.EntryCount() >= number {
+						paths = slices.Grow(paths, min(h.EntryCount()-number+1, 16384))
+					}
+					paths = append(paths, ImagePath{Path: path + ":" + e.Name, ArchivePath: path, EntryPath: e.Name, EntryNumber: number})
 				}
 			}
 		}
