@@ -122,6 +122,9 @@ the output names are `nv` / `nv.exe` instead of `nv-native` / `nv-native.exe`.
 
 ## Experimental Win32 viewer
 
+See the [Windows performance and image quality results (Japanese)](docs/win32-results.ja.md)
+for measurements, tradeoffs and reproduction steps.
+
 The Direct2D preview builds alongside the regular Linux and Windows applications.
 From Linux or WSL, use `make win32` for `nv-win32.exe` or
 `make win32 WINDOWS_ARCH=arm64` for `nv-win32-arm64.exe`. Open a folder,
@@ -199,8 +202,9 @@ Builds remove the legacy generated `nv.syso` to prevent duplicate or mismatched
 resources when switching architectures.
 
 ARM64 builds have been cross-compiled and their PE architecture, GUI/console
-subsystem, and DLL imports checked. Runtime behavior on Windows ARM64 hardware
-still needs verification.
+subsystem and DLL imports checked. Native decoder, loader and software
+Direct2D rendering tests have run on a Windows ARM64 PC. Interactive window
+behavior and GPU performance on ARM64 still need verification.
 
 JPEG XL is decoded by the pure-Go `github.com/gen2brain/jxl` decoder in every build. It currently decodes at full resolution because the decoder does not expose reduced-resolution output; very large JXL files can therefore use substantial transient memory before NV tiles the decoded image for display.
 
