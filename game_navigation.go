@@ -178,7 +178,8 @@ func (g *Game) calculateDisplayContent() {
 	// The provisional aspect ratio can reject a pair before its neighbor has
 	// loaded. Fetch that candidate even when background preloading is off.
 	neighbor := state.Index + 1
-	if state.BookMode && !state.TempSingleMode && plan.ActualImages == 1 && neighbor < state.PageCount && g.imageManager.SourceSize(neighbor).X == 0 {
+	if state.BookMode && !state.TempSingleMode && plan.ActualImages == 1 && neighbor < state.PageCount &&
+		navlogic.CanPairPage(g.pageMetricsAt(state.Index)) && g.imageManager.SourceSize(neighbor).X == 0 {
 		g.displayImageAt(neighbor, g.decodeBudgetForSlot(true))
 	}
 

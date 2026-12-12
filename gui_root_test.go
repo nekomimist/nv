@@ -545,6 +545,17 @@ func TestGUI_VisibleSpreadSurvivesEviction(t *testing.T) {
 	}
 }
 
+func TestGUI_BookModeSkipsUnknownNeighborOfLongStrip(t *testing.T) {
+	m := queuedManager(t, []ImagePath{{Path: "strip.png"}, {Path: "unknown.jxl"}})
+	m.SetVisiblePages(0, -1)
+	m.publishLoadResult(loadRequest{path: m.paths[0], cacheKey: imgCacheKey{"strip.png", tierFull}}, texturePage(100, 800), nil)
+	g := &Game{imageManager: m, config: defaultConfig(), bookMode: true, zoomState: NewZoomState()}
+	g.calculateDisplayContent()
+	if g.displayContent.Metadata.ActualImages != 1 || len(m.loadRequests) != 0 {
+		t.Fatal("page that must stand alone triggered an unnecessary foreground decode")
+	}
+}
+
 func TestGUI_BookModeLoadsUnknownNeighborWhenPreloadIsOff(t *testing.T) {
 	m := newDefaultImageManager(1, 0)
 	t.Cleanup(m.StopPreload)

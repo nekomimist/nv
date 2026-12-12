@@ -267,7 +267,8 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	// evict it. Release unrelated LRU entries before decoding a second
 	// miss so both new pages don't sit outside the budget at once.
 	neighbor := req.neighbor()
-	wantPair := neighbor >= 0 && neighbor < count
+	a := navlogic.PageMetrics{Width: first.page.Source.X, Height: first.page.Source.Y}
+	wantPair := neighbor >= 0 && neighbor < count && navlogic.CanPairPage(a)
 	var next cachedPage
 	if wantPair {
 		next, r.SecondErr = l.lookup(req, neighbor)
@@ -282,7 +283,6 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 		return r
 	}
 	l.remember(req, &next)
-	a := navlogic.PageMetrics{Width: r.First.Source.X, Height: r.First.Source.Y}
 	b := navlogic.PageMetrics{Width: next.page.Source.X, Height: next.page.Source.Y}
 	if navlogic.ShouldUseBookMode(a, b, 1.5, nil) {
 		r.Second = next.page

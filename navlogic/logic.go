@@ -71,26 +71,23 @@ func PlanDisplay(state State, lookup MetricsLookup) DisplayPlan {
 		return plan
 	}
 
-	leftIdx, rightIdx := PairIndices(state, state.Index)
-	leftMetrics := lookup(leftIdx)
-	rightMetrics := lookup(rightIdx)
-	if ShouldUseBookMode(leftMetrics, rightMetrics, state.AspectRatioThreshold, state.LearnedSpreadAspects) {
-		plan.LeftIndex = leftIdx
-		plan.RightIndex = rightIdx
-		plan.ActualImages = 2
+	current := lookup(state.Index)
+	if isAvailable(current) && !CanPairPage(current) {
 		return plan
 	}
 
-	currentMetrics := lookup(state.Index)
-	switch {
-	case isAvailable(currentMetrics):
-		plan.LeftIndex = state.Index
-	case isAvailable(leftMetrics):
-		plan.LeftIndex = leftIdx
-	case isAvailable(rightMetrics):
-		plan.LeftIndex = rightIdx
-	default:
+	var neighbor PageMetrics
+	if state.Index+1 < state.PageCount {
+		neighbor = lookup(state.Index + 1)
+	}
+	if ShouldUseBookMode(current, neighbor, state.AspectRatioThreshold, state.LearnedSpreadAspects) {
+		plan.LeftIndex, plan.RightIndex = PairIndices(state, state.Index)
+		plan.ActualImages = 2
+	} else if !isAvailable(current) {
 		plan.LeftIndex = -1
+		if isAvailable(neighbor) {
+			plan.LeftIndex = state.Index + 1
+		}
 	}
 	return plan
 }
@@ -268,6 +265,16 @@ func JumpToPage(state State, pageNum int, lookup MetricsLookup) (State, Boundary
 	return SetCurrentIndex(state, targetIdx, lookup), BoundaryNone
 }
 
+// CanPairPage rejects pages that must stand alone regardless of their
+// neighbor. A positive result still requires the pairwise checks below.
+func CanPairPage(page PageMetrics) bool {
+	return isAvailable(page) && supportedAspect(aspectRatio(page))
+}
+
+func supportedAspect(aspect float64) bool {
+	return aspect >= minAspectRatio && aspect <= maxAspectRatio
+}
+
 func ShouldUseBookMode(leftMetrics, rightMetrics PageMetrics, aspectRatioThreshold float64, learnedSpreadAspects []float64) bool {
 	return ExplainBookModeDecision(leftMetrics, rightMetrics, aspectRatioThreshold, learnedSpreadAspects).UseBookMode
 }
@@ -281,8 +288,7 @@ func ExplainBookModeDecision(leftMetrics, rightMetrics PageMetrics, aspectRatioT
 
 	decision.LeftAspect = aspectRatio(leftMetrics)
 	decision.RightAspect = aspectRatio(rightMetrics)
-	if decision.LeftAspect < minAspectRatio || decision.LeftAspect > maxAspectRatio ||
-		decision.RightAspect < minAspectRatio || decision.RightAspect > maxAspectRatio {
+	if !supportedAspect(decision.LeftAspect) || !supportedAspect(decision.RightAspect) {
 		decision.Reason = "aspect ratio outside supported range"
 		return decision
 	}

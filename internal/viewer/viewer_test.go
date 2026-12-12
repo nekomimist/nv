@@ -76,6 +76,27 @@ func TestLatestRequestWins(t *testing.T) {
 	}
 }
 
+func TestStandalonePageSkipsNeighbor(t *testing.T) {
+	for _, pair := range []pairing{pairForward, pairBackward} {
+		paths := preloadPaths(t)
+		paths[0].Path = filepath.Join(t.TempDir(), "missing-left.jxl")
+		paths[2].Path = filepath.Join(t.TempDir(), "missing-right.jxl")
+		ready := make(chan struct{}, 1)
+		l := startLoader(paths, DefaultCacheBytes, func(int, imgdecode.Hint) (Frame, error) {
+			f := syntheticPage()
+			// Pairing must use original dimensions, even with a tiny preview.
+			f.Info.SourceWidth, f.Info.SourceHeight = 100, 800
+			return f, nil
+		}, func() { ready <- struct{}{} }, func() {})
+		l.Request(Request{Index: 1, Book: true, pair: pair})
+		r := nextResult(t, l, ready)
+		l.Close()
+		if r.SecondErr != nil || r.Second.Pixels != nil || r.First.Source != image.Pt(100, 800) {
+			t.Fatalf("unnecessary neighbor lookup for pair %v: %+v", pair, r)
+		}
+	}
+}
+
 func TestArchiveSpread(t *testing.T) {
 	var data bytes.Buffer
 	z := zip.NewWriter(&data)

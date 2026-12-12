@@ -400,8 +400,11 @@ RGBA per image. File extensions reject ineligible candidates early and the
 decoder checks the signature and dimensions again. RAR, 7z and JPEG XL
 are loaded on demand. Speculative failures never populate an error card.
 
-Page planning reads source dimensions recorded during decode. Sorting
-reuses those dimensions and cached images. An explicit open starts a
+Page planning reads source dimensions recorded during decode. An aspect
+ratio outside 0.4–2.5 rules out a spread by itself. Once the required
+page is known, neither frontend needs a foreground read of its neighbor
+to decide this case. Bounded background preloading remains independent.
+Sorting reuses those dimensions and cached images. An explicit open starts a
 new collection generation so replaced files and archives are read again
 and outstanding loads from the previous collection cannot publish stale pixels.
 

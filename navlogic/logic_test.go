@@ -181,6 +181,36 @@ func TestPairIndices(t *testing.T) {
 	}
 }
 
+func TestCanPairPage(t *testing.T) {
+	for _, tc := range []struct {
+		page PageMetrics
+		want bool
+	}{
+		{PageMetrics{}, false},
+		{PageMetrics{0, 4}, false},
+		{PageMetrics{39, 100}, false},
+		{PageMetrics{40, 100}, true},
+		{PageMetrics{250, 100}, true},
+		{PageMetrics{251, 100}, false},
+	} {
+		if CanPairPage(tc.page) != tc.want || ShouldUseBookMode(tc.page, tc.page, 1.5, nil) != tc.want {
+			t.Errorf("inconsistent eligibility for %+v, want %t", tc.page, tc.want)
+		}
+	}
+	for _, rtl := range []bool{false, true} {
+		s := State{PageCount: 2, BookMode: true, RightToLeft: rtl, AspectRatioThreshold: 1.5}
+		p := PlanDisplay(s, func(index int) PageMetrics {
+			if index != 0 {
+				t.Fatal("looked up a neighbor for a page that must stand alone")
+			}
+			return PageMetrics{1, 5}
+		})
+		if p.ActualImages != 1 || p.LeftIndex != 0 || p.RightIndex != -1 {
+			t.Fatalf("unexpected plan %+v", p)
+		}
+	}
+}
+
 func TestShouldUseBookMode(t *testing.T) {
 	tests := []struct {
 		name     string
