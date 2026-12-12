@@ -56,7 +56,8 @@ func nextResult(t *testing.T, l *Loader, ready chan struct{}) *Result {
 func TestLatestRequestWins(t *testing.T) {
 	started, resume, ready := make(chan struct{}), make(chan struct{}), make(chan struct{}, 4)
 	calls := make(chan int, 4)
-	l := startLoader(make([]collection.ImagePath, 5), 0, func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+	l := startLoader(make([]collection.ImagePath, 5), 0, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+		i := ref.index
 		calls <- i
 		if i == 0 {
 			close(started)
@@ -82,7 +83,7 @@ func TestStandalonePageSkipsNeighbor(t *testing.T) {
 		paths[0].Path = filepath.Join(t.TempDir(), "missing-left.jxl")
 		paths[2].Path = filepath.Join(t.TempDir(), "missing-right.jxl")
 		ready := make(chan struct{}, 1)
-		l := startLoader(paths, DefaultCacheBytes, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+		l := startLoader(paths, DefaultCacheBytes, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 			f := syntheticPage()
 			// Pairing must use original dimensions, even with a tiny preview.
 			f.Info.SourceWidth, f.Info.SourceHeight = 100, 800

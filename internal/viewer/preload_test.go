@@ -45,14 +45,16 @@ func TestPreloadPromotion(t *testing.T) {
 				resume := make(chan struct{})
 				release := sync.OnceFunc(func() { close(resume) })
 				var requested, predicted []int
-				l := startLoader(paths, DefaultCacheBytes, func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+				l := startLoader(paths, DefaultCacheBytes, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+					i := ref.index
 					requested = append(requested, i)
 					return syntheticPage(), nil
 				}, func() { ready <- struct{}{} }, func() {})
 				defer l.Close()
 				defer release()
 				f := syntheticPage()
-				l.startPreload(func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+				l.startPreload(func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+					i := ref.index
 					predicted = append(predicted, i)
 					<-resume
 					if mode == "error" {
@@ -134,11 +136,12 @@ func TestPreloadPlan(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var predicted []int
 				ready := make(chan struct{}, 4)
-				l := startLoader(paths, tc.budget, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+				l := startLoader(paths, tc.budget, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 					return syntheticPage(), nil
 				}, func() { ready <- struct{}{} }, func() {})
 				defer l.Close()
-				l.startPreload(func(i int, hint imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+				l.startPreload(func(ref pageRef, hint imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+					i := ref.index
 					if limit := hint.MaxRGBABytes; limit < 16 {
 						t.Errorf("unexpected limit: %d", limit)
 					}
@@ -172,11 +175,11 @@ func TestPreloadAfterRejectedCacheHit(t *testing.T) {
 	paths := preloadPaths(t)
 	synctest.Test(t, func(t *testing.T) {
 		ready := make(chan struct{}, 1)
-		l := startLoader(paths, 32, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+		l := startLoader(paths, 32, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 			return syntheticPage(), nil
 		}, func() { ready <- struct{}{} }, func() {})
 		defer l.Close()
-		l.startPreload(func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+		l.startPreload(func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
 			return syntheticPage(), nil
 		}, func() {})
 		hint := imgdecode.Hint{MaxWidth: 20, MaxHeight: 20}
@@ -257,7 +260,7 @@ func TestRetainedViewCancelsOldSpreadPreload(t *testing.T) {
 				w := &faultSurface{}
 				w.size, w.ready = image.Pt(16, 16), make(chan struct{}, 2)
 				a := &Session{window: w, paths: paths, displayed: -1, book: true}
-				a.loader = startLoader(paths, DefaultCacheBytes, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+				a.loader = startLoader(paths, DefaultCacheBytes, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 					return syntheticPage(), nil
 				}, w.Wake, func() {})
 				defer a.Close()
@@ -265,7 +268,8 @@ func TestRetainedViewCancelsOldSpreadPreload(t *testing.T) {
 				release := sync.OnceFunc(func() { close(resume) })
 				defer release()
 				var decoded []int
-				a.loader.startPreload(func(i int, _ imgdecode.Hint, accept imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+				a.loader.startPreload(func(ref pageRef, _ imgdecode.Hint, accept imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+					i := ref.index
 					if accept != nil && !accept(2, 2) {
 						return Frame{}, nil
 					}
@@ -292,4 +296,57 @@ func TestRetainedViewCancelsOldSpreadPreload(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestReplaceBookDuringRead(t *testing.T) {
+	paths := preloadPaths(t)
+	// Same backing file, different entry. Neither a version check nor the
+	// page index alone can distinguish the old and new first pages.
+	next := []collection.ImagePath{{Path: paths[0].Path, EntryNumber: 9}}
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan struct{}, 4)
+		resume := make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		var reads, predictions, flushed, flushedAhead int
+		l := startLoader(paths, DefaultCacheBytes, func(p pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+			reads++
+			if p.index == 2 {
+				<-resume
+			}
+			f := syntheticPage()
+			f.Pixels.(*image.RGBA).Pix[0] = byte(p.path().EntryNumber)
+			return f, nil
+		}, func() { ready <- struct{}{} }, func() { flushed++ })
+		defer l.Close()
+		defer release()
+		l.startPreload(func(p pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+			predictions++
+			<-resume
+			if p.path() != paths[1] {
+				t.Error("prediction changed books in flight")
+			}
+			return syntheticPage(), nil
+		}, func() { flushedAhead++ })
+		hint := imgdecode.Hint{MaxWidth: 20, MaxHeight: 20}
+		l.Request(Request{Hint: hint})
+		nextResult(t, l, ready)
+		l.preload(false, false, nil)
+		synctest.Wait()
+		l.Request(Request{Index: 2, Hint: hint})
+		synctest.Wait()
+		if reads != 2 || predictions != 1 {
+			t.Fatal("both workers should be busy")
+		}
+		l.request(Request{Hint: hint}, next)
+		l.Request(Request{Hint: hint}) // Coalesce the first new-book request.
+		release()
+		result := nextResult(t, l, ready)
+		synctest.Wait()
+		if result.First.Pixels.Pix[0] != 9 || reads != 3 || len(l.cache.entries) != 1 || len(ready) != 0 {
+			t.Fatalf("stale content or wakeup after %d foreground reads", reads)
+		}
+		if flushed != 1 || flushedAhead != 1 {
+			t.Fatalf("archive cache flushes %d, %d", flushed, flushedAhead)
+		}
+	})
 }

@@ -14,8 +14,8 @@ const (
 	maxCachedPages    = 32
 )
 
-// A loader owns one immutable collection. An index identifies the entry
-// within it, and a version identifies the underlying file or archive.
+// An index identifies a page within one immutable listing. Replacing that
+// listing flushes the cache. A version identifies the file or archive.
 type fileVersion = collection.FileVersion
 
 type cachedPage struct {

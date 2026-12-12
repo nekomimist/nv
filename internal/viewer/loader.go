@@ -67,8 +67,18 @@ type Result struct {
 // coalescing when a user navigates immediately after reloading.
 type ticket struct {
 	Request
+	paths      []collection.ImagePath
 	generation uint64
 }
+
+// An index travels with its immutable listing. A worker finishing a request
+// after another book was opened must never resolve it in the new book.
+type pageRef struct {
+	owner *ticket
+	index int
+}
+
+func (p pageRef) path() collection.ImagePath { return p.owner.paths[p.index] }
 
 // Loader retains only the latest pending request and result. The UI is the
 // sole caller of Request, Take and Close. Wake only signals the event loop.
@@ -90,18 +100,18 @@ type Loader struct {
 
 func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
 	archives := collection.NewArchiveCache()
-	l := startLoader(paths, options.CacheBytes, func(index int, hint imgdecode.Hint, accept imgdecode.SourceFilter) (Frame, error) {
+	l := startLoader(paths, options.CacheBytes, func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter) (Frame, error) {
 		hint.MaxRGBABytes = options.MaxRGBABytes
 		hint.FastJPEG = options.FastJPEG
-		return decodePage(archives, paths[index], hint, options.MaxInputBytes, accept)
+		return decodePage(archives, page.path(), hint, options.MaxInputBytes, accept)
 	}, wake, archives.CloseAll)
-	if options.Preload && options.CacheBytes > 0 && len(paths) > 1 {
+	if options.Preload && options.CacheBytes > 0 {
 		l.enablePreload(options)
 	}
 	return l
 }
 
-type decodeFunc func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error)
+type decodeFunc func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error)
 
 func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
 	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *ticket, 1)}
@@ -135,9 +145,17 @@ func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFu
 }
 
 func (l *Loader) Request(req Request) {
+	l.request(req, nil)
+}
+
+func (l *Loader) request(req Request, replacement []collection.ImagePath) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	next := &ticket{Request: req}
+	if replacement != nil {
+		l.paths = replacement
+		req.Reload = true
+	}
+	next := &ticket{Request: req, paths: l.paths}
 	if l.current != nil {
 		next.generation = l.current.generation
 	}
@@ -145,6 +163,11 @@ func (l *Loader) Request(req Request) {
 		next.generation++
 		l.cache.entries = nil
 		l.cache.used = 0
+		if l.plans != nil {
+			// Release the old worker's handles and input even if the new
+			// view has no eligible predictions.
+			l.queuePlan(preloadPlan{owner: next, first: -1})
+		}
 	}
 	if job := l.flight; job != nil {
 		// A turn to the predicted page can reuse the work in progress.
@@ -202,7 +225,7 @@ func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
 	if l.cache.budget <= 0 {
 		return item, nil
 	}
-	version, err := l.paths[index].Version()
+	version, err := req.paths[index].Version()
 	if err != nil {
 		return item, err
 	}
@@ -226,7 +249,7 @@ func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc, accept i
 	if item.page.Pixels != nil || !l.active(req) {
 		return nil
 	}
-	f, err := decode(item.index, req.Hint, accept)
+	f, err := decode(pageRef{req, item.index}, req.Hint, accept)
 	if err == nil && f.Pixels != nil && l.active(req) {
 		item.page = f.page()
 	}
@@ -254,7 +277,7 @@ func (l *Loader) storePage(index int, version fileVersion, p *Page) {
 }
 
 func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
-	count := len(l.paths)
+	count := len(req.paths)
 	r := &Result{Request: req.Request}
 	if req.Index < 0 || req.Index >= count {
 		r.Err = fmt.Errorf("page %d out of range", req.Index)

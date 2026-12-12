@@ -33,6 +33,7 @@ type loadKind uint8
 const (
 	idle loadKind = iota
 	loadView
+	openView
 	reloadView
 	refineView
 	restoreView
@@ -44,6 +45,7 @@ const (
 type Session struct {
 	window              Surface
 	loader              *Loader
+	opener              *opener
 	paths               []collection.ImagePath
 	index, rotation     int
 	book, rtl, backward bool
@@ -97,7 +99,15 @@ func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index 
 	return a
 }
 
-func (a *Session) Close() { a.loader.Close() }
+func (a *Session) Close() {
+	if a.opener != nil {
+		a.opener.stop()
+	}
+	a.loader.Close()
+	if a.opener != nil {
+		<-a.opener.done
+	}
+}
 
 func (a *Session) Drag(dx, dy float64) {
 	a.panX += dx
@@ -210,6 +220,9 @@ func (a *Session) Reload() {
 }
 
 func (a *Session) load(kind loadKind) {
+	if len(a.paths) == 0 {
+		return
+	}
 	a.pending = kind
 	a.window.Title("Loading…  " + a.label())
 	hint := a.residentHint
@@ -223,10 +236,15 @@ func (a *Session) load(kind loadKind) {
 		// or recreating its surface. F5 can evaluate its neighbor again.
 		pair = standalone
 	}
-	a.loader.Request(Request{
+	req := Request{
 		Index: a.index, Book: a.book, pair: pair, Hint: hint,
 		Reload: kind == reloadView, learned: a.learned,
-	})
+	}
+	if kind == openView {
+		a.loader.request(req, a.paths)
+	} else {
+		a.loader.Request(req)
+	}
 }
 
 func (a *Session) clear() {
@@ -283,6 +301,15 @@ func (a *Session) resolution() float64 {
 }
 
 func (a *Session) Receive() {
+	if a.opener != nil {
+		if listing, ok := a.opener.take(); ok {
+			if listing.err == nil {
+				a.replace(listing.Selection)
+				return
+			}
+			a.window.Title(fmt.Sprintf("NV — %s", listing.err))
+		}
+	}
 	r := a.loader.Take()
 	if r == nil {
 		return

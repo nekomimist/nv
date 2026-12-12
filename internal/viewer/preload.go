@@ -27,13 +27,13 @@ type preloadJob struct {
 	version fileVersion
 }
 
-type preloadFunc func(index int, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error)
+type preloadFunc func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error)
 
 func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
-	l.startPreload(func(index int, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+	l.startPreload(func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 		hint.FastJPEG = options.FastJPEG
-		return decodeAhead(archives, l.paths[index], hint, options, accept, wanted)
+		return decodeAhead(archives, page.path(), hint, options, accept, wanted)
 	}, archives.CloseAll)
 }
 
@@ -97,7 +97,7 @@ func (l *Loader) retain(req Request) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.current = &ticket{Request: req, generation: l.current.generation}
+	l.current = &ticket{Request: req, paths: l.paths, generation: l.current.generation}
 	if l.flight != nil {
 		l.flight.owner = nil
 	}
@@ -112,7 +112,7 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	req := l.current
-	if req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 {
+	if len(req.paths) < 2 || req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 {
 		return
 	}
 	plan := preloadPlan{owner: req, step: 1, pair: req.Book, visible: 1}
@@ -125,6 +125,11 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 		plan.first, plan.step = first-1, -1
 		plan.pair = req.Book && !singles[plan.first]
 	}
+	l.queuePlan(plan)
+}
+
+// Caller holds mu and is the sole producer.
+func (l *Loader) queuePlan(plan preloadPlan) {
 	select {
 	case <-l.plans:
 	default:
@@ -134,10 +139,11 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 
 func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode.SourceFilter, decode preloadFunc) navlogic.PageMetrics {
 	req := plan.owner
-	if index < 0 || index >= len(l.paths) || !l.active(req) {
+	if index < 0 || index >= len(req.paths) || !l.active(req) {
 		return navlogic.PageMetrics{}
 	}
-	version, err := l.paths[index].Version()
+	page := pageRef{req, index}
+	version, err := page.path().Version()
 	if err != nil {
 		return navlogic.PageMetrics{}
 	}
@@ -167,7 +173,7 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode
 	}
 	hint := req.Hint
 	hint.MaxRGBABytes = limit
-	f, err := decode(index, hint, accept, wanted)
+	f, err := decode(page, hint, accept, wanted)
 	var p Page
 	if err == nil && f.Pixels != nil && wanted() {
 		p = f.page()
