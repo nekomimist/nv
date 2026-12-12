@@ -31,6 +31,9 @@ type Hint struct {
 	// as packed RGBA. It applies to the actual decode size, including a
 	// registered decoder's full-size fallback. Zero disables the limit.
 	MaxRGBABytes int64
+	// FastJPEG allows WIC to favor decoder speed over antialiasing on
+	// reductions. It never changes the requested dimensions.
+	FastJPEG bool
 }
 
 func (hint Hint) checkRGBA(w, h int) error {

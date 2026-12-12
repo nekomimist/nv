@@ -21,6 +21,12 @@ func BenchmarkWICJPEG(b *testing.B) {
 		{"small_half", 256, Hint{MaxWidth: 128}},
 		{"large", 2048, Hint{}},
 		{"large_half", 2048, Hint{MaxWidth: 1024}},
+		{"large_quarter", 2048, Hint{MaxWidth: 512}},
+		{"large_eighth", 2048, Hint{MaxWidth: 256}},
+		{"small_half_fast", 256, Hint{MaxWidth: 128, FastJPEG: true}},
+		{"large_half_fast", 2048, Hint{MaxWidth: 1024, FastJPEG: true}},
+		{"large_quarter_fast", 2048, Hint{MaxWidth: 512, FastJPEG: true}},
+		{"large_eighth_fast", 2048, Hint{MaxWidth: 256, FastJPEG: true}},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
 			data := mustEncodeJPEG(b, tc.name, tc.size, tc.size).data

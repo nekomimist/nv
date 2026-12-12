@@ -86,6 +86,7 @@ func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Load
 	archives := collection.NewArchiveCache()
 	l := startLoader(paths, options.CacheBytes, func(index int, hint imgdecode.Hint) (Frame, error) {
 		hint.MaxRGBABytes = options.MaxRGBABytes
+		hint.FastJPEG = options.FastJPEG
 		return decodePage(archives, paths[index], hint, options.MaxInputBytes)
 	}, wake, archives.CloseAll)
 	if options.Preload && options.CacheBytes > 0 && len(paths) > 1 {

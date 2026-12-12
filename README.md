@@ -143,6 +143,12 @@ with the lighter Direct2D filters, or start with `-fast-scale`. The title
 shows `[Fast scaling]` in that mode. At 1:1 both modes align each page to
 physical pixels.
 
+Both Windows builds ask WIC to filter reduced JPEGs before the pixels reach
+the renderer. On slower CPUs the preview's `-fast-jpeg` option trades some
+moiré suppression for faster JPEG decoding. This applies to foreground and
+preloaded pages throughout the session. The `A` key controls only the
+Direct2D filter, so switching it never requires reloading a page.
+
 The preview keeps up to 128 MiB of decoded pixels and 32 pages by default.
 To change the budget, put `-cache-mib 64` before the paths. Use `-cache-mib 0`
 to disable it. The current view in Direct2D, decoder scratch space and

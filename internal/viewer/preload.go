@@ -31,6 +31,7 @@ func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
 	l.startPreload(func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error) {
 		hint.MaxRGBABytes = limit
+		hint.FastJPEG = options.FastJPEG
 		return DecodeAhead(archives, l.paths[index], hint, options, wanted)
 	}, archives.CloseAll)
 }

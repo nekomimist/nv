@@ -75,6 +75,13 @@ event loop without waiting for the UI thread. Call `Session.Receive` there
 to consume the latest result and `Session.Redraw` on resize or exposure.
 Close the session before destroying the window so the last wakeup is safe.
 
+In book mode a forward load starts at the requested page. A backward load
+ends immediately before the current view, including after an End jump.
+The worker decodes the required page first, then tries the neighbor. The
+result is in reading order. The UI applies the current reading direction
+when presenting it. An incompatible or unreadable neighbor leaves the
+required page visible. Only single-page boundaries need navigation history.
+
 Each loader worker owns its archive handles. The loader coalesces pending work. A running
 codec can finish after navigation, but a superseded result cannot reach
 the surface. Native RGBA pixels pass directly to the upload callback. Other
@@ -156,6 +163,15 @@ x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \
 /tmp/nv-resample.test.exe
 /tmp/nv-resample.test.exe --warp
 ```
+
+The Windows-only package `cmd/nvwin/testdata/scaling` feeds synthetic JPEG
+waves and two-color dot screens through the native decoder, the production
+draw function and the same readback fixture. Build it explicitly with
+`go test -c -tags native_decode ./cmd/nvwin/testdata/scaling` using the
+Windows toolchain. Run the binary with `-warp` for software rendering.
+`-test.v` prints individual measurements. To compare process peaks, run
+`-test.run TestPeak -div 2` with and without `-fast-jpeg` in fresh processes.
+The test also accepts divisors 1, 4 and 8.
 
 ## Startup Flow
 
@@ -279,6 +295,11 @@ With native decode enabled:
   pinned until the WIC memory stream closes. No COM frame survives a decode.
   Inputs or outputs outside WIC's 32-bit buffer range are rejected before
   the destination allocation, including on the fallback path.
+- WIC JPEG output uses the smallest of the full, half, quarter and eighth
+  sizes covering the requested fit. When reducing, the scaler uses high
+  quality cubic interpolation to suppress aliasing before upload. A failed
+  scaler initialization or the preview's `-fast-jpeg` switch selects Fant
+  interpolation. The output dimensions and cache accounting stay the same.
 - Windows x64 uses MinGW-w64 GCC; ARM64 uses Zig's C/C++ cross-compiler
   targeting `aarch64-windows-gnu`. The decode implementation is shared.
 - File signatures select native codecs independently of the file name.
@@ -356,11 +377,14 @@ reuses those dimensions and cached images. An explicit open starts a
 new collection generation so replaced files and archives are read again
 and outstanding loads from the previous collection cannot publish stale pixels.
 
-Because a texture can now be smaller than its source, zoom and layout are
-measured in source pixels (`DisplayImage.SourceBounds`) while sampling and
-vertices stay in texture pixels; the renderer folds each image's
-texture-to-source ratio into its own draw transform. That is what keeps the
-picture still when a full-resolution decode replaces a budget one.
+Zoom and layout use original pixels (`DisplayImage.SourceBounds`). Both
+frontends share canvas dimensions, rotation and placement. The regular
+viewer computes fit and decode budgets from the physical backbuffer size,
+including when only the monitor DPI changes. Known page dimensions determine
+the share of a spread allocated to each page. Initial edge alignment waits
+for the actual content. The renderer maps the decoded width and height
+independently to handle codec rounding. Adjacent tiles use the same matrix
+and integer corners, so they agree exactly on their shared edges.
 
 ## Behavior Notes
 

@@ -20,7 +20,7 @@ typedef struct {
 // Open, copy once and close on the same OS thread. The stream borrows data
 // through close. The destination is borrowed only during nv_wic_copy.
 nv_wic_info nv_wic_open(const unsigned char *data, size_t len);
-int nv_wic_copy(nv_wic_source *source, int width, int height, unsigned char *dst, size_t size);
+int nv_wic_copy(nv_wic_source *source, int width, int height, int fast_jpeg, unsigned char *dst, size_t size);
 void nv_wic_close(nv_wic_source *source);
 
 #ifdef __cplusplus

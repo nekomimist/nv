@@ -20,6 +20,10 @@ static void release_if(T *ptr) {
 
 namespace {
 
+// WICBitmapInterpolationModeHighQualityCubic in the Windows SDK. Older
+// MinGW headers only declare the enum values up to Fant.
+constexpr auto high_quality_cubic = static_cast<WICBitmapInterpolationMode>(4);
+
 // GUID_WICPixelFormat32bppPRGBA is declared by <wincodec.h> via DEFINE_GUID,
 // which (without INITGUID, which this file does not define) expands to a
 // plain `extern const GUID` declaration -- not a preprocessor macro. That
@@ -100,13 +104,29 @@ struct nv_wic_source {
 			hr = E_INVALIDARG;
 	}
 
-	HRESULT prepare(int scale_w, int scale_h) {
+	HRESULT scale(UINT width, UINT height, WICBitmapInterpolationMode mode) {
+		HRESULT status = factory->CreateBitmapScaler(&scaler);
+		if (SUCCEEDED(status)) {
+			status = scaler->Initialize(frame, width, height, mode);
+		}
+		return status;
+	}
+
+	HRESULT prepare(int scale_w, int scale_h, bool fast_jpeg) {
 		IWICBitmapSource *source = frame;
 		if (SUCCEEDED(hr) && scale_w > 0 && scale_h > 0 &&
 		    (static_cast<UINT>(scale_w) != src_width || static_cast<UINT>(scale_h) != src_height)) {
-			hr = factory->CreateBitmapScaler(&scaler);
-			if (SUCCEEDED(hr)) {
-				hr = scaler->Initialize(frame, static_cast<UINT>(scale_w), static_cast<UINT>(scale_h), WICBitmapInterpolationModeFant);
+			// A later display filter cannot undo aliasing introduced by
+			// the JPEG reduction. Keep the output buffer size unchanged.
+			if (jpeg && !fast_jpeg) {
+				hr = scale(scale_w, scale_h, high_quality_cubic);
+				if (FAILED(hr)) {
+					release_if(scaler);
+					scaler = nullptr;
+					hr = scale(scale_w, scale_h, WICBitmapInterpolationModeFant);
+				}
+			} else {
+				hr = scale(scale_w, scale_h, WICBitmapInterpolationModeFant);
 			}
 			if (SUCCEEDED(hr)) {
 				source = scaler;
@@ -180,13 +200,13 @@ void nv_wic_close(nv_wic_source *source) {
 	delete source;
 }
 
-int nv_wic_copy(nv_wic_source *source, int width, int height, unsigned char *dst, size_t size) {
+int nv_wic_copy(nv_wic_source *source, int width, int height, int fast_jpeg, unsigned char *dst, size_t size) {
 	if (!source || source->converter || width <= 0 || height <= 0 || !dst ||
 	    static_cast<UINT>(width) > source->src_width || static_cast<UINT>(height) > source->src_height ||
 	    size > UINT32_MAX || static_cast<uint64_t>(width) * height * 4 != size)
 		return E_INVALIDARG;
 
-	HRESULT hr = source->prepare(width, height);
+	HRESULT hr = source->prepare(width, height, fast_jpeg != 0);
 	if (FAILED(hr))
 		return hr;
 	UINT w = 0, h = 0;

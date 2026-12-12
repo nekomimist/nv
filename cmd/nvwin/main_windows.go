@@ -39,6 +39,7 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
 	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
 	flags.BoolVar(&options.fastScale, "fast-scale", false, "use the lightweight downscaling filter")
+	flags.BoolVar(&options.FastJPEG, "fast-jpeg", false, "use faster, less filtered WIC JPEG reduction")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return options, nil, fmt.Errorf("%s", usage.String())

@@ -62,8 +62,8 @@ func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
 	return decodeNativeWIC(data, hint)
 }
 
-// Choose the smallest native JPEG scale that still covers the contain
-// target. The decoder rounds an incomplete block up on each axis.
+// Keep JPEG output at the smallest power-of-two level covering the
+// contain target. Round an incomplete block up on each axis.
 func wicJPEGSize(w, h int, hint Hint) (int, int) {
 	minW, minH := ContainTarget(w, h, hint)
 	for _, divisor := range [...]int{8, 4, 2} {
@@ -113,7 +113,11 @@ func decodeNativeWIC(data []byte, hint Hint) (image.Image, Info, error) {
 	if err != nil {
 		return nil, Info{}, err
 	}
-	status := C.nv_wic_copy(frame.source, C.int(w), C.int(h), (*C.uchar)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)))
+	var fast C.int
+	if hint.FastJPEG {
+		fast = 1
+	}
+	status := C.nv_wic_copy(frame.source, C.int(w), C.int(h), fast, (*C.uchar)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)))
 	if status != 0 {
 		return nil, Info{}, fmt.Errorf("copying WIC pixels: 0x%x", uint32(status))
 	}

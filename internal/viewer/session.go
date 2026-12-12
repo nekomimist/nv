@@ -61,6 +61,7 @@ type Session struct {
 type Options struct {
 	CacheBytes    int64
 	Preload       bool
+	FastJPEG      bool
 	MaxInputBytes int64
 	MaxRGBABytes  int64
 }
