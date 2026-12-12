@@ -287,6 +287,9 @@ nv_window *nv_open(int hidden) {
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpfnWndProc = window_proc;
+    // rsrc assigns the sole icon group ID 1. A direct go build without
+    // generated resources can still use the system default.
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = L"NV.Direct2D";
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)

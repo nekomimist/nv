@@ -31,6 +31,7 @@ BINARY_LINUX := nv
 BINARY_WINDOWS := nv$(WINDOWS_SUFFIX).exe
 BINARY_WINDOWS_DEBUG := nv-debug$(WINDOWS_SUFFIX).exe
 RESOURCE_FILE := nv_windows_$(WINDOWS_ARCH).syso
+WIN32_RESOURCE := cmd/nvwin/$(RESOURCE_FILE)
 
 # Windows decode dependencies (static mingw-w64 libs, see
 # scripts/windows-deps.sh and the windows-deps target below).
@@ -57,8 +58,12 @@ windows: legacy-resource-cleanup $(RESOURCE_FILE) windows-deps
 
 # Experimental event-driven Win32 frontend. Keep the Ebiten binaries intact.
 .PHONY: win32
-win32: windows-deps
+win32: $(WIN32_RESOURCE) windows-deps
 	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o nv-win32$(WINDOWS_SUFFIX).exe ./cmd/nvwin
+
+# Go links resource files from each main package's own directory.
+$(WIN32_RESOURCE): $(RESOURCE_FILE)
+	cp $< $@
 
 .PHONY: windows-arm64
 windows-arm64:
@@ -114,6 +119,7 @@ clean:
 distclean: clean
 	@echo "Cleaning generated files..."
 	@rm -f nv.syso nv_windows_amd64.syso nv_windows_arm64.syso
+	@rm -f cmd/nvwin/nv_windows_amd64.syso cmd/nvwin/nv_windows_arm64.syso
 	@echo "Distclean complete"
 
 # Show build information
