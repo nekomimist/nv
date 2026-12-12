@@ -1229,7 +1229,7 @@ func createTiledDisplayImage(src image.Image, tileSize int) (DisplayImage, error
 		tiles:  make([]DisplayTile, 0, ((width+coreTileSize-1)/coreTileSize)*((height+coreTileSize-1)/coreTileSize)),
 	}
 
-	// tileSize is the maximum texture dimension, including a one-pixel
+	// tileSize is the maximum texture dimension, including the
 	// sampling gutter on every side. Keeping the texture at or below a
 	// power-of-two boundary avoids a 2048-wide tile being rounded up to a
 	// 4096-wide GPU texture just to accommodate its gutters.

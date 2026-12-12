@@ -270,7 +270,7 @@ the padding at a power-of-two edge of at least 1024 pixels and avoids
 atlas growth for a base texture of at least 32 MiB that is at least
 three quarters full. In automatic mode a single base texture of at least
 128 MiB can be split when the estimated tiled base area is at most half
-as large. The estimate includes the one-pixel gutters and rounding of
+as large. The estimate includes the eight-pixel gutters and rounding of
 each tile. The regular viewer still tiles above 8192 pixels by default.
 A positive `max_image_dimension` selects the explicit tiling threshold.
 The Windows heuristic also applies when a user overrides the graphics
@@ -450,6 +450,24 @@ Save; Cancel restores the configured size. Retained UI text is clamped to
 unusable.
 
 ### Rendering optimization
+
+The regular viewer selects its filter after mapping decoded pixels to device
+pixels. It snaps each page to the pixel grid at 1:1. Between half size
+(inclusive) and 1:1 (exclusive), `downscale.kage` evaluates a separable
+six-tap filter in one draw without an intermediate image. The coefficients
+cancel one-pixel stripes at any phase. They retain progressively more
+four-pixel detail toward 80%. Samples are clamped to the texture bounds and
+the result to valid premultiplied color. Below half size the regular viewer
+uses Ebitengine's built-in linear filter with mipmaps. The tile gutters
+cover the shader footprint and keep the first three mip levels aligned with
+an untiled image. The extra pixels also count toward the texture plan.
+
+For a GPU readback check, run
+`go test -tags 'native_decode sampling' -count=1 -v . -args -readback`
+on a desktop, or cross-compile the root tests with the same tags and run
+the test executable with `-readback`. Add `-time-sampling` to compare the
+shader with linear filtering. This opt-in mode owns the main thread for
+one Ebitengine game loop, so run the regular tests separately.
 
 `Game.updateUI` runs after processing completed loads. It creates the
 `UIController` on the first Help, Settings or image-error screen. Closing

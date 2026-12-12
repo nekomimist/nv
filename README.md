@@ -13,6 +13,10 @@ A simple image viewer built with Go and Ebiten, featuring seamless archive suppo
 - Mouse Support: Full mouse navigation with configurable bindings and drag-to-pan
 - Customizable Controls: Configure keyboard shortcuts and mouse bindings via JSON settings
 
+The regular viewer aligns pages to device pixels at actual size. From 50%
+to just below 100% of the decoded dimensions it uses a GPU filter to reduce
+moiré in fine patterns. Stronger reductions use Ebitengine's mipmaps.
+
 ## Usage
 
 ```bash

@@ -742,7 +742,7 @@ func TestGUI_CreateDisplayImageTilesWhenOverLimit(t *testing.T) {
 // get right.
 func TestGUI_CreateTiledDisplayImageTilesHaveDistinctContentAndGutters(t *testing.T) {
 	const (
-		tileSize = 6
+		tileSize = 4 + 2*tileGutterSize
 		width    = 10
 		height   = 6
 	)
@@ -837,11 +837,46 @@ func TestGUI_CreateTiledDisplayImageTilesHaveDistinctContentAndGutters(t *testin
 	}
 }
 
+func TestGUI_SamplingTransform(t *testing.T) {
+	if downscaleShader() == nil {
+		t.Fatal("downscale shader failed to compile")
+	}
+	for _, tc := range []struct {
+		scale float64
+		gain  float32
+	}{{0.49, 0}, {0.5, 0.5}, {0.65, 0.75}, {0.9, 1}, {1, 0}, {1.25, 0}} {
+		for angle := 0; angle < 360; angle += 90 {
+			var m ebiten.GeoM
+			m.Scale(-tc.scale, tc.scale)
+			m.Rotate(float64(angle) * math.Pi / 180)
+			m.Translate(25.5, -3.25)
+			got, gain := samplingTransform(m)
+			x, y := got.Apply(0, 0)
+			wantX, wantY := 25.5, -3.25
+			if tc.scale == 1 {
+				wantX, wantY = 26, -3
+			}
+			if gain != tc.gain || x != wantX || y != wantY {
+				t.Errorf("scale %v rotation %d: gain %v at (%v,%v)", tc.scale, angle, gain, x, y)
+			}
+		}
+	}
+	// Half-size JPEG pixels are already at device resolution at 50%.
+	img := &tiledDisplayImage{bounds: image.Rect(0, 0, 200, 250), sourceW: 400, sourceH: 500}
+	var m ebiten.GeoM
+	m.Scale(0.5, 0.5)
+	m.Translate(0.5, 0.5)
+	got, gain := samplingTransform(textureToScreen(img, m))
+	if x, y := got.Apply(1, 1); x != 2 || y != 2 || gain != 0 {
+		t.Errorf("reduced 1:1 texture got gain %v at (%v,%v)", gain, x, y)
+	}
+}
+
 func TestGUI_DisplayTileVerticesShareExactTransformedEdges(t *testing.T) {
-	const coreSize = 2046
-	topLeft := DisplayTile{X: 0, Y: 0, W: coreSize, H: coreSize, SrcX: 1, SrcY: 1}
-	topRight := DisplayTile{X: coreSize, Y: 0, W: 500, H: coreSize, SrcX: 1, SrcY: 1}
-	bottomLeft := DisplayTile{X: 0, Y: coreSize, W: coreSize, H: 700, SrcX: 1, SrcY: 1}
+	const coreSize = defaultTileSize - 2*tileGutterSize
+	topLeft := DisplayTile{X: 0, Y: 0, W: coreSize, H: coreSize, SrcX: tileGutterSize, SrcY: tileGutterSize}
+	topRight := DisplayTile{X: coreSize, Y: 0, W: 500, H: coreSize, SrcX: tileGutterSize, SrcY: tileGutterSize}
+	bottomLeft := DisplayTile{X: 0, Y: coreSize, W: coreSize, H: 700, SrcX: tileGutterSize, SrcY: tileGutterSize}
 
 	tests := []struct {
 		name   string
@@ -877,10 +912,10 @@ func TestGUI_DisplayTileVerticesShareExactTransformedEdges(t *testing.T) {
 				assertSameVertexPosition(t, "vertical left", leftVertices[2], bottomVertices[0])
 				assertSameVertexPosition(t, "vertical right", leftVertices[3], bottomVertices[1])
 
-				if got, want := leftVertices[0].SrcX, float32(1); got != want {
+				if got, want := leftVertices[0].SrcX, float32(tileGutterSize); got != want {
 					t.Fatalf("source x = %v, want %v", got, want)
 				}
-				if got, want := leftVertices[3].SrcY, float32(coreSize+1); got != want {
+				if got, want := leftVertices[3].SrcY, float32(coreSize+tileGutterSize); got != want {
 					t.Fatalf("source y = %v, want %v", got, want)
 				}
 			}

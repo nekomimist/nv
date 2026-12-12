@@ -7,8 +7,10 @@ import "math/bits"
 const (
 	DefaultLimit = 8192
 	TileSize     = 2048
-	Gutter       = 1
-	Core         = TileSize - 2*Gutter
+	// Cover the resampling kernel and align the first three mip levels
+	// with those of the corresponding untiled image.
+	Gutter = 8
+	Core   = TileSize - 2*Gutter
 )
 
 type Mode uint8

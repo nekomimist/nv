@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	_ "embed"
 	"fmt"
 	"image"
 	"image/color"
 	"math"
+	"sync"
 	"time"
 
 	"nv/internal/viewer"
@@ -359,10 +361,49 @@ func textureToScreen(img DisplayImage, page ebiten.GeoM) ebiten.GeoM {
 	return transform
 }
 
+//go:embed downscale.kage
+var downscaleSource []byte
+
+var downscaleShader = sync.OnceValue(func() *ebiten.Shader {
+	shader, err := ebiten.NewShader(downscaleSource)
+	if err != nil {
+		warnKV("renderer", "downscale_shader_failed", "error", err)
+		return nil
+	}
+	return shader
+})
+
+// The transform includes any reduction performed by the decoder. At 1:1
+// align each page separately, even when an odd window or spread centers it
+// on a half pixel. Ebitengine's mipmaps take over below half size.
+func samplingTransform(transform ebiten.GeoM) (ebiten.GeoM, float32) {
+	sx := math.Hypot(transform.Element(0, 0), transform.Element(1, 0))
+	sy := math.Hypot(transform.Element(0, 1), transform.Element(1, 1))
+	if math.Abs(sx-1) < 1e-9 && math.Abs(sy-1) < 1e-9 {
+		for axis := range 2 {
+			transform.SetElement(axis, 2, math.Floor(transform.Element(axis, 2)+0.5))
+		}
+		return transform, 0
+	}
+	ratio := min(sx, sy)
+	if ratio < 0.5 || ratio >= 1 {
+		return transform, 0
+	}
+	// Gradually restore four-pixel detail above the half-size cutoff.
+	return transform, float32(min(1, 0.5+(ratio-0.5)/0.6))
+}
+
 func drawDisplayImageTiles(screen *ebiten.Image, img DisplayImage, page ebiten.GeoM) {
 	tiles := img.Tiles()
-	transform := textureToScreen(img, page)
-	if len(tiles) == 1 && tiles[0].SrcX == 0 && tiles[0].SrcY == 0 {
+	if len(tiles) == 0 {
+		return
+	}
+	transform, gain := samplingTransform(textureToScreen(img, page))
+	var shader *ebiten.Shader
+	if gain > 0 {
+		shader = downscaleShader()
+	}
+	if shader == nil && len(tiles) == 1 && tiles[0].SrcX == 0 && tiles[0].SrcY == 0 {
 		if tile := tiles[0]; tile.Image != nil {
 			screen.DrawImage(tile.Image, &ebiten.DrawImageOptions{GeoM: transform, Filter: ebiten.FilterLinear})
 		}
@@ -376,9 +417,19 @@ func drawDisplayImageTiles(screen *ebiten.Image, img DisplayImage, page ebiten.G
 			continue
 		}
 		vertices := displayTileVertices(tile, transform)
-		if tileIntersects(&vertices, viewport) {
-			screen.DrawTriangles(vertices[:], tileTriangleIndices, tile.Image, op)
+		if !tileIntersects(&vertices, viewport) {
+			continue
 		}
+		if shader == nil {
+			screen.DrawTriangles(vertices[:], tileTriangleIndices, tile.Image, op)
+			continue
+		}
+		for i := range vertices {
+			vertices[i].Custom0 = gain
+		}
+		var opts ebiten.DrawTrianglesShaderOptions
+		opts.Images[0] = tile.Image
+		screen.DrawTrianglesShader(vertices[:], tileTriangleIndices, shader, &opts)
 	}
 }
 
