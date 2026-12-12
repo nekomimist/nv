@@ -4,7 +4,7 @@
 
 ## 結論と選び方
 
-- **Windows で順に読み進める場合**は `nv-win32.exe` を試す価値がある。31 ページの合成 ZIP では、表示後 50 ms で次へ進む操作の中央値が通常版 24.34 ms、Win32 版 7.83 ms だった。画像の再利用と先読みの影響が大きい。Win32 版のワーキングセットはこの条件では大きかった。
+- **Windows で順に読み進める場合**は `nv-win32.exe` を試す価値がある。7e3f4ce で 31 ページの合成 ZIP を開き、表示後 50 ms で次へ進む操作の中央値は通常版 24.29 ms、Win32 版 7.81 ms だった。画像の再利用と先読みの影響が大きい。Win32 版のワーキングセットはこの条件では大きかった。
 - **設定変更や Linux が必要な場合**は通常版を使う。Win32 版は `-single-instance` で後続の起動を転送でき、`F1` で操作一覧を開ける。両版ともページ指定は `G`、見開き学習は `J`、見開きの位置調整は `Shift` とページ移動キーで行える。
 - **モアレ**には、JPEG を小さくデコードする段階と GPU で画面に合わせる段階の両方が寄与した。Windows では両版で JPEG の縮小品質を優先した。元画像に焼き付いた縞や、すべての倍率での干渉を除去する保証はない。
 - **省メモリ**を優先する Win32 版では、まず `-cache-mib 32` を試す。今回の見開き 2 組は表示面積に応じた縮小後には 8 MiB に収まった。予算を小さくすると先読みできる画像も減る。原寸で往復するときは 120 MiB 必要なので、既定の 128 MiB が効く。指定値は保持する画素の予算であり、プロセス全体の上限ではない。
@@ -31,7 +31,14 @@ Go の B/op は 1 回あたりの累積割り当て量。ネイティブライ�
 | 通常版 | 24.34 / 25.27 ms | 23.76 / 25.02 ms | 194.38 MiB | 271.18 MiB |
 | Win32 版 | 7.83 / 8.98 ms | 7.88 / 8.88 ms | 327.79 MiB | 276.27 MiB |
 
-ワーキングセットは物理メモリ上にある共有ページ等も含む。Private Bytes はプロセス専用のコミット量。両者を合算しない。この表から別の GPU、巨大 PNG やソリッド書庫の性能は予測できない。
+同じ ZIP 生成手順で 7e3f4ce の Windows x64 版を再測定した。通常版から始める組と Win32 版から始める組を 1 回ずつ実行し、起動後の待機計測は 1 秒とした。両版の全 240 回のページ移動で目的の色が表示された。各版・各方向の 60 個の観測値をまとめて集計し、メモリは 2 回の範囲を示す。
+
+| 7e3f4ce | 順送り p50 / p95 | 戻り p50 / p95 | ワーキングセット | Private Bytes |
+|---|---:|---:|---:|---:|
+| 通常版 | 24.29 / 25.17 ms | 23.87 / 25.45 ms | 133.15～191.48 MiB | 264.91～265.58 MiB |
+| Win32 版 | 7.81 / 8.80 ms | 7.87 / 8.80 ms | 276.59～321.84 MiB | 266.46～267.39 MiB |
+
+ワーキングセットは物理メモリ上にある共有ページ等も含む。Private Bytes はプロセス専用のコミット量。両者を合算しない。7e3f4ce の初回表示は通常版で 813.84、761.18 ms、Win32 版で 831.26、302.01 ms とばらついた。ページ移動の差を起動時間や別の GPU、巨大 PNG、ソリッド書庫に当てはめることはできない。
 
 同じ条件で先読みとキャッシュを個別に変更した結果も示す。Win32 版の単ページ経路を 9a472ca で各 1 試行測った。行ごとの起動条件にばらつきがある。
 
@@ -542,6 +549,8 @@ go build -tags native_decode -ldflags '-H windowsgui' -o /tmp/nv-preview.exe ./c
 go test -c -o /tmp/nv-timing.exe ./testdata/viewperf
 (cd /tmp && ./nv-timing.exe -regular nv-regular.exe -preview nv-preview.exe \
   -width 719 -height 496 -pages 31 -turns 1 -gap 50ms -idle 0s)
+(cd /tmp && ./nv-timing.exe -regular nv-regular.exe -preview nv-preview.exe \
+  -width 719 -height 496 -pages 31 -turns 1 -trials 2 -gap 50ms -idle 1s -test.timeout 160s)
 (cd /tmp && ./nv-timing.exe -regular nv-regular.exe -preview nv-preview.exe \
   -width 719 -height 496 -trials 4 -turns 5 -idle 4s -test.timeout 160s)
 
