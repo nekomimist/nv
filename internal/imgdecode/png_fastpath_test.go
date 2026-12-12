@@ -62,6 +62,34 @@ func fakeIDAT(n int) []byte {
 	return data
 }
 
+func TestFitsPairedPNGRows(t *testing.T) {
+	rgb := buildTestPNG(2048, 2048, 8, 2, 0, nil)
+	rgba := buildTestPNG(2048, 2048, 8, 6, 0, nil)
+	half := buildTestPNG(4095, 4096, 8, 0, 0, nil)
+	badCRC := bytes.Clone(rgb)
+	badCRC[29] ^= 1
+	for _, tc := range []struct {
+		name string
+		a, b []byte
+		fits bool
+	}{
+		{"rgb and alpha", rgb, rgba, true},
+		{"other codec", rgba, []byte{0xff, 0xd8}, true},
+		{"exact limit", half, half, true},
+		{"filter bytes over limit", rgba, rgba, false},
+		{"large dimensions", buildTestPNG(1<<31-1, 1<<31-1, 8, 6, 0, nil), half, false},
+		{"unsupported depth", half, buildTestPNG(10, 10, 16, 6, 0, nil), false},
+		{"truncated", rgb[:20], rgb, false},
+		{"invalid CRC", rgb, badCRC, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if FitsPairedPNGRows(tc.a, tc.b) != tc.fits || FitsPairedPNGRows(tc.b, tc.a) != tc.fits {
+				t.Fatalf("wanted fit=%v in either order", tc.fits)
+			}
+		})
+	}
+}
+
 // TestParsePNGFastPathEligibleColorTypes covers every color type the fast
 // path accepts and checks it reports the correct channel count for each.
 func TestParsePNGFastPathEligibleColorTypes(t *testing.T) {

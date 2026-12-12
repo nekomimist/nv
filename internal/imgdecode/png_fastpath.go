@@ -19,6 +19,64 @@ type pngFastPathInfo struct {
 	// copy when there was exactly one IDAT chunk
 }
 
+const maxPNGRowBytes = 32 << 20
+
+func pngFastPathHeader(data []byte) (pngFastPathInfo, int, bool) {
+	if !isPNGData(data) {
+		return pngFastPathInfo{}, 0, false
+	}
+
+	_, typ, ihdr, next, ok := readPNGChunk(data, 8)
+	if !ok || typ != pngChunkIHDR || len(ihdr) != 13 {
+		return pngFastPathInfo{}, 0, false
+	}
+
+	// Validate the dimensions' checksum before using them for allocation.
+	if crc32.ChecksumIEEE(data[12:next-4]) != binary.BigEndian.Uint32(data[next-4:next]) {
+		return pngFastPathInfo{}, 0, false
+	}
+	width := binary.BigEndian.Uint32(ihdr[0:4])
+	height := binary.BigEndian.Uint32(ihdr[4:8])
+	bitDepth := ihdr[8]
+	colorType := ihdr[9]
+	interlace := ihdr[12]
+
+	channels, okColor := pngFastPathChannels(colorType)
+	if bitDepth != 8 || !okColor || ihdr[10] != 0 || ihdr[11] != 0 || interlace != 0 {
+		return pngFastPathInfo{}, 0, false
+	}
+	if width == 0 || height == 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+		return pngFastPathInfo{}, 0, false
+	}
+
+	return pngFastPathInfo{
+		width: int(width), height: int(height),
+		colorType: int(colorType), channels: channels,
+	}, next, true
+}
+
+// FitsPairedPNGRows checks the shared scratch budget for two staged inputs.
+// Only PNG uses this space. Count every filter byte as well as the samples.
+// The full decoder still validates the chunks after IHDR.
+func FitsPairedPNGRows(first, second []byte) bool {
+	left := int64(maxPNGRowBytes)
+	for _, data := range [...][]byte{first, second} {
+		if !isPNGData(data) {
+			continue
+		}
+		h, _, ok := pngFastPathHeader(data)
+		if !ok {
+			return false
+		}
+		stride := int64(h.width)*int64(h.channels) + 1
+		if stride > left/int64(h.height) {
+			return false
+		}
+		left -= stride * int64(h.height)
+	}
+	return true
+}
+
 // parsePNGFastPathInto walks data's PNG chunk stream in pure Go -- no cgo, no
 // decompression, just byte parsing -- and reports whether the libdeflate
 // fast path can handle it. It accepts only the common case the fast path
@@ -30,37 +88,14 @@ type pngFastPathInfo struct {
 // reads outside data's bounds.
 // The IDAT payload borrows either data or space from alloc until decoding finishes.
 func parsePNGFastPathInto(data []byte, alloc func(int) []byte) (info pngFastPathInfo, ok bool) {
-	if !isPNGData(data) {
-		return pngFastPathInfo{}, false
-	}
-
-	_, typ, ihdr, next, ok := readPNGChunk(data, 8)
-	if !ok || typ != pngChunkIHDR || len(ihdr) != 13 {
-		return pngFastPathInfo{}, false
-	}
-
-	// Validate the dimensions' checksum before using them for allocation.
-	if crc32.ChecksumIEEE(data[12:next-4]) != binary.BigEndian.Uint32(data[next-4:next]) {
-		return pngFastPathInfo{}, false
-	}
-	width := binary.BigEndian.Uint32(ihdr[0:4])
-	height := binary.BigEndian.Uint32(ihdr[4:8])
-	bitDepth := ihdr[8]
-	colorType := ihdr[9]
-	interlace := ihdr[12]
-
-	channels, okColor := pngFastPathChannels(colorType)
-	if bitDepth != 8 || !okColor || ihdr[10] != 0 || ihdr[11] != 0 || interlace != 0 {
-		return pngFastPathInfo{}, false
-	}
-	if width == 0 || height == 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+	info, start, ok := pngFastPathHeader(data)
+	if !ok {
 		return pngFastPathInfo{}, false
 	}
 
 	// Count bytes without allocating an unbounded list of slice headers.
 	// Multiple IDATs need one contiguous input for libdeflate. Revisit
 	// just the chunk headers to copy each nonempty payload once.
-	start := next
 	var idat []byte
 	total := 0
 	for off := start; ; {
@@ -93,11 +128,8 @@ func parsePNGFastPathInto(data []byte, alloc func(int) []byte) (info pngFastPath
 					pos = end
 				}
 			}
-			return pngFastPathInfo{
-				width: int(width), height: int(height),
-				colorType: int(colorType), channels: channels,
-				idat: idat,
-			}, true
+			info.idat = idat
+			return info, true
 		}
 		off = next
 	}

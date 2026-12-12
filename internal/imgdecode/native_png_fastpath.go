@@ -248,18 +248,18 @@ import (
 	"weak"
 )
 
-// Keep at most one spare buffer of each kind across all decoders. Neither
-// slot owns the bytes while idle. A GC between pages can reclaim them.
+// Up to two simultaneous decodes can reuse scratch within a shared byte
+// limit per kind. A GC between pages can reclaim all idle buffers.
 // Single-IDAT images and full-size output skip their respective slots.
 type pngBufferSlot struct {
 	limit int
 	mu    sync.Mutex
-	free  weak.Pointer[[]byte]
+	free  [2]weak.Pointer[[]byte]
 }
 
 var (
 	pngJoined = pngBufferSlot{limit: 8 << 20}
-	pngRows   = pngBufferSlot{limit: 32 << 20}
+	pngRows   = pngBufferSlot{limit: maxPNGRowBytes}
 )
 
 // Remove the buffer before releasing the lock. Concurrent workers can
@@ -267,10 +267,18 @@ var (
 func (s *pngBufferSlot) take(n int) *[]byte {
 	if n <= s.limit {
 		s.mu.Lock()
-		buf := s.free.Value()
-		s.free = weak.Pointer[[]byte]{}
+		var buf *[]byte
+		best := 0
+		for i, ref := range s.free {
+			if p := ref.Value(); p != nil && cap(*p) >= n && (buf == nil || cap(*p) < cap(*buf)) {
+				buf, best = p, i
+			}
+		}
+		if buf != nil {
+			s.free[best] = weak.Pointer[[]byte]{}
+		}
 		s.mu.Unlock()
-		if buf != nil && cap(*buf) >= n {
+		if buf != nil {
 			*buf = (*buf)[:n]
 			return buf
 		}
@@ -283,8 +291,14 @@ func (s *pngBufferSlot) put(buf *[]byte) {
 	if cap(*buf) > s.limit {
 		return
 	}
-	free := weak.Make(buf)
+	free := [2]weak.Pointer[[]byte]{weak.Make(buf)}
 	s.mu.Lock()
+	for _, ref := range s.free {
+		if other := ref.Value(); other != nil && cap(*other) <= s.limit-cap(*buf) {
+			free[1] = ref
+			break
+		}
+	}
 	s.free = free
 	s.mu.Unlock()
 }

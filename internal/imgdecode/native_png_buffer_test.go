@@ -30,10 +30,30 @@ func TestPNGBufferSlot(t *testing.T) {
 	// collect a spare buffer at any point before it is taken again.
 	runtime.KeepAlive(original)
 	slot.put(large)
-	if slot.free.Value() != nil {
+	if slot.free[0].Value() != nil || slot.free[1].Value() != nil {
 		t.Fatal("retained an oversized buffer")
 	}
 	runtime.KeepAlive(large)
+}
+
+func TestPNGPairedBuffers(t *testing.T) {
+	slot := pngBufferSlot{limit: 128}
+	a, b := slot.take(48), slot.take(80)
+	slot.put(a)
+	slot.put(b)
+	if slot.take(45) != a || slot.take(79) != b {
+		t.Fatal("did not reuse both buffers by capacity")
+	}
+	slot.put(a)
+	slot.put(b)
+	c := slot.take(81)
+	slot.put(c)
+	if slot.free[1].Value() != nil || slot.take(40) != c {
+		t.Fatal("kept a spare beyond the shared capacity")
+	}
+	runtime.KeepAlive(a)
+	runtime.KeepAlive(b)
+	runtime.KeepAlive(c)
 }
 
 func TestPNGConcurrentDecodes(t *testing.T) {
