@@ -17,7 +17,7 @@ type SortStrategy interface {
 	ID() int
 }
 
-// NaturalSortStrategy implements natural sorting using maruel/natural
+// NaturalSortStrategy keeps numbered pages in reading order.
 type NaturalSortStrategy struct{}
 
 func (s *NaturalSortStrategy) Sort(images []ImagePath) []ImagePath {

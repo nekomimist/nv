@@ -8,7 +8,6 @@ require (
 	github.com/gen2brain/jxl v0.2.2
 	github.com/hajimehoshi/ebiten/v2 v2.8.8
 	github.com/hashicorp/golang-lru/v2 v2.0.7
-	github.com/maruel/natural v1.1.1
 	github.com/nwaples/rardecode v1.1.3
 	golang.org/x/image v0.28.0
 	golang.org/x/sys v0.31.0

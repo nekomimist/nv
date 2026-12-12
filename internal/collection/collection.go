@@ -6,10 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
-
-	"github.com/maruel/natural"
 )
 
 type ImagePath struct {
@@ -49,15 +46,6 @@ func IsImage(path string) bool {
 	default:
 		return false
 	}
-}
-
-func NaturalOrder(paths []ImagePath) {
-	sort.Slice(paths, func(i, j int) bool {
-		if paths[i].Path == paths[j].Path {
-			return paths[i].EntryNumber < paths[j].EntryNumber
-		}
-		return natural.Less(paths[i].Path, paths[j].Path)
-	})
 }
 
 // Siblings lists only regular images alongside a single opened file.
