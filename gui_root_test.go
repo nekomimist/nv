@@ -1184,7 +1184,7 @@ func TestGUI_PageMetricsUsesSourceSizeWithoutLoading(t *testing.T) {
 }
 
 // TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode confirms a
-// two-up spread threads the halved (book-slot) decode budget through to
+// two-up spread threads each page's share of the decode budget through to
 // GetImage for both sides, not the full-window single-slot budget.
 func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 	images := []DisplayImage{
@@ -1215,7 +1215,7 @@ func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 		t.Fatalf("GetImage hints = %v, want one per displayed page", manager.getImageHints)
 	}
 	deviceScale := ebiten.Monitor().DeviceScaleFactor()
-	wantHint := decodeBudgetHint(ZoomModeFitWidth, 1600, 900, deviceScale, true)
+	wantHint := imgdecode.Hint{MaxWidth: int(math.Ceil(float64(int(1600*deviceScale)) * 100 / 210))}
 	count := 0
 	for _, got := range manager.getImageHints {
 		if got == wantHint {
@@ -1227,7 +1227,7 @@ func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 			wantHint, count, manager.getImageHints)
 	}
 
-	singleSlotHint := decodeBudgetHint(ZoomModeFitWidth, 1600, 900, deviceScale, false)
+	singleSlotHint := decodeBudgetHint(ZoomModeFitWidth, devicePixels(1600, 900, deviceScale), 0, false)
 	if wantHint.MaxWidth >= singleSlotHint.MaxWidth {
 		t.Fatalf("book-slot budget MaxWidth = %d, want less than the single-slot budget %d (must split the window width)",
 			wantHint.MaxWidth, singleSlotHint.MaxWidth)

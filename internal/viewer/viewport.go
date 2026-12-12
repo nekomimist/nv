@@ -6,6 +6,24 @@ import (
 	"math"
 )
 
+// PageGap is measured in original image pixels, before zoom or rotation.
+const PageGap = 10
+
+func CanvasSize(left, right image.Point) image.Point {
+	if right.X <= 0 {
+		return left
+	}
+	return image.Pt(left.X+PageGap+right.X, max(left.Y, right.Y))
+}
+
+// RotatedSize maps between screen and source axes at quarter turns.
+func RotatedSize(size image.Point, degrees int) image.Point {
+	if degrees%180 != 0 {
+		return image.Pt(size.Y, size.X)
+	}
+	return size
+}
+
 // Placement is measured in device pixels after rotation.
 type Placement struct{ Scale, X, Y float64 }
 

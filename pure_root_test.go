@@ -1603,7 +1603,7 @@ func TestPureDecodeBudgetHint(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := decodeBudgetHint(tt.mode, tt.logicalW, tt.logicalH, tt.deviceScale, tt.bookSlot)
+			got := decodeBudgetHint(tt.mode, devicePixels(tt.logicalW, tt.logicalH, tt.deviceScale), 0, tt.bookSlot)
 			if got != tt.want {
 				t.Fatalf("decodeBudgetHint(%v, %d, %d, %v, bookSlot=%v) = %+v, want %+v",
 					tt.mode, tt.logicalW, tt.logicalH, tt.deviceScale, tt.bookSlot, got, tt.want)

@@ -226,6 +226,7 @@ func (g *Game) toggleFullscreen() {
 	}
 
 	g.config.Fullscreen = g.fullscreen
+	g.refreshViewport()
 	if g.config.TransitionFrames > 0 {
 		g.forceRedrawFrames = g.config.TransitionFrames
 	}
@@ -251,6 +252,7 @@ func (g *Game) resetToDefaultWindowSize() {
 		g.fullscreen = false
 		ebiten.SetFullscreen(false)
 		g.config.Fullscreen = false
+		g.refreshViewport()
 		g.showOverlayMessage(fmt.Sprintf("Windowed mode: %dx%d (default)", defaultWidth, defaultHeight))
 	} else {
 		g.showOverlayMessage(fmt.Sprintf("Window size: %dx%d (default)", defaultWidth, defaultHeight))

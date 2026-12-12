@@ -247,34 +247,22 @@ func (r *Renderer) drawImagesDirect(screen *ebiten.Image, leftImg, rightImg Disp
 // (possibly smaller) texture is placed into this canvas at draw time via
 // textureToScreen.
 func (r *Renderer) calculateDisplayLayout(leftImg, rightImg DisplayImage) displayLayout {
-	leftBounds := leftImg.SourceBounds()
-	leftW, leftH := leftBounds.Dx(), leftBounds.Dy()
-
-	layout := displayLayout{
-		canvasW: leftW,
-		canvasH: leftH,
-		leftX:   0,
-		leftY:   0,
-	}
-
+	left := leftImg.SourceBounds().Size()
+	var right image.Point
 	if rightImg != nil {
-		rightBounds := rightImg.SourceBounds()
-		rightW, rightH := rightBounds.Dx(), rightBounds.Dy()
-		layout.canvasW = leftW + rightW + imageGap
-		layout.canvasH = int(math.Max(float64(leftH), float64(rightH)))
-		layout.leftY = layout.canvasH/2 - leftH/2
-		layout.rightX = leftW + imageGap
-		layout.rightY = layout.canvasH/2 - rightH/2
+		right = rightImg.SourceBounds().Size()
 	}
-
-	if r.renderState.GetRotationAngle() == 90 || r.renderState.GetRotationAngle() == 270 {
-		layout.transformedW = layout.canvasH
-		layout.transformedH = layout.canvasW
-	} else {
-		layout.transformedW = layout.canvasW
-		layout.transformedH = layout.canvasH
+	canvas := viewer.CanvasSize(left, right)
+	size := viewer.RotatedSize(canvas, r.renderState.GetRotationAngle())
+	layout := displayLayout{
+		canvasW: canvas.X, canvasH: canvas.Y,
+		transformedW: size.X, transformedH: size.Y,
 	}
-
+	if rightImg != nil {
+		layout.leftY = canvas.Y/2 - left.Y/2
+		layout.rightX = canvas.X - right.X
+		layout.rightY = canvas.Y/2 - right.Y/2
+	}
 	return layout
 }
 

@@ -136,9 +136,7 @@ func (a *Session) label() string {
 }
 
 func (a *Session) target(size image.Point) imgdecode.Hint {
-	if a.rotation%180 != 0 {
-		size.X, size.Y = size.Y, size.X
-	}
+	size = RotatedSize(size, a.rotation)
 	if a.zoom == 0 {
 		// A minimized client must not turn an automatic fit into a
 		// full-resolution decode. Refine after the window is restored.
@@ -309,19 +307,11 @@ func (a *Session) ZoomBy(factor float64) {
 }
 
 func (a *Session) canvas() image.Point {
-	size := a.left
-	if a.right.X > 0 {
-		size.X += 10 + a.right.X
-		size.Y = max(size.Y, a.right.Y)
-	}
-	return size
+	return CanvasSize(a.left, a.right)
 }
 
 func (a *Session) placement(screen image.Point) Placement {
-	size := a.canvas()
-	if a.rotation%180 != 0 {
-		size.X, size.Y = size.Y, size.X
-	}
+	size := RotatedSize(a.canvas(), a.rotation)
 	return Place(screen, size, a.zoom, a.panX, a.panY, false)
 }
 
@@ -358,9 +348,7 @@ func (a *Session) draw() error {
 		return nil
 	}
 	a.displayed = a.index
-	if a.rotation%180 != 0 {
-		size.X, size.Y = size.Y, size.X
-	}
+	size = RotatedSize(size, a.rotation)
 	a.panX = p.X - (float64(screen.X)-float64(size.X)*p.Scale)/2
 	a.panY = p.Y - (float64(screen.Y)-float64(size.Y)*p.Scale)/2
 	if a.resolution > 0 && a.resolution < 1 && p.Scale > a.resolution+1e-9 && a.target(screen) != a.hint {

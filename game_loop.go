@@ -44,16 +44,6 @@ func (g *Game) Update() error {
 }
 
 func (g *Game) Draw(screen *ebiten.Image) {
-	if g.needsInitialZoomUpdate {
-		g.updateZoomLevelForFitMode()
-		g.needsInitialZoomUpdate = false
-		if g.needsInitialPanAlign {
-			g.alignPanForCurrentFitModeIfConfigured()
-			g.clampPanToLimits()
-			g.needsInitialPanAlign = false
-		}
-	}
-
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	currentSnapshot := NewRenderStateSnapshot(g, w, h)
 	redrawReason := ""
@@ -99,25 +89,27 @@ func (g *Game) Draw(screen *ebiten.Image) {
 }
 
 func (g *Game) Layout(outsideWidth, outsideHeight int) (int, int) {
-	if g.currentLogicalW != outsideWidth || g.currentLogicalH != outsideHeight {
+	return g.layoutWithScale(outsideWidth, outsideHeight, ebiten.Monitor().DeviceScaleFactor())
+}
+
+func (g *Game) layoutWithScale(outsideWidth, outsideHeight int, scale float64) (int, int) {
+	size := devicePixels(outsideWidth, outsideHeight, scale)
+	if g.currentLogicalW != outsideWidth || g.currentLogicalH != outsideHeight || g.currentViewport != size {
 		g.currentLogicalW = outsideWidth
 		g.currentLogicalH = outsideHeight
-		g.forceRedrawFrames = 1
-		g.checkDecodeBudget()
+		g.currentViewport = size
+		g.forceRedrawFrames = max(1, g.forceRedrawFrames)
+		g.refreshViewport()
 		debugKV("viewport", "layout_changed",
 			"logical_width", outsideWidth,
 			"logical_height", outsideHeight,
-			"device_scale", ebiten.Monitor().DeviceScaleFactor(),
+			"device_scale", scale,
 		)
 	}
 
-	if g.savedWinW != outsideWidth || g.savedWinH != outsideHeight {
-		if !g.fullscreen {
-			g.savedWinW = outsideWidth
-			g.savedWinH = outsideHeight
-		}
+	if !g.fullscreen {
+		g.savedWinW = outsideWidth
+		g.savedWinH = outsideHeight
 	}
-
-	scale := ebiten.Monitor().DeviceScaleFactor()
-	return int(float64(outsideWidth) * scale), int(float64(outsideHeight) * scale)
+	return size.X, size.Y
 }

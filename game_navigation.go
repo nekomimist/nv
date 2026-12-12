@@ -36,12 +36,7 @@ func (g *Game) applyNavigationState(state navlogic.State) {
 func (g *Game) recordPresentation() {
 	g.presented = navlogic.DisplayPlan{}
 	c := g.displayContent
-	if c == nil || c.LeftImage == nil || c.RightImage == nil {
-		return
-	}
-	_, leftPending := c.LeftImage.(*loadingDisplayImage)
-	_, rightPending := c.RightImage.(*loadingDisplayImage)
-	if leftPending || rightPending {
+	if !c.ready() || c.RightImage == nil {
 		return
 	}
 	g.presented = navlogic.DisplayPlan{
@@ -168,14 +163,10 @@ func (g *Game) calculateDisplayContent() {
 		return
 	}
 
-	// A spread (ActualImages == 2) means both LeftImage and RightImage are
-	// book-mode slots sharing the window width; anything else is a single
-	// full-width slot, including the RightIndex == -1 case where
-	// displayImageAt short-circuits to nil without touching the hint.
-	hint := g.decodeBudgetForSlot(plan.ActualImages == 2)
+	leftHint, rightHint := g.pageBudgets(plan.LeftIndex, plan.RightIndex)
 	g.displayContent = &DisplayContent{
-		LeftImage:  g.displayImageAt(plan.LeftIndex, hint),
-		RightImage: g.displayImageAt(plan.RightIndex, hint),
+		LeftImage:  g.displayImageAt(plan.LeftIndex, leftHint),
+		RightImage: g.displayImageAt(plan.RightIndex, rightHint),
 		Metadata: DisplayMetadata{
 			LeftPage:     plan.LeftIndex + 1,
 			RightPage:    plan.RightIndex + 1,
@@ -191,9 +182,7 @@ func (g *Game) calculateDisplayContent() {
 		g.displayImageAt(neighbor, g.decodeBudgetForSlot(true))
 	}
 
-	if g.zoomState.Mode != ZoomModeManual && !g.needsInitialZoomUpdate {
-		g.updateZoomLevelForFitMode()
-	}
+	g.refreshViewport()
 
 	g.logDisplayPlan("calculateDisplayContent", state, plan)
 }
