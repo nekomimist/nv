@@ -27,8 +27,6 @@ type preloadJob struct {
 	version fileVersion
 }
 
-type preloadFunc func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error)
-
 func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
 	l.startPreload(func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
@@ -71,7 +69,7 @@ func decodeAhead(archives *collection.ArchiveCache, path collection.ImagePath, h
 	return f, err
 }
 
-func (l *Loader) startPreload(decode preloadFunc, closeCache func()) {
+func (l *Loader) startPreload(decode decodeFunc, closeCache func()) {
 	l.plans = make(chan preloadPlan, 1)
 	l.workers.Go(func() {
 		defer closeCache()
@@ -137,7 +135,7 @@ func (l *Loader) queuePlan(plan preloadPlan) {
 	l.plans <- plan
 }
 
-func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode.SourceFilter, decode preloadFunc) navlogic.PageMetrics {
+func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode.SourceFilter, decode decodeFunc) navlogic.PageMetrics {
 	req := plan.owner
 	if index < 0 || index >= len(req.paths) || !l.active(req) {
 		return navlogic.PageMetrics{}

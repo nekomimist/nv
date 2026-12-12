@@ -56,12 +56,15 @@ func nextResult(t *testing.T, l *Loader, ready chan struct{}) *Result {
 func TestLatestRequestWins(t *testing.T) {
 	started, resume, ready := make(chan struct{}), make(chan struct{}), make(chan struct{}, 4)
 	calls := make(chan int, 4)
-	l := startLoader(make([]collection.ImagePath, 5), 0, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+	l := startLoader(make([]collection.ImagePath, 5), 0, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 		i := ref.index
 		calls <- i
 		if i == 0 {
 			close(started)
 			<-resume
+		}
+		if wanted() != (i == 4) {
+			t.Errorf("wrong ownership after reading %d", i)
 		}
 		return Frame{Pixels: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
 	}, func() { ready <- struct{}{} }, func() {})
@@ -77,13 +80,58 @@ func TestLatestRequestWins(t *testing.T) {
 	}
 }
 
+func TestSkipObsoleteInputAfterRead(t *testing.T) {
+	// A corrupt stream would produce a decode error if the worker
+	// continued past the ownership check.
+	dir := t.TempDir()
+	name := filepath.Join(dir, "page.png")
+	data := []byte("invalid image")
+	if err := os.WriteFile(name, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	member, err := zw.Create("page.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := member.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	book := filepath.Join(dir, "book.zip")
+	if err := os.WriteFile(book, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cache := collection.NewArchiveCache()
+	defer cache.CloseAll()
+	for _, path := range []collection.ImagePath{
+		{Path: name},
+		{Path: book + ":page.png", ArchivePath: book, EntryPath: "page.png", EntryNumber: 1},
+	} {
+		checked := false
+		f, err := decodePage(cache, path, imgdecode.Hint{}, 1024, nil, func() bool {
+			checked = true
+			return false
+		})
+		if !checked || err != nil || f.Pixels != nil || f.Decode != 0 {
+			t.Fatalf("obsolete %q reached the codec: %+v, %v", path.Path, f, err)
+		}
+		if _, err := decodePage(cache, path, imgdecode.Hint{}, 1024, nil, func() bool { return true }); err == nil {
+			t.Fatalf("accepted corrupt %q", path.Path)
+		}
+	}
+}
+
 func TestStandalonePageSkipsNeighbor(t *testing.T) {
 	for _, pair := range []pairing{pairForward, pairBackward} {
 		paths := preloadPaths(t)
 		paths[0].Path = filepath.Join(t.TempDir(), "missing-left.jxl")
 		paths[2].Path = filepath.Join(t.TempDir(), "missing-right.jxl")
 		ready := make(chan struct{}, 1)
-		l := startLoader(paths, DefaultCacheBytes, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+		l := startLoader(paths, DefaultCacheBytes, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
 			f := syntheticPage()
 			// Pairing must use original dimensions, even with a tiny preview.
 			f.Info.SourceWidth, f.Info.SourceHeight = 100, 800

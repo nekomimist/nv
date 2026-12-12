@@ -45,7 +45,7 @@ func TestPreloadPromotion(t *testing.T) {
 				resume := make(chan struct{})
 				release := sync.OnceFunc(func() { close(resume) })
 				var requested, predicted []int
-				l := startLoader(paths, DefaultCacheBytes, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+				l := startLoader(paths, DefaultCacheBytes, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
 					i := ref.index
 					requested = append(requested, i)
 					return syntheticPage(), nil
@@ -136,7 +136,7 @@ func TestPreloadPlan(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var predicted []int
 				ready := make(chan struct{}, 4)
-				l := startLoader(paths, tc.budget, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+				l := startLoader(paths, tc.budget, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
 					return syntheticPage(), nil
 				}, func() { ready <- struct{}{} }, func() {})
 				defer l.Close()
@@ -175,7 +175,7 @@ func TestPreloadAfterRejectedCacheHit(t *testing.T) {
 	paths := preloadPaths(t)
 	synctest.Test(t, func(t *testing.T) {
 		ready := make(chan struct{}, 1)
-		l := startLoader(paths, 32, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+		l := startLoader(paths, 32, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
 			return syntheticPage(), nil
 		}, func() { ready <- struct{}{} }, func() {})
 		defer l.Close()
@@ -260,7 +260,7 @@ func TestRetainedViewCancelsOldSpreadPreload(t *testing.T) {
 				w := &faultSurface{}
 				w.size, w.ready = image.Pt(16, 16), make(chan struct{}, 2)
 				a := &Session{window: w, paths: paths, displayed: -1, book: true}
-				a.loader = startLoader(paths, DefaultCacheBytes, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+				a.loader = startLoader(paths, DefaultCacheBytes, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
 					return syntheticPage(), nil
 				}, w.Wake, func() {})
 				defer a.Close()
@@ -308,7 +308,7 @@ func TestReplaceBookDuringRead(t *testing.T) {
 		resume := make(chan struct{})
 		release := sync.OnceFunc(func() { close(resume) })
 		var reads, predictions, flushed, flushedAhead int
-		l := startLoader(paths, DefaultCacheBytes, func(p pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+		l := startLoader(paths, DefaultCacheBytes, func(p pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
 			reads++
 			if p.index == 2 {
 				<-resume

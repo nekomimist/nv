@@ -18,20 +18,28 @@ type Frame struct {
 
 // Decode borrows encoded bytes from the worker until the decoder returns.
 // File I/O and archive extraction are measured separately from decoding,
-// except when the Go decoder streams directly from an open file.
-func Decode(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint) (Frame, error) {
-	return decodePage(cache, path, hint, 0, nil)
+// except when the Go decoder streams directly from an open file. If the
+// read outlives the request, return an empty frame without starting a codec.
+func Decode(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, wanted func() bool) (Frame, error) {
+	return decodePage(cache, path, hint, 0, nil, wanted)
 }
 
-func decodePage(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, inputLimit int64, accept imgdecode.SourceFilter) (Frame, error) {
+func decodePage(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, inputLimit int64, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 	var f Frame
 	var err error
 	start := time.Now()
 	if path.ArchivePath == "" && inputLimit == 0 && accept == nil && (cache == nil || hint.CanStreamFile()) {
+		// Streaming couples reading and decoding. Check before opening it.
+		if !wanted() {
+			return f, nil
+		}
 		f.Pixels, f.Info, err = imgdecode.DecodeFileScaled(path.Path, hint)
 	} else {
 		data, readErr := cache.BorrowImage(path, inputLimit)
 		f.Read = time.Since(start)
+		if !wanted() {
+			return f, nil
+		}
 		if readErr != nil {
 			return f, fmt.Errorf("reading %s: %w", path.Path, readErr)
 		}

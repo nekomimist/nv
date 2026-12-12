@@ -289,7 +289,7 @@ func (m *DefaultImageManager) cancelPreloads() {
 	for {
 		select {
 		case req := <-m.preloadRequests:
-			m.discardPrediction(req)
+			m.discardLoad(req)
 		default:
 			m.updatePreloadQueueSize()
 			return
@@ -449,9 +449,8 @@ type loadRequest struct {
 
 // loadTimings records per-phase durations for a single image load, used to
 // emit the "load_timing" debug log line from processLoadRequest. A zero
-// value in a field means that phase either didn't run (e.g. read on the
-// plain-file path, which os.ReadFile inside imgdecode.DecodeFile does not
-// expose separately) or hasn't been measured yet.
+// value means a phase was skipped or included in another phase, as when
+// a registered Go decoder streams directly from an open file.
 type loadTimings struct {
 	read   time.Duration
 	decode time.Duration
@@ -632,7 +631,7 @@ func (m *DefaultImageManager) owns(req loadRequest) bool {
 
 // Caller holds mu. A visible miss can arrive during a speculative read.
 // Wake the display for an unrestricted request if the prediction was skipped.
-func (m *DefaultImageManager) discardPrediction(req loadRequest) {
+func (m *DefaultImageManager) discardLoad(req loadRequest) {
 	if !m.owns(req) {
 		return
 	}
@@ -661,7 +660,7 @@ func (m *DefaultImageManager) beginLoad(req *loadRequest) bool {
 		if status.requested {
 			req.source = loadSourceAsync
 		} else if req.preloadVersion != m.preloadVersion {
-			m.discardPrediction(*req)
+			m.discardLoad(*req)
 			return false
 		}
 	}
@@ -670,10 +669,13 @@ func (m *DefaultImageManager) beginLoad(req *loadRequest) bool {
 	return true
 }
 
-func (m *DefaultImageManager) predictionWanted(req loadRequest) bool {
+func (m *DefaultImageManager) loadWanted(req loadRequest) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.owns(req) && (req.preloadVersion == m.preloadVersion || m.inflight[req.cacheKey].requested)
+	if !m.owns(req) || m.loadCtx.Err() != nil {
+		return false
+	}
+	return req.source != loadSourcePreload || req.preloadVersion == m.preloadVersion || m.inflight[req.cacheKey].requested
 }
 
 func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
@@ -686,9 +688,9 @@ func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
 		m.workerGeneration = req.generation
 	}
 	img, timings, err := m.loadImage(req)
-	if req.source == loadSourcePreload && (img == nil || err != nil) {
+	if (img == nil && err == nil) || (req.source == loadSourcePreload && err != nil) {
 		m.mu.Lock()
-		m.discardPrediction(req)
+		m.discardLoad(req)
 		m.mu.Unlock()
 		if err != nil {
 			m.recordPreloadResult(true, false)
@@ -749,7 +751,7 @@ func (m *DefaultImageManager) publishLoadResult(req loadRequest, img DisplayImag
 	defer m.mu.Unlock()
 	speculative := req.source == loadSourcePreload && !m.inflight[req.cacheKey].requested
 	if !m.owns(req) || (speculative && req.preloadVersion != m.preloadVersion) {
-		m.discardPrediction(req)
+		m.discardLoad(req)
 		if img != nil {
 			img.Deallocate()
 		}
@@ -1117,24 +1119,29 @@ func (m *DefaultImageManager) SetVisiblePages(left, right int) {
 	m.setVisiblePaths(paths)
 }
 
-// Keep at most the current view's queued reads and refinements. The
-// worker finishes any codec call it has already started.
+// A request can be queued, between dequeue and beginLoad, or already
+// reading. Retire all three by ID. An active codec can still finish but
+// the worker rechecks ownership before converting and uploading pixels.
 func (m *DefaultImageManager) trimHiddenLoads(paths [2]pageID) {
+	for key, pending := range m.inflight {
+		if key.pageID == paths[0] || key.pageID == paths[1] {
+			continue
+		}
+		if pending.kind == loadSourcePreload && !pending.requested {
+			continue
+		}
+		delete(m.inflight, key)
+		if key.tier == tierFull {
+			delete(m.fullRequested, key.pageID)
+		}
+	}
 	for _, queue := range [...]chan loadRequest{m.loadRequests, m.refineRequests} {
 		// All producers and nextLoad hold mu. Re-queueing a retained
 		// request cannot block or move it ahead of an earlier survivor.
 		for range len(queue) {
 			req := <-queue
-			if !m.owns(req) {
-				continue
-			}
-			if req.cacheKey.pageID == paths[0] || req.cacheKey.pageID == paths[1] {
+			if m.owns(req) {
 				queue <- req
-				continue
-			}
-			delete(m.inflight, req.cacheKey)
-			if req.source == loadSourceRefine {
-				delete(m.fullRequested, req.cacheKey.pageID)
 			}
 		}
 	}
@@ -1188,23 +1195,27 @@ func (m *DefaultImageManager) getPath(idx int) (ImagePath, bool) {
 // Image loading functions
 
 func (m *DefaultImageManager) loadImage(req loadRequest) (DisplayImage, loadTimings, error) {
+	wanted := func() bool { return m.loadWanted(req) }
 	var frame viewer.Frame
 	var err error
 	if req.source == loadSourcePreload {
-		wanted := func() bool { return m.predictionWanted(req) }
 		frame, err = viewer.DecodeAhead(m.archiveCache, req.path, req.hint, viewer.Options{}, wanted)
-		if frame.Pixels == nil || err != nil || !wanted() {
-			return nil, loadTimings{}, err
-		}
 	} else {
-		frame, err = viewer.Decode(m.archiveCache, req.path, req.hint)
+		frame, err = viewer.Decode(m.archiveCache, req.path, req.hint, wanted)
 	}
 	timings := loadTimings{read: frame.Read, decode: frame.Decode}
-	if err != nil {
+	if !wanted() {
+		return nil, timings, nil
+	}
+	if err != nil || frame.Pixels == nil {
 		return nil, timings, err
 	}
 	start := time.Now()
-	img, err := m.createEbitenImageFromDecoded(frame.TakeImage(), req.path.Path, frame.Info)
+	pixels := frame.TakeImage()
+	if !wanted() {
+		return nil, timings, nil
+	}
+	img, err := m.createEbitenImageFromDecoded(pixels, req.path.Path, frame.Info)
 	timings.upload = time.Since(start)
 	return img, timings, err
 }

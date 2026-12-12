@@ -100,7 +100,7 @@ func TestGUI_PromoteRunningPreload(t *testing.T) {
 			}
 			if mode == "skipped" {
 				m.mu.Lock()
-				m.discardPrediction(req)
+				m.discardLoad(req)
 				m.mu.Unlock()
 				if !m.ConsumeAsyncRefresh() || m.cache.Len() != 0 {
 					t.Fatal("missing retry")
@@ -208,5 +208,58 @@ func TestGUI_PreloadPromotionWithSaturatedForegroundQueue(t *testing.T) {
 	req, ok := m.nextLoad()
 	if !ok || req.source != loadSourceAsync || req.path.Path != "1.png" {
 		t.Fatal("visible page did not recover")
+	}
+}
+
+func TestGUI_RetireHiddenReads(t *testing.T) {
+	for _, stage := range []string{"dequeued", "reading", "refining", "promoted"} {
+		t.Run(stage, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "old.png")
+			if err := os.WriteFile(path, []byte("invalid PNG"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			m := queuedManager(t, []ImagePath{{Path: "0.jpg"}, {Path: path}, {Path: "2.jpg"}})
+			m.SetVisiblePages(1, 2)
+			var req loadRequest
+			switch stage {
+			case "refining":
+				m.enqueueLoadRequest(m.paths[1], tierFull, imgdecode.Hint{}, loadSourceRefine)
+				m.fullRequested[pageIDOf(m.paths[1])] = struct{}{}
+				req = takeRequest(t, m.refineRequests)
+			case "promoted":
+				m.StartPreload(0, NavigationForward)
+				req = takeRequest(t, m.preloadRequests)
+			default:
+				m.GetImage(1, imgdecode.Hint{})
+				req = takeRequest(t, m.loadRequests)
+			}
+			if stage != "dequeued" && !m.beginLoad(&req) {
+				t.Fatal("could not start read")
+			}
+			if stage == "promoted" {
+				m.GetImage(1, imgdecode.Hint{})
+			}
+			m.SetVisiblePages(0, 1)
+			if !m.owns(req) {
+				t.Fatal("lost the shared page of an overlapping spread")
+			}
+			m.SetVisiblePages(2, -1)
+			if m.owns(req) || len(m.fullRequested) != 0 {
+				t.Fatal("hidden read still owned a request or blocked refinement")
+			}
+			if stage == "dequeued" && m.beginLoad(&req) {
+				t.Fatal("started an obsolete request")
+			}
+			m.SetVisiblePages(1, -1)
+			m.GetImage(1, imgdecode.Hint{})
+			fresh := takeRequest(t, m.loadRequests)
+			if img, timing, err := m.loadImage(req); img != nil || err != nil || timing.decode != 0 {
+				t.Fatalf("obsolete input reached the decoder: %v, %v, %v", img, timing, err)
+			}
+			stale := testDisplayImage(3, 4)
+			if m.publishLoadResult(req, stale, nil) || !m.owns(fresh) || stale.TileCount() != 0 {
+				t.Fatal("late result replaced or invalidated new work")
+			}
+		})
 	}
 }

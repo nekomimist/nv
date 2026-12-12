@@ -100,10 +100,10 @@ type Loader struct {
 
 func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
 	archives := collection.NewArchiveCache()
-	l := startLoader(paths, options.CacheBytes, func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter) (Frame, error) {
+	l := startLoader(paths, options.CacheBytes, func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 		hint.MaxRGBABytes = options.MaxRGBABytes
 		hint.FastJPEG = options.FastJPEG
-		return decodePage(archives, page.path(), hint, options.MaxInputBytes, accept)
+		return decodePage(archives, page.path(), hint, options.MaxInputBytes, accept, wanted)
 	}, wake, archives.CloseAll)
 	if options.Preload && options.CacheBytes > 0 {
 		l.enablePreload(options)
@@ -111,7 +111,8 @@ func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Load
 	return l
 }
 
-type decodeFunc func(pageRef, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error)
+// Both workers recheck ownership after I/O and before decoding pixels.
+type decodeFunc func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error)
 
 func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
 	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *ticket, 1)}
@@ -249,7 +250,7 @@ func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc, accept i
 	if item.page.Pixels != nil || !l.active(req) {
 		return nil
 	}
-	f, err := decode(pageRef{req, item.index}, req.Hint, accept)
+	f, err := decode(pageRef{req, item.index}, req.Hint, accept, func() bool { return l.active(req) })
 	if err == nil && f.Pixels != nil && l.active(req) {
 		item.page = f.page()
 	}
