@@ -12,24 +12,28 @@ import (
 // The registered fallback may still need to decode the entire image.
 // Apply an optional spread filter while those dimensions are available.
 func FitsPreload(data []byte, maxBytes int64, accept SourceFilter) bool {
-	var width, height int
+	width, height := PreviewDimensions(data)
+	return width > 0 && height > 0 && int64(height) <= maxBytes/4/int64(width) && accept.accepts(width, height)
+}
+
+// PreviewDimensions inspects the JPEG, PNG and WebP headers used for
+// bounded predictions and fitting two pages together. Unknown dimensions
+// are reported as zeros. The decoder still validates its own output size.
+func PreviewDimensions(data []byte) (int, int) {
 	switch {
 	case isJPEGData(data):
 		c, err := jpeg.DecodeConfig(bytes.NewReader(data))
-		if err != nil {
-			return false
+		if err == nil {
+			return c.Width, c.Height
 		}
-		width, height = c.Width, c.Height
 	case isPNGData(data):
-		width, height, _ = pngDimensions(data)
+		width, height, _ := pngDimensions(data)
+		return width, height
 	case isWebPData(data):
 		c, err := webp.DecodeConfig(bytes.NewReader(data))
-		if err != nil {
-			return false
+		if err == nil {
+			return c.Width, c.Height
 		}
-		width, height = c.Width, c.Height
-	default:
-		return false
 	}
-	return width > 0 && height > 0 && int64(height) <= maxBytes/4/int64(width) && accept.accepts(width, height)
+	return 0, 0
 }

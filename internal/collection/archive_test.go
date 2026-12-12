@@ -502,6 +502,46 @@ func TestBorrowedInputLifetime(t *testing.T) {
 	}
 }
 
+func TestPreserveInput(t *testing.T) {
+	dir := t.TempDir()
+	first := ImagePath{Path: filepath.Join(dir, "first.png")}
+	if err := os.WriteFile(first.Path, []byte("0123456789"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	book := filepath.Join(dir, "pages.zip")
+	writeStoredZIP(t, book, []byte("archive"))
+	second := ImagePath{ArchivePath: book, EntryPath: "page.png", EntryNumber: 1}
+	c := NewArchiveCache()
+	defer c.CloseAll()
+	var backing [2]*byte
+	for i := range 3 {
+		left, err := c.BorrowImage(first, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.PreserveInput()
+		right, err := c.BorrowAhead(second, 10)
+		if err != nil || string(left) != "0123456789" || string(right) != "archive" {
+			t.Fatalf("borrowed pair %q %q, %v", left, right, err)
+		}
+		pair := [2]*byte{&left[0], &right[0]}
+		// The 7-byte archive buffer grows on the second iteration.
+		if pair[0] == pair[1] || i > 0 && pair[1] != backing[0] || i > 1 && pair[0] != backing[1] {
+			t.Fatal("unexpected reuse across reads")
+		}
+		backing = pair
+	}
+	c.input.keep(make([]byte, maxBufferedInput), second, FileVersion{})
+	if c.input.spare != nil || cap(c.input.data) != maxBufferedInput {
+		t.Fatal("spare exceeded the worker budget")
+	}
+	c.PreserveInput()
+	c.CloseAll()
+	if c.input.spare != nil {
+		t.Fatal("spare survived a cache flush")
+	}
+}
+
 func TestBorrowedInputBoundAndFailedRead(t *testing.T) {
 	var b inputBuffer
 	key := ImagePath{ArchivePath: "book.zip", EntryPath: "page.png"}

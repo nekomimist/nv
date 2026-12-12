@@ -29,13 +29,14 @@ type ArchiveCache struct {
 	input inputBuffer
 }
 
-// One worker can retain at most one encoded image. A rejected spread
-// partner may become the very next mandatory page. Reusing the bytes
-// avoids rewinding a solid archive just to read that entry again.
+// One worker can retain at most this much input storage, including a
+// spare buffer for inspecting two pages together. Only the most recent
+// archive entry can be reused without a read.
 const maxBufferedInput = 8 << 20
 
 type inputBuffer struct {
 	data    []byte
+	spare   []byte
 	path    ImagePath
 	version FileVersion
 }
@@ -54,6 +55,9 @@ func (b *inputBuffer) take() []byte {
 func (b *inputBuffer) keep(data []byte, path ImagePath, version FileVersion) []byte {
 	if b != nil && cap(data) <= maxBufferedInput {
 		b.data, b.path, b.version = data, path, version
+		if cap(b.spare) > maxBufferedInput-cap(data) {
+			b.spare = nil
+		}
 	}
 	// The spare capacity may contain compressed input or a previous page.
 	return data[:len(data):len(data)]
@@ -97,6 +101,13 @@ func (c *ArchiveCache) ReadImage(path ImagePath, limit int64) ([]byte, error) {
 // CloseAll on this worker. The decoder must finish before either call.
 func (c *ArchiveCache) BorrowImage(path ImagePath, limit int64) ([]byte, error) {
 	return c.readImage(path, limit, false, &c.input)
+}
+
+// PreserveInput extends the lifetime of the last borrow through one
+// additional borrow on the same worker. Call it once between the two
+// reads. The next read uses separate storage, including on failure.
+func (c *ArchiveCache) PreserveInput() {
+	c.input = inputBuffer{data: c.input.spare, spare: c.input.data}
 }
 
 func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input *inputBuffer) ([]byte, error) {
