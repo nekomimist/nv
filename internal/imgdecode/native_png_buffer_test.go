@@ -9,8 +9,62 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"runtime"
 	"testing"
 )
+
+func TestPNGBufferSlot(t *testing.T) {
+	slot := pngBufferSlot{limit: 128}
+	original := slot.take(128)
+	slot.put(original)
+	large := slot.take(129)
+	slot.put(large)
+	small := slot.take(17)
+	if small != original || len(*small) != 17 {
+		t.Fatal("oversized request evicted a reusable buffer or returned the wrong length")
+	}
+	if other := slot.take(17); other == small {
+		t.Fatal("concurrent users received the same buffer")
+	}
+	// Keep a strong reference for this test. Outside the test a GC may
+	// collect a spare buffer at any point before it is taken again.
+	runtime.KeepAlive(original)
+	slot.put(large)
+	if slot.free.Value() != nil {
+		t.Fatal("retained an oversized buffer")
+	}
+	runtime.KeepAlive(large)
+}
+
+func TestPNGConcurrentDecodes(t *testing.T) {
+	for i, kind := range []byte{0, 2, 4, 6} {
+		t.Run(fmt.Sprint(kind), func(t *testing.T) {
+			t.Parallel()
+			data := filteredPNG(t, 513+i, 257+i, kind, i)
+			original := bytes.Clone(data)
+			full, _, ok := decodeNativePNGFastPath(data, Hint{})
+			if !ok {
+				t.Fatal("full decode failed")
+			}
+			var images []*image.RGBA
+			divisors := []int{2, 4, 8, 16, 4, 2}
+			for _, d := range divisors {
+				img, _, ok := decodeNativePNGFastPath(data, Hint{MaxWidth: (513 + i + d - 1) / d})
+				if !ok {
+					t.Fatalf("1/%d decode failed", d)
+				}
+				images = append(images, img.(*image.RGBA))
+			}
+			if !bytes.Equal(data, original) {
+				t.Fatal("modified compressed input")
+			}
+			// Check earlier output only after both workspaces have been reused.
+			for j, img := range images {
+				checkPNGReduction(t, img, full.(*image.RGBA), divisors[j])
+			}
+		})
+	}
+}
 
 // Use independent, filtered bytes for every row. The standard decoder
 // reconstructs the expected samples and exercises all predictor types.
@@ -93,6 +147,23 @@ func TestPNGInvalidRowFilter(t *testing.T) {
 		if _, _, ok := decodeNativePNGFastPath(data, hint); ok {
 			t.Fatalf("accepted invalid filter for %+v", hint)
 		}
+	}
+}
+
+func TestPNGShortInflate(t *testing.T) {
+	var buf bytes.Buffer
+	z := zlib.NewWriter(&buf)
+	// A complete zlib stream with one fewer row than the PNG declares.
+	// Bytes already in the workspace must never complete a short frame.
+	if _, err := z.Write(make([]byte, (4*32+1)*31)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buildTestPNG(32, 32, 8, 6, 0, []pngChunkSpec{{"IDAT", buf.Bytes()}})
+	if _, _, ok := decodeNativePNGFastPath(data, Hint{MaxWidth: 16}); ok {
+		t.Fatal("accepted incomplete filtered rows")
 	}
 }
 

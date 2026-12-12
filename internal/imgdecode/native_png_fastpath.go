@@ -243,14 +243,64 @@ import "C"
 import (
 	"image"
 	"math"
+	"sync"
 	"unsafe"
+	"weak"
 )
+
+// Keep at most one spare buffer of each kind across all decoders. Neither
+// slot owns the bytes while idle. A GC between pages can reclaim them.
+// Single-IDAT images and full-size output skip their respective slots.
+type pngBufferSlot struct {
+	limit int
+	mu    sync.Mutex
+	free  weak.Pointer[[]byte]
+}
+
+var (
+	pngJoined = pngBufferSlot{limit: 8 << 20}
+	pngRows   = pngBufferSlot{limit: 32 << 20}
+)
+
+// Remove the buffer before releasing the lock. Concurrent workers can
+// decode independently. Callers must overwrite all n bytes before use.
+func (s *pngBufferSlot) take(n int) *[]byte {
+	if n <= s.limit {
+		s.mu.Lock()
+		buf := s.free.Value()
+		s.free = weak.Pointer[[]byte]{}
+		s.mu.Unlock()
+		if buf != nil && cap(*buf) >= n {
+			*buf = (*buf)[:n]
+			return buf
+		}
+	}
+	buf := make([]byte, n)
+	return &buf
+}
+
+func (s *pngBufferSlot) put(buf *[]byte) {
+	if cap(*buf) > s.limit {
+		return
+	}
+	free := weak.Make(buf)
+	s.mu.Lock()
+	s.free = free
+	s.mu.Unlock()
+}
 
 // The fast path supports non-interlaced 8-bit grayscale, RGB, grayscale
 // with alpha and RGBA. Leave unsupported input or codec errors to the
 // platform decoder. The returned image always has a tightly packed stride.
 func decodeNativePNGFastPath(data []byte, hint Hint) (image.Image, Info, bool) {
-	fp, ok := parsePNGFastPath(data)
+	var joined *[]byte
+	fp, ok := parsePNGFastPathInto(data, func(n int) []byte {
+		joined = pngJoined.take(n)
+		return *joined
+	})
+	if joined != nil {
+		defer pngJoined.put(joined)
+	}
 	if !ok {
 		return nil, Info{}, false
 	}
@@ -267,7 +317,9 @@ func decodeNativePNGFastPath(data []byte, hint Hint) (image.Image, Info, bool) {
 	} else {
 		// libdeflate needs all filtered rows. Keep the smaller output
 		// separate so it does not retain that workspace in the cache.
-		raw = make([]byte, (fp.width*fp.channels+1)*fp.height)
+		rows := pngRows.take((fp.width*fp.channels + 1) * fp.height)
+		defer pngRows.put(rows)
+		raw = *rows
 		buf = make([]byte, w*h*4)
 	}
 	status := C.nv_png_fastpath_decode(

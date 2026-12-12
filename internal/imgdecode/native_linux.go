@@ -321,7 +321,7 @@ func nativeEnabled() bool {
 
 func decodeNativePNG(data []byte, hint Hint) (image.Image, Info, error) {
 	// Try the libdeflate fast path first (native_png_fastpath.go): it
-	// covers the common PNG shapes (see parsePNGFastPath) and is
+	// covers the common PNG shapes (see parsePNGFastPathInto) and is
 	// substantially faster than libpng, whose decode time is dominated by
 	// zlib inflate rather than libpng's own unfilter/expand work. Any
 	// ineligibility or failure along this path falls through silently to

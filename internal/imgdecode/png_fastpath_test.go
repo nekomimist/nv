@@ -7,6 +7,10 @@ import (
 	"testing"
 )
 
+func parsePNGFastPath(data []byte) (pngFastPathInfo, bool) {
+	return parsePNGFastPathInto(data, func(n int) []byte { return make([]byte, n) })
+}
+
 // pngChunkSpec is one chunk to splice into a hand-built PNG byte stream for
 // testing parsePNGFastPath's eligibility rules directly, without going
 // through image/png (which cannot produce interlaced, tRNS-bearing, or

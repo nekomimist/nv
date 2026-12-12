@@ -19,7 +19,7 @@ type pngFastPathInfo struct {
 	// copy when there was exactly one IDAT chunk
 }
 
-// parsePNGFastPath walks data's PNG chunk stream in pure Go -- no cgo, no
+// parsePNGFastPathInto walks data's PNG chunk stream in pure Go -- no cgo, no
 // decompression, just byte parsing -- and reports whether the libdeflate
 // fast path can handle it. It accepts only the common case the fast path
 // implements: 8-bit depth, color type 0/2/4/6, no interlacing, no tRNS
@@ -28,7 +28,8 @@ type pngFastPathInfo struct {
 // malformed or truncated chunk stream -- reports ok == false so the caller
 // falls back to the libpng path; this function never panics and never
 // reads outside data's bounds.
-func parsePNGFastPath(data []byte) (info pngFastPathInfo, ok bool) {
+// The IDAT payload borrows either data or space from alloc until decoding finishes.
+func parsePNGFastPathInto(data []byte, alloc func(int) []byte) (info pngFastPathInfo, ok bool) {
 	if !isPNGData(data) {
 		return pngFastPathInfo{}, false
 	}
@@ -80,7 +81,7 @@ func parsePNGFastPath(data []byte) (info pngFastPathInfo, ok bool) {
 				return pngFastPathInfo{}, false
 			}
 			if total != len(idat) {
-				idat = make([]byte, 0, total)
+				idat = alloc(total)[:0]
 				for pos := start; pos < off; {
 					_, kind, chunk, end, ok := readPNGChunk(data, pos)
 					if !ok {

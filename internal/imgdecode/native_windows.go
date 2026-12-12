@@ -41,7 +41,7 @@ func nativeEnabled() bool {
 }
 
 // decodeNativePNG tries the libdeflate fast path first (native_png_fastpath.go,
-// shared with Linux): it covers the common PNG shapes (see parsePNGFastPath)
+// shared with Linux): it covers the common PNG shapes (see parsePNGFastPathInto)
 // and needs no WIC round-trip at all. Any ineligibility or failure along
 // that path falls through silently to decodeNativePNGWIC below, which
 // remains the correctness safety net for everything else (16-bit, palette,
