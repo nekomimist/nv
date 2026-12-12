@@ -4,22 +4,18 @@ package main
 
 import (
 	"errors"
-	"io"
 	"os"
+	"runtime"
 	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
 
-type singleInstanceListener interface {
-	Accept() (io.ReadWriteCloser, error)
-	Close() error
-}
-
 type windowsSingleInstanceListener struct {
 	name    string
-	mu      sync.Mutex
+	accept  sync.Mutex // one owner of ConnectNamedPipe and its OVERLAPPED
+	mu      sync.Mutex // protects pending, closed and the start of a connect
 	pending windows.Handle
 	closed  bool
 }
@@ -39,7 +35,7 @@ func listenSingleInstance(endpoint string) (singleInstanceListener, error) {
 	return listener, nil
 }
 
-func dialSingleInstance(endpoint string, timeout time.Duration) (io.ReadWriteCloser, error) {
+func dialSingleInstance(endpoint string, timeout time.Duration) (singleInstanceConn, error) {
 	pipeName := windowsPipeName(endpoint)
 	path, err := windows.UTF16PtrFromString(pipeName)
 	if err != nil {
@@ -54,7 +50,7 @@ func dialSingleInstance(endpoint string, timeout time.Duration) (io.ReadWriteClo
 			0,
 			nil,
 			windows.OPEN_EXISTING,
-			0,
+			windows.FILE_FLAG_OVERLAPPED,
 			0,
 		)
 		if err == nil {
@@ -65,10 +61,11 @@ func dialSingleInstance(endpoint string, timeout time.Duration) (io.ReadWriteClo
 			return nil, err
 		}
 
-		if time.Until(deadline) <= 0 {
-			return nil, err
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, os.ErrDeadlineExceeded
 		}
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(min(remaining, 10*time.Millisecond))
 	}
 }
 
@@ -76,33 +73,50 @@ func isSingleInstanceListenerClosed(err error) bool {
 	return errors.Is(err, os.ErrClosed)
 }
 
-func (l *windowsSingleInstanceListener) Accept() (io.ReadWriteCloser, error) {
+func (l *windowsSingleInstanceListener) Accept() (singleInstanceConn, error) {
+	l.accept.Lock()
+	defer l.accept.Unlock()
+
+	event, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseHandle(event)
+	ov := windows.Overlapped{HEvent: event}
+	var pin runtime.Pinner
+	pin.Pin(&ov)
+	defer pin.Unpin()
+
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
 		return nil, os.ErrClosed
 	}
-
 	handle := l.pending
-	l.pending = 0
+	// Start before releasing mu so Close cannot miss the pending I/O.
+	err = windows.ConnectNamedPipe(handle, &ov)
 	l.mu.Unlock()
-
-	if handle == 0 {
-		var err error
-		handle, err = l.newPipe(false)
-		if err != nil {
-			return nil, err
-		}
+	if errors.Is(err, windows.ERROR_IO_PENDING) {
+		var n uint32
+		err = windows.GetOverlappedResult(handle, &ov, &n, true)
 	}
 
-	if err := windows.ConnectNamedPipe(handle, nil); err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil, os.ErrClosed // Close owns the handle
+	}
+
+	// A pipe name disappears with its last handle. Reserve the next
+	// instance before handing this one to a client or releasing it.
+	next, createErr := l.newPipe(false)
+	if createErr != nil {
+		_ = windows.DisconnectNamedPipe(handle)
+		return nil, createErr
+	}
+	l.pending = next
+	if err != nil && !errors.Is(err, windows.ERROR_PIPE_CONNECTED) {
 		_ = windows.CloseHandle(handle)
-		l.mu.Lock()
-		closed := l.closed
-		l.mu.Unlock()
-		if closed {
-			return nil, os.ErrClosed
-		}
 		return nil, err
 	}
 
@@ -111,14 +125,22 @@ func (l *windowsSingleInstanceListener) Accept() (io.ReadWriteCloser, error) {
 
 func (l *windowsSingleInstanceListener) Close() error {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	l.closed = true
-	if l.pending != 0 {
-		_ = windows.CloseHandle(l.pending)
-		l.pending = 0
+	if l.closed {
+		l.mu.Unlock()
+		return nil
 	}
-	return nil
+	l.closed = true
+	handle := l.pending
+	err := windows.CancelIoEx(handle, nil)
+	l.mu.Unlock()
+	// A completed connect can win the cancellation race. In both cases
+	// wait for GetOverlappedResult to finish before closing the handle.
+	l.accept.Lock()
+	defer l.accept.Unlock()
+	if errors.Is(err, windows.ERROR_NOT_FOUND) {
+		err = nil
+	}
+	return errors.Join(err, windows.CloseHandle(handle))
 }
 
 func (l *windowsSingleInstanceListener) newPipe(firstInstance bool) (windows.Handle, error) {
@@ -127,7 +149,7 @@ func (l *windowsSingleInstanceListener) newPipe(firstInstance bool) (windows.Han
 		return 0, err
 	}
 
-	openMode := uint32(windows.PIPE_ACCESS_DUPLEX)
+	openMode := uint32(windows.PIPE_ACCESS_DUPLEX | windows.FILE_FLAG_OVERLAPPED)
 	if firstInstance {
 		openMode |= windows.FILE_FLAG_FIRST_PIPE_INSTANCE
 	}
@@ -135,7 +157,7 @@ func (l *windowsSingleInstanceListener) newPipe(firstInstance bool) (windows.Han
 	return windows.CreateNamedPipe(
 		name,
 		openMode,
-		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT,
+		windows.PIPE_TYPE_BYTE|windows.PIPE_READMODE_BYTE|windows.PIPE_WAIT|windows.PIPE_REJECT_REMOTE_CLIENTS,
 		windows.PIPE_UNLIMITED_INSTANCES,
 		4096,
 		4096,

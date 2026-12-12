@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,14 +11,8 @@ import (
 	"time"
 )
 
-type singleInstanceListener interface {
-	Accept() (io.ReadWriteCloser, error)
-	Close() error
-}
-
 type unixSingleInstanceListener struct {
 	net.Listener
-	path string
 }
 
 func listenSingleInstance(endpoint string) (singleInstanceListener, error) {
@@ -30,20 +23,15 @@ func listenSingleInstance(endpoint string) (singleInstanceListener, error) {
 
 	listener, err := net.Listen("unix", socketPath)
 	if err == nil {
-		return &unixSingleInstanceListener{Listener: listener, path: socketPath}, nil
+		return &unixSingleInstanceListener{Listener: listener}, nil
 	}
 
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		return nil, err
 	}
 
-	if conn, dialErr := net.DialTimeout("unix", socketPath, 200*time.Millisecond); dialErr == nil {
-		_ = conn.Close()
-		return nil, errSingleInstanceEndpointInUse
-	}
-
-	if removeErr := os.Remove(socketPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-		return nil, removeErr
+	if err := checkStaleSocket(socketPath); err != nil {
+		return nil, err
 	}
 
 	listener, err = net.Listen("unix", socketPath)
@@ -53,10 +41,50 @@ func listenSingleInstance(endpoint string) (singleInstanceListener, error) {
 		}
 		return nil, err
 	}
-	return &unixSingleInstanceListener{Listener: listener, path: socketPath}, nil
+	return &unixSingleInstanceListener{Listener: listener}, nil
 }
 
-func dialSingleInstance(endpoint string, timeout time.Duration) (io.ReadWriteCloser, error) {
+// Only a refused connection to the same socket indicates an abandoned
+// endpoint. A timeout can also mean the current primary is just busy.
+func checkStaleSocket(path string) error {
+	before, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if before.Mode()&os.ModeSocket == 0 {
+		return &os.PathError{Op: "listen", Path: path, Err: syscall.EADDRINUSE}
+	}
+	conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return errSingleInstanceEndpointInUse
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return err
+	}
+	after, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(before, after) {
+		return errSingleInstanceEndpointInUse
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func dialSingleInstance(endpoint string, timeout time.Duration) (singleInstanceConn, error) {
 	socketPath, err := unixSingleInstanceSocketPath(endpoint)
 	if err != nil {
 		return nil, err
@@ -68,17 +96,8 @@ func isSingleInstanceListenerClosed(err error) bool {
 	return errors.Is(err, net.ErrClosed)
 }
 
-func (l *unixSingleInstanceListener) Accept() (io.ReadWriteCloser, error) {
+func (l *unixSingleInstanceListener) Accept() (singleInstanceConn, error) {
 	return l.Listener.Accept()
-}
-
-func (l *unixSingleInstanceListener) Close() error {
-	err := l.Listener.Close()
-	removeErr := os.Remove(l.path)
-	if removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) && err == nil {
-		err = removeErr
-	}
-	return err
 }
 
 func unixSingleInstanceSocketPath(endpoint string) (string, error) {

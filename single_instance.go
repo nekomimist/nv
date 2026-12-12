@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,13 +14,34 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-const singleInstanceRequestQueueSize = 8
+const (
+	singleInstanceRequestQueueSize = 8
+	instanceIOTimeout              = 3 * time.Second
+	// The reply includes the result of collecting files and archives.
+	instanceReplyTimeout = 30 * time.Second
+)
+
+type singleInstanceConn interface {
+	io.ReadWriteCloser
+	SetDeadline(time.Time) error
+}
+
+type singleInstanceListener interface {
+	Accept() (singleInstanceConn, error)
+	Close() error
+}
 
 var errSingleInstanceEndpointInUse = errors.New("single-instance endpoint already in use")
 
 type singleInstanceRequest struct {
 	ActivateOnly bool     `json:"activate_only"`
 	Args         []string `json:"args,omitempty"`
+	// Both endpoints use the same host clock. Older clients omit this.
+	ExpiresAt int64 `json:"expires_at_ms,omitempty"`
+}
+
+func (r singleInstanceRequest) expired() bool {
+	return r.ExpiresAt > 0 && time.Now().UnixMilli() >= r.ExpiresAt
 }
 
 type singleInstanceResponse struct {
@@ -65,6 +85,9 @@ func (b *singleInstanceBridge) currentSortMethod() int {
 }
 
 func (b *singleInstanceBridge) prepareRequest(req singleInstanceRequest) singleInstanceResponse {
+	if req.expired() {
+		return singleInstanceResponse{Error: "launch request expired"}
+	}
 	if req.ActivateOnly {
 		return b.enqueue(pendingLaunchRequest{ActivateOnly: true})
 	}
@@ -81,9 +104,13 @@ func (b *singleInstanceBridge) prepareRequest(req singleInstanceRequest) singleI
 		return singleInstanceResponse{OK: false, Error: "no images found"}
 	}
 
-	args := append([]string(nil), req.Args...)
+	// Enumeration can outlast the caller's wait. Do not switch the
+	// running viewer to an abandoned collection after that timeout.
+	if req.expired() {
+		return singleInstanceResponse{Error: "launch request expired"}
+	}
 	return b.enqueue(pendingLaunchRequest{
-		Args:  args,
+		Args:  req.Args,
 		Paths: paths,
 	})
 }
@@ -100,6 +127,9 @@ func (b *singleInstanceBridge) enqueue(req pendingLaunchRequest) singleInstanceR
 type singleInstanceManager struct {
 	endpoint string
 	listener singleInstanceListener
+	mu       sync.Mutex
+	active   singleInstanceConn
+	closed   bool
 }
 
 func newSingleInstanceManager(configPath string) (*singleInstanceManager, error) {
@@ -130,7 +160,7 @@ func (m *singleInstanceManager) AcquireOrForward(args []string, bridge *singleIn
 		return false, err
 	}
 
-	resp, err := m.send(req)
+	resp, err := m.send(req, instanceReplyTimeout)
 	if err != nil {
 		return false, err
 	}
@@ -144,8 +174,16 @@ func (m *singleInstanceManager) AcquireOrForward(args []string, bridge *singleIn
 }
 
 func (m *singleInstanceManager) Close() error {
-	if m.listener == nil {
+	m.mu.Lock()
+	if m.closed || m.listener == nil {
+		m.mu.Unlock()
 		return nil
+	}
+	m.closed = true
+	active := m.active
+	m.mu.Unlock()
+	if active != nil {
+		_ = active.Close()
 	}
 	return m.listener.Close()
 }
@@ -160,56 +198,66 @@ func (m *singleInstanceManager) serve(bridge *singleInstanceBridge) {
 			warnKV("single_instance", "accept_failed", "error", err)
 			continue
 		}
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		m.active = conn
+		m.mu.Unlock()
 		m.handleConn(conn, bridge)
+		m.mu.Lock()
+		m.active = nil
+		m.mu.Unlock()
 	}
 }
 
-func (m *singleInstanceManager) handleConn(conn io.ReadWriteCloser, bridge *singleInstanceBridge) {
+func (m *singleInstanceManager) handleConn(conn singleInstanceConn, bridge *singleInstanceBridge) {
 	defer conn.Close()
-
-	reader := bufio.NewReader(conn)
-	writer := bufio.NewWriter(conn)
-	decoder := json.NewDecoder(reader)
-	encoder := json.NewEncoder(writer)
+	if err := conn.SetDeadline(time.Now().Add(instanceIOTimeout)); err != nil {
+		warnKV("single_instance", "set_deadline_failed", "error", err)
+		return
+	}
 
 	var req singleInstanceRequest
-	if err := decoder.Decode(&req); err != nil {
-		_ = encoder.Encode(singleInstanceResponse{OK: false, Error: "invalid request"})
-		_ = writer.Flush()
+	if err := json.NewDecoder(conn).Decode(&req); err != nil {
+		if !errors.Is(err, io.EOF) {
+			_ = json.NewEncoder(conn).Encode(singleInstanceResponse{Error: "invalid request"})
+		}
 		return
 	}
 
 	resp := bridge.prepareRequest(req)
-	if err := encoder.Encode(resp); err != nil {
-		warnKV("single_instance", "encode_response_failed", "error", err)
+	if err := conn.SetDeadline(time.Now().Add(instanceIOTimeout)); err != nil {
+		warnKV("single_instance", "set_deadline_failed", "error", err)
 		return
 	}
-	if err := writer.Flush(); err != nil {
-		warnKV("single_instance", "flush_response_failed", "error", err)
+	if err := json.NewEncoder(conn).Encode(resp); err != nil {
+		warnKV("single_instance", "encode_response_failed", "error", err)
 	}
 }
 
-func (m *singleInstanceManager) send(req singleInstanceRequest) (singleInstanceResponse, error) {
-	conn, err := dialSingleInstance(m.endpoint, 3*time.Second)
+func (m *singleInstanceManager) send(req singleInstanceRequest, replyTimeout time.Duration) (singleInstanceResponse, error) {
+	conn, err := dialSingleInstance(m.endpoint, instanceIOTimeout)
 	if err != nil {
 		return singleInstanceResponse{}, err
 	}
 	defer conn.Close()
 
-	reader := bufio.NewReader(conn)
-	writer := bufio.NewWriter(conn)
-	encoder := json.NewEncoder(writer)
-	decoder := json.NewDecoder(reader)
-
-	if err := encoder.Encode(req); err != nil {
+	deadline := time.Now().Add(replyTimeout)
+	req.ExpiresAt = deadline.UnixMilli()
+	if err := conn.SetDeadline(time.Now().Add(instanceIOTimeout)); err != nil {
 		return singleInstanceResponse{}, err
 	}
-	if err := writer.Flush(); err != nil {
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return singleInstanceResponse{}, err
 	}
-
+	if err := conn.SetDeadline(deadline); err != nil {
+		return singleInstanceResponse{}, err
+	}
 	var resp singleInstanceResponse
-	if err := decoder.Decode(&resp); err != nil {
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
 		return singleInstanceResponse{}, err
 	}
 	return resp, nil

@@ -203,6 +203,23 @@ The application startup path in `startup.go` is:
    the game, and configure the window.
 8. Run `ebiten.RunGame`.
 
+### Forwarding launches to the regular viewer
+
+On Windows a local, overlapped named pipe keeps a pending instance open
+across handoffs. Shutdown cancels a pending connect, waits until Windows has
+finished with its state, and closes any active exchange. On Unix the socket
+listener owns removal on close. A second process only tries to reclaim a
+refused socket after checking its identity.
+
+The exchange uses JSON directly on the connection. Dialing, reading the
+request and writing a message each have a 3-second timeout. After dialing,
+the forwarding process allows 30 seconds for the exchange including file
+enumeration. A new client includes the expiration time. The primary checks
+it before enumeration and again before queuing the result. Old clients can
+still omit this field. An acknowledgement means the request is queued.
+Enumeration remains serial and a blocked filesystem operation can run
+past the deadline.
+
 ## Main Design Boundaries
 
 ### `Game` is still the orchestration hub
