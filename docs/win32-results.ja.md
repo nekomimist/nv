@@ -8,6 +8,7 @@
 - **設定、ヘルプ、二重起動の転送、見開き学習、Linux が必要な場合**は通常版を使う。Ebitengine を残したまま、テクスチャの選択と縮小処理、読み込みの優先度、UI の待機処理を改善できた。
 - **モアレ**には、JPEG を小さくデコードする段階と GPU で画面に合わせる段階の両方が寄与した。Windows では両版で JPEG の縮小品質を優先した。元画像に焼き付いた縞や、すべての倍率での干渉を除去する保証はない。
 - **省メモリ**を優先する Win32 版では、まず `-cache-mib 32` を試す。大きな見開き 2 組の往復には既定の 128 MiB が効く。指定値は保持する画素の予算であり、プロセス全体の上限ではない。
+- **巨大な JPEG XL** では両版の共通デコーダーが効く。10944² の 1 枚を Windows x64 で読んだ際、ピークワーキングセットは旧版の 6,175 MiB から原寸で 892 MiB、1000² の枠向けで 453 MiB に減った。描画と GPU 転送はこの数字に含まない。
 
 ### 比較条件
 
@@ -220,11 +221,24 @@ Windows の通常版では `cache_size`（既定 16 件）に加え、LRU 内の
 
 ### 巨大 JPEG XL
 
-`test_images/jpegxltest.jxl` の 10944² 全展開を Linux amd64 で実施した。入力は約 7.1 MiB、8 ビット NRGBA 出力は 456.89 MiB。最大 RSS は 6,312,268 KiB（約 6.02 GiB）だった。Windows でのピークは未測定。
+ローカルの `test_images/jpegxltest.jxl` は 10944×10944、入力約 7.1 MiB、8 ビット NRGBA 出力 456.89 MiB。最初に Linux amd64 で計った最大 RSS は 6,312,268 KiB だった。`pprof -alloc_space` の累積約 6.08 GiB のうち、`gen2brain/jxl` v0.2.0 の `arena.getDirty`、`decoder.decodeFrames`、`arena.get` の関数自身への帰属がそれぞれ約 1.78、1.78、1.34 GiB。出力の変換だけを省いても、これらの作業領域が残る。
 
-別途 `pprof -alloc_space` で採取した累積割り当て約 6.08 GiB のうち、`gen2brain/jxl` v0.2.0 の `arena.getDirty`、`decoder.decodeFrames`、`arena.get` の関数自身への帰属はそれぞれ約 1.78、1.78、1.34 GiB。最終 NRGBA は約 0.45 GiB だった。現在の `Decode` は内部で `DecodeAll` を呼ぶ。表示用の RGBA 変換を省いてもデコーダーの作業領域は残る。
+Windows x64 で同じファイルを `DecodeFileScaled` に渡し、各条件 3 回の中央値を取った。毎回新しいテストプロセスで 1 回だけ読み、表の 4 条件を順番に繰り返した。ファイルの読み込みを含み、OS のファイルキャッシュは消していない。旧版にも同じ計測コードを追加した。
 
-Win32 版の `-max-input-mib 256` はファイルまたは展開した 1 エントリ、`-max-image-mib 1024` はデコード後の寸法 × 4 を検査する。この例は両方を通過する。小さいメモリの環境でこのサイズを避けるには、例えば `-max-image-mib 256` を指定する。高ビット深度、複数フレーム、書庫辞書、デコーダー内部、同時処理中の画像、GPU はこの計算に含まれない。通常版の前景デコードにも同じ制限があるとは想定しない。両版とも JXL を先読みから外した。
+| 版と処理 | 出力 | 時間 | ピーク WS | ピークコミット | 累積 Go 割り当て |
+|---|---:|---:|---:|---:|---:|
+| 40c4977、gen2brain/jxl v0.2.0 | 10944² | 1,119 ms | 6,175 MiB | 6,261 MiB | 6,220 MiB |
+| b31353c、gen2brain/jxl v0.2.2 | 10944² | 1,052 ms | 6,175 MiB | 6,262 MiB | 6,220 MiB |
+| 82c138e、libjxl 原寸 | 10944² | 467 ms | 892 MiB | 1,381 MiB | 464 MiB |
+| 同、1000² の枠に合わせる | 1368² | 454 ms | 453 MiB | 944 MiB | 14.2 MiB |
+
+WS は `K32GetProcessMemoryInfo` の `PeakWorkingSetSize`、コミットは `PeakPagefileUsage`。どちらもネイティブ処理を含むプロセス全体の最大値で、各列のピーク時刻は一致するとは限らない。最後の列は Go の B/op を MiB に換算した。Go 版の更新でアニメーションの最初の表示フレームで止まるようになったが、この静止画のメモリ使用量は変わらなかった。
+
+両 Windows 版に [libjxl v0.13.0](https://github.com/libjxl/libjxl/releases/tag/v0.13.0) のデコーダーを静的リンクした。原寸は Go のバッファに直接書く。100 万画素以上で表示寸法に余裕があれば、[部分行のコールバック](https://github.com/libjxl/libjxl/blob/v0.13.0/lib/include/jxl/decode.h#L1094-L1107)で 2、4、8、16 分の 1 のいずれかに縮小する。今回の 8 分の 1 では、出力約 7.1 MiB と集計用約 14.3 MiB に加えてデコーダーの作業領域が要る。原寸の各画素を復元する計算は残るので、主な利点はメモリ削減にある。拡大時には再デコードが発生し得る。
+
+合成した透過画像 2048×1541 のメモリ入力も確認した。5 回 × 3 組、原寸と 512×386 出力の比較で、Go の割り当ては両機とも 12.04 MiB から 0.76 MiB に減った。x64 では 20.27 ms から 18.23 ms、ARM64 では 116.75 ms から 124.72 ms になった。ARM64 の巨大ファイルのピーク値は測っていない。可逆画像の全縮小率と非可逆画像の 8 分の 1 について、端数ブロックと透過を含めて全出力画素を独立した Go の計算と照合した。
+
+Win32 版の `-max-input-mib 256` はファイルまたは展開した 1 エントリを制限する。`-max-image-mib 1024` は JPEG XL では縮小時にも元の寸法 × 4 を検査する。この例は両方を通過する。例えば `-max-image-mib 256` でこのサイズを対象外にできる。高ビット深度、複数フレーム、書庫辞書、デコーダー内部、同時処理中の画像、GPU はこの計算に含まれない。通常版の前景デコードにはこのオプションはない。両版とも JPEG XL を先読みから外した。
 
 ### 同名ページと一覧作成
 
@@ -294,6 +308,17 @@ go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 go test -tags native_decode -c -o /tmp/nv-codecs.exe ./internal/imgdecode
 /tmp/nv-codecs.exe -test.run '^$' -test.bench BenchmarkWICJPEG -test.benchtime=500ms -test.count=3
 /tmp/nv-codecs.exe -test.run '^$' -test.bench BenchmarkPNGFastPath -test.benchmem -test.benchtime=10x -test.count=3
+/tmp/nv-codecs.exe -test.run '^TestJXL' -test.bench '^BenchmarkJXLDisplay$' -test.benchtime=5x -test.count=3
+# ローカルの巨大 JPEG XL がある場合のみ。ピーク値をリセットするため毎回プロセスを分ける。
+(
+  cd internal/imgdecode || exit 1
+  export NV_TEST_LARGE_JXL=1 WSLENV="${WSLENV:+$WSLENV:}NV_TEST_LARGE_JXL"
+  for trial in 1 2 3; do
+    for mode in full fit; do
+      /tmp/nv-codecs.exe -test.run '^$' -test.bench "^BenchmarkJXLWorkingSet$/^${mode}$" -test.benchtime=1x
+    done
+  done
+)
 go test -tags native_decode -c -o /tmp/nv-d2d.exe ./cmd/nvwin
 /tmp/nv-d2d.exe -test.bench 'Benchmark(Direct2DUpload|WindowRevisit)' -test.benchmem -test.benchtime=15x -test.count=3
 
@@ -313,5 +338,5 @@ Direct2D 単体のビルド手順は [縮小テスト](architecture.md#direct2d-
 ### 次の判断材料
 
 1. 通常版は長時間の閲覧時に LRU の推定値と DXGI の実測値を照合する。Win32 版でも GPU 側の表示中の画像、Go のキャッシュ、進行中のデコードを別に計測する。
-2. 超大画像に対しては、全展開してからタイルに分ける前提を見直す。JXL の作業メモリ、ソリッド書庫の展開コスト、表示領域に応じたデコードの可否を優先する。
+2. 超大画像では原寸ズーム時の再デコードと GPU 転送、ソリッド書庫では途中のページまでの展開コストを切り分ける。
 3. Win32 版の機能差を減らし、実際の利用画像での目視、100/150/200% DPI、非アクティブからの復帰、ARM64 の実表示を確認してから既定の切り替えを判断する。
