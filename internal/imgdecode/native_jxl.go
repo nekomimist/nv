@@ -33,7 +33,11 @@ func decodeJXL(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, 
 	var pin runtime.Pinner
 	pin.Pin(&data[0])
 	defer pin.Unpin()
-	frame := C.nv_jxl_open((*C.uint8_t)(&data[0]), C.size_t(len(data)))
+	var display C.int
+	if hint.DisplayRGBA {
+		display = 1
+	}
+	frame := C.nv_jxl_open((*C.uint8_t)(&data[0]), C.size_t(len(data)), display)
 	if frame.source == nil {
 		return nil, Info{}, fmt.Errorf("reading JPEG XL header")
 	}
@@ -55,8 +59,7 @@ func decodeJXL(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, 
 	var img image.Image
 	var pixels []byte
 	switch {
-	case divisor > 1:
-		// The row callback averages premultiplied colors for display.
+	case divisor > 1 || hint.DisplayRGBA:
 		im := image.NewRGBA(rect)
 		img, pixels = im, im.Pix
 	case frame.gray != 0 && frame.deep != 0:

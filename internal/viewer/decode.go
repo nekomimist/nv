@@ -25,6 +25,7 @@ func Decode(cache *collection.ArchiveCache, path collection.ImagePath, hint imgd
 }
 
 func decodePage(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, inputLimit int64, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+	hint.DisplayRGBA = true
 	var f Frame
 	var err error
 	start := time.Now()

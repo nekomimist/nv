@@ -34,6 +34,9 @@ type Hint struct {
 	// FastJPEG allows WIC to favor decoder speed over antialiasing on
 	// reductions. It never changes the requested dimensions.
 	FastJPEG bool
+	// DisplayRGBA lets a decoder discard hidden colors and high bit depth
+	// to write premultiplied, 8-bit RGBA directly for the viewer.
+	DisplayRGBA bool
 }
 
 func (hint Hint) checkRGBA(w, h int) error {

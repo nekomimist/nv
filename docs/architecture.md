@@ -115,11 +115,12 @@ worker can retain its pixels in the LRU when the generation and decode
 hint still match. This includes a spread partner that became the required
 page. The new request verifies the file version before reuse.
 
-Native RGBA pixels pass directly to the upload callback. Other
-formats are converted on the worker. `Frame.TakeImage` consumes the frame
+Native RGBA pixels pass directly to the upload callback. For other
+formats, the worker converts the pixels. `Frame.TakeImage` consumes the frame
 once and converts dense NRGBA, NRGBA64 and RGBA64 in place for both frontends.
 The 16-bit path retains the original capacity, which counts towards the LRU
-budget. Strided sources retain the existing separate conversion path.
+budget. Display decodes of native JPEG XL bypass that conversion.
+Strided sources retain the existing separate conversion path.
 Direct2D copies pixels synchronously
 with the supplied stride. Oversized bitmaps use overlapping views of that
 same buffer. The window keeps only Direct2D resources after upload.
@@ -495,6 +496,13 @@ only its display buffer. The workspace during decode is still
 requires more space than full-size decoding. The pixel limit always
 checks the original canvas.
 
+Both viewers set `Hint.DisplayRGBA` on foreground reads. For full-size
+native JPEG XL this lets libjxl write opaque 8-bit pixels directly to the
+upload buffer, including grayscale. For higher bit depths or transparency,
+parallel callbacks premultiply each scanline segment at 16-bit precision
+and write the high bytes into disjoint regions of the same packed RGBA
+buffer. Callers without the hint retain full precision and straight alpha.
+
 On reduction, libjxl still reconstructs source pixels, so the pixel
 limit uses the original canvas.
 NV consumes [partial scanlines](https://github.com/libjxl/libjxl/blob/v0.13.0/lib/include/jxl/decode.h#L1094-L1107)
@@ -524,8 +532,9 @@ view retires queued and running foreground requests for pages that left
 the screen. The worker checks the request ID and generation after reading
 encoded input and again before converting and uploading pixels. An active
 codec or GPU call can finish. Promoting a queued prediction issues a
-foreground request with a new ID. A running prediction can instead satisfy the foreground
-request or wake the display to retry if the speculative limits are too low.
+foreground request with a new ID. A running prediction can instead satisfy
+the foreground request or wake the display to retry if the speculative
+limits are too low.
 Offscreen results do not normally trigger a redraw.
 
 Both viewers restrict speculative reads to JPEG, PNG and WebP in regular

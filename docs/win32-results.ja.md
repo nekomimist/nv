@@ -275,6 +275,20 @@ WS は `K32GetProcessMemoryInfo` の `PeakWorkingSetSize`、コミットは `Pea
 
 Win32 版の `-max-input-mib 256` はファイルまたは展開した 1 エントリを制限する。`-max-image-mib 1024` は JPEG XL では縮小時にも元の寸法 × 4 を検査する。この例は両方を通過する。例えば `-max-image-mib 256` でこのサイズを対象外にできる。高ビット深度、複数フレーム、書庫辞書、デコーダー内部、同時処理中の画像、GPU はこの計算に含まれない。通常版の前景デコードにはこのオプションはない。両版とも JPEG XL を先読みから外した。
 
+### JPEG XL の原寸表示とキャッシュ
+
+両版で表示用にデコードするときは、原寸でも最終的な RGBA 8 ビットの領域に直接書くようにした。透明度や高ビット深度を扱う場合は、複数のワーカーが部分行ごとに 16 ビット精度で透明度を掛けてから上位 8 ビットを取り出す。通常のデコード API では従来どおり透明度を掛ける前の画素とビット深度を保持する。
+
+`BenchmarkJXLPage` で 2048×1541 の可逆圧縮データをメモリから原寸デコードし、表示用画素が揃うまでを 5 回 × 5 組測った。左は必要に応じて Go で画素を変換する従来経路、右は表示用の直接出力。I/O と GPU 転送を含まない。保持量は Win32 版がキャッシュに計上する画素バッファの容量。
+
+| 入力 | x64 | ARM64 | 保持量 / ページ |
+|---|---:|---:|---:|
+| 8 ビット不透明 | 13.35 → 12.76 ms | 91.05 → 90.94 ms | 12.04 → 12.04 MiB |
+| 8 ビット透過 | 27.48 → 15.73 ms | 136.22 → 116.36 ms | 12.04 → 12.04 MiB |
+| 16 ビット透過 | 25.29 → 13.83 ms | 132.16 → 100.60 ms | 24.08 → 12.04 MiB |
+
+8 ビット不透明のカラー画像は元から直接出力しており、小差は測定のばらつきと見ている。8 / 16 ビットのグレー、不透明と透過のカラー、非可逆の透過を含む 7 ケースで表示用の全バイトが従来経路と一致した。
+
 ### 見開き候補の読み飛ばし
 
 Win32 版は先に必須のページを読み、隣の画像がペアにならないと分かった時点で画素の展開を打ち切る。元の縦横比を使うため、縮小後の丸めには影響されない。単独で見開き対象外のページは隣を開かずに済む。隣の寸法が必要な場合は、入力の読み込みと書庫の展開までは行う。GIF は先頭フレームがキャンバスより小さい場合があるため、展開してから判定する。
@@ -415,6 +429,7 @@ go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestNativeZIP' -test.bench '^Benchmark(ImageInput|ZIPPayload)$' -test.benchmem -test.benchtime=31x -test.count=5)
 /tmp/nv-pages.exe -test.run '^$' -test.bench '^BenchmarkSpreadCandidate$' -test.benchmem -test.benchtime=8x -test.count=5
 /tmp/nv-pages.exe -test.run '^TestPNG' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=5
+/tmp/nv-pages.exe -test.run '^TestJXLDisplayPixels$' -test.bench '^BenchmarkJXLPage$' -test.benchmem -test.benchtime=5x -test.count=5
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkPreparePixels -test.benchmem -test.benchtime=5x -test.count=3
 go test -tags native_decode -c -o /tmp/nv-codecs.exe ./internal/imgdecode
