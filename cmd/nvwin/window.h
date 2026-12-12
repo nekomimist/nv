@@ -22,6 +22,8 @@ void nv_clear_slot(nv_window *w, int slot);
 void nv_swap_pages(nv_window *w);
 void nv_fast_scale(nv_window *w, int enabled);
 uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride);
+uint32_t nv_upload_region(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride,
+                          int left, int top, int right, int bottom);
 uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
                  int leftWidth, int leftHeight, int rightWidth, int rightHeight);
 #ifdef __cplusplus

@@ -260,8 +260,11 @@ func BenchmarkWindowRevisit(b *testing.B) {
 }
 
 func TestOptions(t *testing.T) {
-	opt, args, err := parseOptions([]string{"-cache-mib", "0", "-max-input-mib", "3", "-max-image-mib", "100", "-preload=false", "-fast-scale", "-fast-jpeg", "pages.zip"})
-	if err != nil || opt.CacheBytes != 0 || opt.MaxInputBytes != 3<<20 || opt.MaxRGBABytes != 100<<20 || opt.Preload || !opt.fastScale || !opt.FastJPEG || len(args) != 1 || args[0] != "pages.zip" {
+	if opt, _, err := parseOptions(nil); err != nil || !opt.partialUpload {
+		t.Fatalf("defaults: %+v, %v", opt, err)
+	}
+	opt, args, err := parseOptions([]string{"-cache-mib", "0", "-max-input-mib", "3", "-max-image-mib", "100", "-preload=false", "-partial-upload=false", "-fast-scale", "-fast-jpeg", "pages.zip"})
+	if err != nil || opt.CacheBytes != 0 || opt.MaxInputBytes != 3<<20 || opt.MaxRGBABytes != 100<<20 || opt.Preload || opt.partialUpload || !opt.fastScale || !opt.FastJPEG || len(args) != 1 || args[0] != "pages.zip" {
 		t.Fatalf("options %+v, paths %v, err %v", opt, args, err)
 	}
 	for _, flag := range []string{"-cache-mib=-1", "-max-input-mib=-1", "-max-image-mib=8796093022208", "-unknown"} {

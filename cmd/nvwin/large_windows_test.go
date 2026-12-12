@@ -3,6 +3,7 @@
 package main
 
 import (
+	"flag"
 	"image"
 	"os"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"nv/internal/viewer"
 	"nv/testdata/winmem"
 )
+
+var partialUpload = flag.Bool("partial-upload", true, "use viewport uploads in TestLargeWindow")
 
 // Include synchronous work on the UI thread, but not the time the GPU
 // needs to finish executing the submitted commands.
@@ -50,8 +53,9 @@ func TestLargeWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer raw.close()
+	raw.partialUpload = *partialUpload
 	w := &timedWindow{window: raw}
-	t.Logf("client %v", w.Size())
+	t.Logf("client %v, partial-upload=%v", w.Size(), w.partialUpload)
 	options := viewer.DefaultOptions()
 	options.Preload = false
 	s := viewer.NewSessionWithOptions(w, nil, 0, options)

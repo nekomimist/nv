@@ -121,13 +121,34 @@ once and converts dense NRGBA, NRGBA64 and RGBA64 in place for both frontends.
 The 16-bit path retains the original capacity, which counts towards the LRU
 budget. Display decodes of native JPEG XL bypass that conversion.
 Strided sources retain the existing separate conversion path.
-Direct2D copies pixels synchronously
-with the supplied stride. Oversized bitmaps use overlapping views of that
-same buffer. The window keeps only Direct2D resources after upload.
+Direct2D copies pixels synchronously with the supplied stride. Bitmaps
+larger than the device limit use overlapping views of that same buffer.
+For ordinary pages the window keeps only Direct2D resources after upload.
 The worker returns pages in reading order. The session assigns them to
 left and right slots using the current direction. An immutable revision per
 decode lets it reuse a slot across book-mode changes without retaining the
-Go pixels. Reversing a spread swaps the two resources on the UI thread.
+extra pixel buffers in the session. Reversing a spread swaps both the
+textures and any retained source references on the UI thread.
+
+For pages of at least 128 MiB of decoded RGBA, the Windows surface can
+retain the immutable pixels in Go until a complete upload, replacement
+or clear. In this case `Upload` accepts the buffer and `Draw` transfers
+the visible region plus a 12-pixel filter margin and 256–1024 pixels
+for small pans. `Placement.VisiblePixels` inverts the canvas transform
+and maps each page to its own decoded grid. Native code borrows the
+original pointer for one call and draws the bitmap at its decoded offset.
+When at least half the image would be transferred, or either axis falls
+below 0.78 screen pixels per decoded pixel, use a full bitmap. The scale
+cutoff avoids changing Direct2D's high-quality cubic sampling phase as
+the visible region moves. `-partial-upload=false` bypasses this path.
+
+When a matching smaller bitmap was cached, a refinement can also pass
+those pixels as `Page.Overview`. Reuse requires matching index, file
+version and source dimensions. The surface accepts an overview of up to
+32 MiB and uses it if both axes cover the entire display target. This
+can avoid uploading the full bitmap when returning to fit. The cache
+never retains the overview through another entry. The surface may keep
+it after eviction until it releases the large page.
 
 The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
 index belongs to the current listing. File identity, size and modification

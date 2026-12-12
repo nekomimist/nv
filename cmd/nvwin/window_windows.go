@@ -22,9 +22,11 @@ import (
 )
 
 type window struct {
-	ptr       *C.nv_window
-	title     string
-	fastScale bool
+	ptr           *C.nv_window
+	title         string
+	fastScale     bool
+	partialUpload bool
+	large         [2]largePage
 }
 
 func openWindow(hidden bool) (*window, error) {
@@ -36,7 +38,7 @@ func openWindow(hidden bool) (*window, error) {
 	if ptr == nil {
 		return nil, fmt.Errorf("cannot create Direct2D window")
 	}
-	return &window{ptr: ptr}, nil
+	return &window{ptr: ptr, partialUpload: true}, nil
 }
 
 func wide(s string) *C.uint16_t {
@@ -65,10 +67,23 @@ func (w *window) setFastScale(enabled bool) {
 	}
 }
 
-func (w *window) close()         { C.nv_close(w.ptr) }
-func (w *window) Wake()          { C.nv_wake(w.ptr) }
-func (w *window) Clear(slot int) { C.nv_clear_slot(w.ptr, C.int(slot)) }
-func (w *window) Swap()          { C.nv_swap_pages(w.ptr) }
+func (w *window) close() {
+	w.large = [2]largePage{}
+	C.nv_close(w.ptr)
+}
+
+func (w *window) Wake() { C.nv_wake(w.ptr) }
+
+func (w *window) Clear(slot int) {
+	w.large[slot] = largePage{}
+	C.nv_clear_slot(w.ptr, C.int(slot))
+}
+
+func (w *window) Swap() {
+	w.large[0], w.large[1] = w.large[1], w.large[0]
+	C.nv_swap_pages(w.ptr)
+}
+
 func (w *window) Size() image.Point {
 	var x, y C.int
 	C.nv_size(w.ptr, &x, &y)
@@ -77,29 +92,58 @@ func (w *window) Size() image.Point {
 
 const recreateTarget = 0x8899000c // D2DERR_RECREATE_TARGET
 
-// CreateBitmap copies the pixels synchronously. The window owns only the resulting bitmap.
-func (w *window) Upload(slot int, page viewer.Page) error {
-	src := page.Pixels
+func validBitmap(src *image.RGBA) bool {
 	if src == nil {
-		return fmt.Errorf("nil bitmap for slot %d", slot)
+		return false
 	}
 	size := src.Bounds().Size()
-	if slot < 0 || slot > 1 || size.X <= 0 || size.Y <= 0 || size.Y > 1<<30 ||
-		src.Stride > 1<<31-1 || size.X > src.Stride/4 ||
-		int64(size.Y-1)*int64(src.Stride)+int64(size.X*4) > int64(len(src.Pix)) {
-		return fmt.Errorf("invalid bitmap slot %d or dimensions %v", slot, size)
+	return size.X > 0 && size.Y > 0 && size.Y <= 1<<30 &&
+		src.Stride <= 1<<31-1 && size.X <= src.Stride/4 &&
+		int64(size.Y-1)*int64(src.Stride)+int64(size.X*4) <= int64(len(src.Pix))
+}
+
+// Ordinary pages stay entirely on the surface. For large pages defer the
+// transfer until Draw knows which part of the image will be visible.
+func (w *window) Upload(slot int, page viewer.Page) error {
+	src := page.Pixels
+	if slot < 0 || slot > 1 || !validBitmap(src) {
+		return fmt.Errorf("invalid bitmap or slot %d", slot)
 	}
-	hr := C.nv_upload(w.ptr, C.int(slot), (*C.uint8_t)(&src.Pix[0]), C.int(size.X), C.int(size.Y), C.int(src.Stride))
+	size := src.Rect.Size()
+	if w.partialUpload && size.X*size.Y*4 >= largePageBytes {
+		w.Clear(slot)
+		w.large[slot].pixels = src
+		if prev := page.Overview; validBitmap(prev) && cap(prev.Pix) <= maxOverviewBytes {
+			w.large[slot].overview = prev
+		}
+		return nil
+	}
+	w.large[slot] = largePage{}
+	return w.transfer(slot, src, image.Rectangle{Max: size})
+}
+
+func (w *window) transfer(slot int, src *image.RGBA, r image.Rectangle) error {
+	size := src.Rect.Size()
+	hr := C.nv_upload_region(w.ptr, C.int(slot), (*C.uint8_t)(&src.Pix[0]), C.int(size.X), C.int(size.Y), C.int(src.Stride),
+		C.int(r.Min.X), C.int(r.Min.Y), C.int(r.Max.X), C.int(r.Max.Y))
 	if hr == recreateTarget {
 		return viewer.ErrSurfaceLost
 	}
 	if hr != 0 {
-		return fmt.Errorf("CreateBitmap %dx%d: 0x%08x", size.X, size.Y, uint32(hr))
+		return fmt.Errorf("CreateBitmap %dx%d: 0x%08x", r.Dx(), r.Dy(), uint32(hr))
 	}
 	return nil
 }
 
 func (w *window) Draw(p viewer.Placement, rotation int, canvas, left, right image.Point) error {
+	if w.large[0].pixels != nil || w.large[1].pixels != nil {
+		screen := w.Size()
+		for slot, page := range [2]image.Point{left, right} {
+			if err := w.prepareLarge(slot, p, screen, rotation, canvas, page); err != nil {
+				return err
+			}
+		}
+	}
 	hr := C.nv_draw(w.ptr, C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation), C.int(canvas.X), C.int(canvas.Y), C.int(left.X), C.int(left.Y), C.int(right.X), C.int(right.Y))
 	if hr == recreateTarget {
 		return viewer.ErrSurfaceLost

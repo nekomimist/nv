@@ -79,6 +79,7 @@ struct page {
     tile *tiles{};
     size_t count{};
     D2D1_SIZE_U decoded{};
+    D2D1_POINT_2F offset{};
     ID2D1Effect *filtered{};
     const kernel *kind{};
     bool unavailable{}, fast{};
@@ -123,6 +124,8 @@ struct page {
         target->GetTransform(&original);
         auto transform = D2D1::Matrix3x2F::Scale(width / decoded.width, height / decoded.height) *
                          D2D1::Matrix3x2F::Translation(x, y) * original;
+        if (offset.x != 0 || offset.y != 0)
+            transform = D2D1::Matrix3x2F::Translation(offset.x, offset.y) * transform;
         const float sx = width * scale / decoded.width, sy = height * scale / decoded.height;
         if (sx == 1.f && sy == 1.f) {
             // Odd client sizes and the vertical centering of a spread can
@@ -139,7 +142,9 @@ struct page {
         // The kernels need up to five neighbors. Keep the built-in path on
         // tiled images with one-pixel gutters, and on older targets.
         const bool reduced = width != decoded.width || height != decoded.height;
-        if (context && count == 1 && ratio >= 0.61f && prepare_filter(context, ratio, reduced)) {
+        if (context && count == 1 && ratio >= 0.61f &&
+            std::max(decoded.width, decoded.height) <= target->GetMaximumBitmapSize() &&
+            prepare_filter(context, ratio, reduced)) {
             context->DrawImage(filtered, D2D1_INTERPOLATION_MODE_CUBIC);
         } else {
             const auto filter = ratio < 0.77f ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
@@ -396,6 +401,7 @@ static HRESULT upload_pixels(ID2D1RenderTarget *target, page &page, const uint8_
                              int height, int stride) {
     page.clear();
     page.decoded = D2D1::SizeU(width, height);
+    page.offset = {};
     const int limit = int(target->GetMaximumBitmapSize());
     if (limit <= 2 || width <= 0 || height <= 0)
         return E_INVALIDARG;
@@ -428,6 +434,22 @@ static HRESULT upload_pixels(ID2D1RenderTarget *target, page &page, const uint8_
     return S_OK;
 }
 
+// pixels points at the start of the full image. Direct2D copies just
+// the selected rows and columns with their original pitch.
+static HRESULT upload_region(ID2D1RenderTarget *target, page &p, const uint8_t *pixels, int width,
+                             int height, int stride, int left, int top, int right, int bottom) {
+    if (!pixels || width <= 0 || height <= 0 || width > stride / 4 ||
+        left < 0 || top < 0 || right > width || bottom > height || left >= right || top >= bottom)
+        return E_INVALIDARG;
+    const auto base = pixels + size_t(top) * stride + size_t(left) * 4;
+    HRESULT hr = upload_pixels(target, p, base, right - left, bottom - top, stride);
+    if (SUCCEEDED(hr)) {
+        p.decoded = D2D1::SizeU(width, height);
+        p.offset = D2D1::Point2F(float(left), float(top));
+    }
+    return hr;
+}
+
 static uint32_t check_target(nv_window *w, HRESULT hr) {
     if (hr == D2DERR_RECREATE_TARGET) {
         nv_clear(w);
@@ -437,11 +459,16 @@ static uint32_t check_target(nv_window *w, HRESULT hr) {
 }
 
 uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride) {
-    if (slot < 0 || slot > 1 || !pixels || width <= 0 || height <= 0 || width > stride / 4)
+    return nv_upload_region(w, slot, pixels, width, height, stride, 0, 0, width, height);
+}
+
+uint32_t nv_upload_region(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride,
+                          int left, int top, int right, int bottom) {
+    if (slot < 0 || slot > 1)
         return E_INVALIDARG;
     HRESULT hr = ensure_target(w);
     if (SUCCEEDED(hr))
-        hr = upload_pixels(w->target, w->pages[slot], pixels, width, height, stride);
+        hr = upload_region(w->target, w->pages[slot], pixels, width, height, stride, left, top, right, bottom);
     return check_target(w, hr);
 }
 

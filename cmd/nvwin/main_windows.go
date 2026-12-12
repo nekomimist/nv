@@ -24,7 +24,7 @@ func main() {
 
 type launchOptions struct {
 	viewer.Options
-	fastScale bool
+	fastScale, partialUpload bool
 }
 
 func parseOptions(args []string) (launchOptions, []string, error) {
@@ -36,6 +36,7 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	input := flags.Int64("max-input-mib", options.MaxInputBytes>>20, "maximum file or extracted entry size in MiB")
 	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
 	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
+	flags.BoolVar(&options.partialUpload, "partial-upload", true, "keep large zoomed pages in RAM and upload the visible region")
 	flags.BoolVar(&options.fastScale, "fast-scale", false, "use the lightweight downscaling filter")
 	flags.BoolVar(&options.FastJPEG, "fast-jpeg", false, "use faster, less filtered WIC JPEG reduction")
 	if err := flags.Parse(args); err != nil {
@@ -65,6 +66,7 @@ func run(args []string) error {
 		return err
 	}
 	defer w.close()
+	w.partialUpload = options.partialUpload
 	w.setFastScale(options.fastScale)
 	session := viewer.NewSessionWithOptions(w, nil, 0, options.Options)
 	defer session.Close()

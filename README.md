@@ -172,9 +172,16 @@ Direct2D filter, so switching it never requires reloading a page.
 
 The preview keeps up to 128 MiB of decoded pixels and 32 pages by default.
 To change the budget, put `-cache-mib 64` before the paths. Use `-cache-mib 0`
-to disable it. The current view in Direct2D, decoder scratch space and
-in-flight images use additional memory. A page larger than the cache budget
-can still be displayed.
+to disable it. The current view, decoder scratch space and in-flight images
+use additional memory. A page larger than the cache budget can still be
+displayed.
+
+For decoded pages of 128 MiB or more, the preview can keep the current
+pixels in RAM and transfer only the visible area to Direct2D while zoomed
+in. This reduces GPU memory and UI stalls. The window may retain one
+full decoded buffer per visible page, even with the cache disabled. Use
+`-partial-upload=false` to always upload whole pages and leave CPU pixel
+retention to the cache.
 
 Each image worker can keep up to 8 MiB for encoded input, separate from
 the pixel cache. The regular viewer has one worker. The preview can use
