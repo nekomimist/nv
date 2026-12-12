@@ -334,7 +334,9 @@ func (l *Loader) load(req *ticket, worker pageWorker) *Result {
 		return r
 	}
 	first, next, err := l.planPages(req, worker)
-	if err == nil {
+	if err == nil && next.parallelFilter != nil {
+		next, err = l.fillPair(req, &first, next, worker.decode)
+	} else if err == nil {
 		err = l.fill(req, &first, worker.decode, nil)
 	}
 	if err != nil {
@@ -357,12 +359,12 @@ func (l *Loader) load(req *ticket, worker pageWorker) *Result {
 	l.remember(req, &first.cachedPage)
 	r.First = first.page
 	r.SecondErr = next.err
-	if !wantPair || r.SecondErr != nil {
+	if !wantPair {
 		return r
 	}
 	// The codec already reads the original dimensions before allocating
 	// pixels. Ask it to stop there for an incompatible optional page.
-	if next.page.Pixels == nil {
+	if next.page.Pixels == nil && next.parallelFilter == nil && next.err == nil {
 		r.SecondErr = l.fill(req, &next, worker.decode, req.partnerFilter(a))
 	}
 	if r.SecondErr == nil && next.page.Pixels != nil {

@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -41,6 +42,29 @@ func TestFitPage(t *testing.T) {
 				t.Fatalf("target %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSpreadOverlapLimits(t *testing.T) {
+	req := &ticket{}
+	l := &Loader{current: req}
+	pixels := image.Pt(2048, 4096)
+	data := make([]byte, maxPreloadInput)
+	half := data[:len(data)/2]
+	rest := data[len(half):]
+	if l.canOverlap(req, pixels, pixels, half, rest) != (runtime.GOMAXPROCS(0) >= 2) {
+		t.Fatal("unexpected decision at the input and pixel limits")
+	}
+	if l.canOverlap(req, pixels, pixels, half, nil) ||
+		l.canOverlap(req, pixels, pixels, data, rest) ||
+		l.canOverlap(req, image.Pt(2048, 4097), pixels, half, rest) ||
+		l.canOverlap(req, pixels, image.Pt(999, 1000), half, rest) ||
+		l.canOverlap(&ticket{}, pixels, pixels, half, rest) {
+		t.Fatal("missing input, excess work or stale request allowed")
+	}
+	l.flight = &preloadJob{}
+	if l.canOverlap(req, pixels, pixels, half, rest) {
+		t.Fatal("allowed a third decoder during preloading")
 	}
 }
 

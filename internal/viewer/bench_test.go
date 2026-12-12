@@ -115,25 +115,29 @@ func BenchmarkSpreadCache(b *testing.B) {
 func BenchmarkBookFit(b *testing.B) {
 	for _, kind := range []string{"JPEG", "PNG", "ZIP_JPEG"} {
 		b.Run(kind, func(b *testing.B) {
-			paths := benchmarkPair(b, kind)
-			ready := make(chan struct{}, 1)
-			loader := NewLoader(paths, func() { ready <- struct{}{} }, Options{})
-			defer loader.Close()
-			req := Request{Book: true, Hint: imgdecode.Hint{MaxWidth: 1024, MaxHeight: 768}}
-			var bytes int64
-			b.ReportAllocs()
-			for b.Loop() {
-				loader.Request(req)
-				<-ready
-				r := loader.Take()
-				if r == nil || r.Err != nil || r.SecondErr != nil || r.First.Pixels == nil || r.Second.Pixels == nil {
-					b.Fatalf("invalid pair: %+v", r)
-				}
-				bytes = r.First.bytes() + r.Second.bytes()
-			}
-			b.ReportMetric(float64(bytes)/(1<<20), "MiB/spread")
+			benchmarkBookFit(b, kind)
 		})
 	}
+}
+
+func benchmarkBookFit(b *testing.B, kind string) {
+	paths := benchmarkPair(b, kind)
+	ready := make(chan struct{}, 1)
+	loader := NewLoader(paths, func() { ready <- struct{}{} }, Options{})
+	defer loader.Close()
+	req := Request{Book: true, Hint: imgdecode.Hint{MaxWidth: 1024, MaxHeight: 768}}
+	var bytes int64
+	b.ReportAllocs()
+	for b.Loop() {
+		loader.Request(req)
+		<-ready
+		r := loader.Take()
+		if r == nil || r.Err != nil || r.SecondErr != nil || r.First.Pixels == nil || r.Second.Pixels == nil {
+			b.Fatalf("invalid pair: %+v", r)
+		}
+		bytes = r.First.bytes() + r.Second.bytes()
+	}
+	b.ReportMetric(float64(bytes)/(1<<20), "MiB/spread")
 }
 
 // BenchmarkRevisit measures a warm back-and-forth turn. Include file or

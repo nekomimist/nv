@@ -9,6 +9,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -168,6 +170,76 @@ func TestSpreadFitPartnerFailure(t *testing.T) {
 		if r.Err != nil || r.SecondErr == nil || r.Second.Pixels != nil || r.First.Pixels.Rect.Size() != size || r.First.Pixels.Pix[0] != 1 {
 			t.Errorf("budget %d: failed partner shrank the first page: %+v", budget, r)
 		}
+	}
+}
+
+func TestSpreadFitRetiresPair(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		t.Skip("parallel decode disabled on one logical CPU")
+	}
+	size := image.Pt(1024, 1024)
+	paths := pairFixtures(t, size, size, size)
+	for _, closeViewer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("close=%t", closeViewer), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				inputs := collection.NewArchiveCache()
+				ready := make(chan struct{}, 3)
+				var started [2]bool
+				hold := [2]chan struct{}{make(chan struct{}), make(chan struct{})}
+				resume := [2]func(){sync.OnceFunc(func() { close(hold[0]) }), sync.OnceFunc(func() { close(hold[1]) })}
+				worker := pageWorker{inputs: inputs, decode: func(p pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+					if i := p.index; i < 2 {
+						if len(p.input) == 0 {
+							t.Error("missing staged bytes")
+						}
+						started[i] = true
+						<-hold[i]
+						if wanted() {
+							t.Errorf("page %d was not retired", i)
+						}
+					}
+					return syntheticPage(), nil
+				}}
+				l := startWorker(paths, DefaultCacheBytes, worker, func() { ready <- struct{}{} }, inputs.CloseAll)
+				closeOnce := sync.OnceFunc(l.Close)
+				defer closeOnce()
+				defer resume[0]()
+				defer resume[1]()
+				l.Request(Request{Book: true, Hint: imgdecode.Hint{MaxWidth: 1024, MaxHeight: 768}})
+				synctest.Wait()
+				if !started[0] || !started[1] {
+					t.Fatalf("decodes did not overlap: %v", started)
+				}
+				done := make(chan struct{})
+				if closeViewer {
+					go func() {
+						closeOnce()
+						close(done)
+					}()
+					synctest.Wait()
+				} else {
+					l.Request(Request{Index: 2})
+				}
+				resume[0]()
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("closed before second decode returned")
+				case <-ready:
+					t.Fatal("published while second decode still owned its input")
+				default:
+				}
+				resume[1]()
+				if closeViewer {
+					<-done
+				} else if r := nextResult(t, l, ready); r.Index != 2 || l.cache.find(0) >= 0 || l.cache.find(1) >= 0 {
+					t.Fatalf("published or cached a superseded view: %+v", r)
+				}
+				if len(ready) != 0 {
+					t.Fatal("unexpected second wake")
+				}
+			})
+		})
 	}
 }
 

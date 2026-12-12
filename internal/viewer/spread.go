@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
+	"sync"
 
 	"nv/internal/imgdecode"
 	"nv/navlogic"
@@ -25,10 +27,11 @@ func fitPage(box imgdecode.Hint, page, canvas image.Point) imgdecode.Hint {
 
 type pageLoad struct {
 	cachedPage
-	hint    imgdecode.Hint
-	data    []byte
-	checked bool
-	err     error
+	hint           imgdecode.Hint
+	data           []byte
+	checked        bool
+	err            error
+	parallelFilter imgdecode.SourceFilter
 }
 
 // Use source dimensions from a version-checked cache entry, even if its
@@ -64,6 +67,39 @@ func (p *pageLoad) needsInput() bool {
 	return p.err == nil && p.page.Pixels == nil && p.data == nil
 }
 
+// Both compressed inputs must already be in independent buffers. Keep
+// large frames and any archive reads on the sequential path.
+func (l *Loader) canOverlap(req *ticket, a, b image.Point, first, second []byte) bool {
+	if len(first) == 0 || len(second) == 0 || len(second) > maxPreloadInput-len(first) ||
+		runtime.GOMAXPROCS(0) < 2 {
+		return false
+	}
+	for _, size := range [...]image.Point{a, b} {
+		n := int64(size.X) * int64(size.Y)
+		if n < 1_000_000 || n > maxPreloadRGBA/4 {
+			return false
+		}
+	}
+	if !imgdecode.FitsPairedPNGRows(first, second) {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.current == req && l.flight == nil
+}
+
+// Keep the short-lived worker and its borrowed input inside a single
+// foreground request. No more reads or cache changes until both return.
+func (l *Loader) fillPair(req *ticket, first *pageLoad, next pageLoad, decode decodeFunc) (pageLoad, error) {
+	var pending sync.WaitGroup
+	pending.Go(func() {
+		next.err = l.fill(req, &next, decode, next.parallelFilter)
+	})
+	err := l.fill(req, first, decode, nil)
+	pending.Wait()
+	return next, err
+}
+
 func (l *Loader) planPages(req *ticket, worker pageWorker) (first, next pageLoad, err error) {
 	first.hint, next.hint = req.Hint, req.Hint
 	i := req.neighbor()
@@ -97,6 +133,9 @@ func (l *Loader) planPages(req *ticket, worker pageWorker) (first, next pageLoad
 				canvas := CanvasSize(a, b)
 				first.hint = fitPage(req.Hint, a, canvas)
 				next.hint = fitPage(req.Hint, b, canvas)
+				if l.canOverlap(req, a, b, first.data, next.data) {
+					next.parallelFilter = req.partnerFilter(metrics)
+				}
 			}
 		}
 	}
