@@ -13,6 +13,8 @@
 #include "window.h"
 
 constexpr UINT notify = WM_APP + 1;
+#include "dialog_windows.h"
+
 struct tile {
     ID2D1Bitmap *bitmap{};
     D2D1_RECT_F source{};
@@ -166,6 +168,7 @@ struct page {
 
 struct nv_window {
     HWND hwnd{};
+    panel dialog{};
     HDROP drop{};
     ID2D1Factory *factory{};
     ID2D1HwndRenderTarget *target{};
@@ -174,7 +177,7 @@ struct nv_window {
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 };
 
-static void toggle_fullscreen(nv_window *w) {
+void nv_fullscreen(nv_window *w) {
     HWND hwnd = w->hwnd;
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
     if (style & WS_OVERLAPPEDWINDOW) {
@@ -242,19 +245,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
-    case WM_KEYDOWN:
-        // Repeat navigation and zoom, but toggle modes only once per press.
-        if ((lp & (1L << 30)) && (wp == VK_F11 || wp == VK_RETURN || wp == VK_F5 || wp == 'A' ||
-                                 wp == 'B' || wp == 'T' || wp == 'R' || wp == 'J'))
-            return 0;
-        if (wp == VK_F11 || wp == VK_RETURN) {
-            toggle_fullscreen(w);
-        } else {
-            // Snapshot Shift as the key is dispatched, before queued
-            // notifications can outlive the original modifier state.
-            PostMessageW(hwnd, notify, NV_KEY, MAKELPARAM(wp, GetKeyState(VK_SHIFT) < 0));
-        }
+    case WM_KEYDOWN: {
+        // Capture Shift and autorepeat before queueing the notification.
+        int flags = (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (lp & (1L << 30) ? 2 : 0);
+        PostMessageW(hwnd, notify, NV_KEY, MAKELPARAM(wp, flags));
         return 0;
+    }
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (!ScreenToClient(hwnd, &p))
@@ -330,6 +326,7 @@ void nv_clear_slot(nv_window *w, int slot) {
 void nv_swap_pages(nv_window *w) { std::swap(w->pages[0], w->pages[1]); }
 
 void nv_close(nv_window *w) {
+    w->dialog.dismiss();
     nv_drop_finish(w);
     nv_clear(w);
     release(w->target);
@@ -340,8 +337,18 @@ void nv_close(nv_window *w) {
 }
 
 void nv_title(nv_window *w, const uint16_t *text) {
+    if (w->dialog.kind == NV_ERROR)
+        w->dialog.dismiss();
     SetWindowTextW(w->hwnd, reinterpret_cast<const wchar_t *>(text));
 }
+
+int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int total) {
+    if (kind == NV_ERROR && (w->dialog.hwnd || (GetWindowLongW(w->hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW)))
+        return 1;
+    return w->dialog.show(w->hwnd, kind, reinterpret_cast<const wchar_t *>(text), current, total);
+}
+
+void nv_dismiss_panel(nv_window *w) { w->dialog.dismiss(); }
 
 void nv_error(const uint16_t *text) {
     MessageBoxW(nullptr, reinterpret_cast<const wchar_t *>(text), L"NV", MB_ICONERROR);
@@ -375,14 +382,22 @@ void nv_drop_finish(nv_window *w) {
 
 nv_event nv_next(nv_window *w) {
     MSG m;
-    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+    for (;;) {
+        // Page numbers can exceed the signed 16-bit range of mouse coordinates.
+        if (int page = w->dialog.requested) {
+            w->dialog.requested = 0;
+            return {NV_JUMP, page, 0, 0};
+        }
+        if (GetMessageW(&m, nullptr, 0, 0) <= 0)
+            return {NV_QUIT, 0, 0, 0};
         if (m.hwnd == w->hwnd && m.message == notify)
             return {LOWORD(m.wParam), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam),
                     GET_WHEEL_DELTA_WPARAM(m.wParam)};
+        if (w->dialog.hwnd && IsDialogMessageW(w->dialog.hwnd, &m))
+            continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    return {NV_QUIT, 0, 0, 0};
 }
 
 void nv_size(nv_window *w, int *width, int *height) {
@@ -462,7 +477,7 @@ static HRESULT upload_region(ID2D1RenderTarget *target, page &p, const uint8_t *
 }
 
 static uint32_t check_target(nv_window *w, HRESULT hr) {
-    if (hr == D2DERR_RECREATE_TARGET) {
+    if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
         nv_clear(w);
         release(w->target);
     }
@@ -512,7 +527,8 @@ uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int 
         hr = draw();
         // Drivers can report a deferred effect failure only at EndDraw.
         // Retry once with the original bitmaps before giving up this view.
-        if (FAILED(hr) && hr != D2DERR_RECREATE_TARGET && (w->pages[0].filtered || w->pages[1].filtered)) {
+        if (FAILED(hr) && hr != static_cast<HRESULT>(D2DERR_RECREATE_TARGET) &&
+            (w->pages[0].filtered || w->pages[1].filtered)) {
             for (auto &p : w->pages) {
                 release(p.filtered);
                 p.unavailable = true;

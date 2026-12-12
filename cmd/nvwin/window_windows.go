@@ -57,6 +57,34 @@ func (w *window) Title(s string) {
 	C.nv_title(w.ptr, wide(s))
 }
 
+func (w *window) ReportError(err error) {
+	w.Title("NV — " + err.Error())
+	// In fullscreen the title bar is hidden.
+	C.nv_show_panel(w.ptr, C.NV_ERROR, wide(err.Error()), 0, 0)
+}
+
+func (w *window) showPageInput(n, total int) {
+	if total == 0 {
+		return
+	}
+	if total > math.MaxInt32 || C.nv_show_panel(w.ptr, C.NV_PAGE, wide(fmt.Sprintf("&Page number (1–%d)", total)), C.int(n), C.int(total)) == 0 {
+		w.Title("NV — Cannot open page input")
+	}
+}
+
+func (w *window) showHelp() {
+	if C.nv_show_panel(w.ptr, C.NV_HELP, wide(controlHelp()), 0, 0) == 0 {
+		w.Title("NV — Cannot open controls")
+	}
+}
+
+func (w *window) fullscreen() { C.nv_fullscreen(w.ptr) }
+
+func (w *window) open(a *viewer.Session, paths []string) {
+	C.nv_dismiss_panel(w.ptr)
+	a.Open(paths)
+}
+
 func (w *window) setFastScale(enabled bool) {
 	w.fastScale = enabled
 	var fast C.int
@@ -205,7 +233,7 @@ func (w *window) dispatch(a *viewer.Session) bool {
 		if w.inbox != nil {
 			if paths, pending := w.inbox.Take(); pending {
 				if len(paths) != 0 {
-					a.Open(paths)
+					w.open(a, paths)
 				}
 				C.nv_activate(w.ptr)
 			}
@@ -213,10 +241,12 @@ func (w *window) dispatch(a *viewer.Session) bool {
 		a.Receive()
 	case C.NV_DROP:
 		if paths, err := w.droppedPaths(); err != nil {
-			w.Title("NV — " + err.Error())
+			w.ReportError(err)
 		} else {
-			a.Open(paths)
+			w.open(a, paths)
 		}
+	case C.NV_JUMP:
+		a.JumpToPage(int(e.x))
 	case C.NV_REDRAW:
 		a.Redraw()
 	case C.NV_WHEEL:
@@ -224,39 +254,7 @@ func (w *window) dispatch(a *viewer.Session) bool {
 	case C.NV_DRAG:
 		a.Drag(float64(e.x), float64(e.y))
 	case C.NV_KEY:
-		switch e.x {
-		case 0x1b, 'Q':
-			return false
-		case 0x27, 0x22, ' ', 'N':
-			movePage(a, 1, e.y != 0)
-		case 0x25, 0x21, 0x08, 'P':
-			movePage(a, -1, e.y != 0)
-		case 0x24:
-			a.First()
-		case 0x23:
-			a.Last()
-		case 0xbb, 0x6b:
-			a.ZoomBy(1.25)
-		case 0xbd, 0x6d:
-			a.ZoomBy(0.8)
-		case '0':
-			a.Fit()
-		case '1':
-			a.ActualSize()
-		case 0x74: // F5
-			a.Reload()
-		case 'A':
-			w.setFastScale(!w.fastScale)
-			a.Redraw()
-		case 'R':
-			a.Rotate()
-		case 'B':
-			a.ToggleBook()
-		case 'J':
-			a.MarkSpread()
-		case 'T':
-			a.ToggleDirection()
-		}
+		return w.key(a, int(e.x), e.y&1 != 0, e.y&2 != 0)
 	}
 	return true
 }

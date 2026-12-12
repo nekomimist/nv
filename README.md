@@ -155,17 +155,26 @@ Launches without the flag still open independent windows.
 |---|---|
 | Right, Page Down, Space, N / Left, Page Up, Backspace, P | Next / previous |
 | Shift + any next / previous key | Move exactly one page to adjust the pairing in book mode |
-| Home / End | First / last |
+| Home or < / End or > | First / last |
+| G | Jump to a page by number. Enter confirms and Escape cancels. |
 | Wheel | Zoom around the pointer, including partial wheel steps |
 | + / − | Zoom around the center |
 | 0 / 1 | Fit / actual size |
 | Left drag | Pan |
-| R / F11 or Enter | Rotate clockwise / toggle fullscreen |
-| B / T | Toggle book mode / reading direction |
+| L / R | Rotate left / right |
+| F11 or Enter | Toggle fullscreen |
+| B / T or Shift+B | Toggle book mode / reading direction |
 | J | Treat the visible pages as already joined spreads for this session |
 | A | Switch between normal and fast downscaling |
 | F5 | Flush cached pages and reload the current view |
+| F1 or ? | Show controls |
 | Escape or Q | Quit |
+
+The page dialog accepts numbers from 1 to the last page. In book mode,
+the selected page starts the spread in the current reading direction.
+The controls and page dialogs leave the main window responsive. Opening
+another collection dismisses them. In fullscreen, errors normally shown
+in the title also appear in a dialog when no other dialog is open.
 
 The preview suppresses fine moiré during downscaling. Press `A` to compare
 with the lighter Direct2D filters, or start with `-fast-scale`. The title
@@ -219,7 +228,7 @@ collection. Future pairs stay separate if both images match learned
 proportions. Turning book mode off and on preserves the rule.
 
 This preview uses fixed controls and a separate event loop. It does not read or
-write the regular viewer's settings. Help and settings remain in the regular viewer.
+write the regular viewer's settings.
 
 ## Requirements
 

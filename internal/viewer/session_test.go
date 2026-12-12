@@ -83,7 +83,8 @@ type faultSurface struct {
 	failRight, failDraw int
 }
 
-func (w *faultSurface) Title(s string) { w.title = s }
+func (w *faultSurface) Title(s string)        { w.title = s }
+func (w *faultSurface) ReportError(err error) { w.title = err.Error() }
 func (w *faultSurface) Upload(slot int, page Page) error {
 	if slot == 1 && w.failRight > 0 {
 		w.failRight--

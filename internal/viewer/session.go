@@ -22,6 +22,7 @@ type Surface interface {
 	Wake()
 	Size() image.Point
 	Title(string)
+	ReportError(error)
 	Clear(slot int)
 	Swap()
 	Upload(slot int, page Page) error
@@ -332,7 +333,7 @@ func (a *Session) Receive() {
 				a.replace(listing.Selection)
 				return
 			}
-			a.window.Title(fmt.Sprintf("NV — %s", listing.err))
+			a.window.ReportError(listing.err)
 		}
 	}
 	r := a.loader.Take()
@@ -349,7 +350,7 @@ func (a *Session) Receive() {
 			err = r.SecondErr
 		}
 		if err != nil {
-			a.window.Title(fmt.Sprintf("NV — %s", err))
+			a.window.ReportError(err)
 			a.Redraw()
 			return
 		}
@@ -379,7 +380,7 @@ func (a *Session) Receive() {
 	}
 	if err != nil {
 		a.clear()
-		a.window.Title(fmt.Sprintf("NV — %s", err))
+		a.window.ReportError(err)
 		if !errors.Is(err, ErrSurfaceLost) {
 			_ = a.draw()
 		}
@@ -513,7 +514,7 @@ func (a *Session) Redraw() {
 				return
 			}
 		}
-		a.window.Title(err.Error())
+		a.window.ReportError(err)
 	}
 }
 

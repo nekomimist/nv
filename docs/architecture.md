@@ -77,6 +77,15 @@ event loop without waiting for the UI thread. Call `Session.Receive` there
 to consume the latest result and `Session.Redraw` on resize or exposure.
 Close the session before destroying the window so the last wakeup is safe.
 
+`Surface.ReportError` lets each frontend present failures even when its
+title bar is hidden. Win32 uses modeless dialogs for page input, controls
+and fullscreen errors. The main message loop dispatches dialog keys through
+`IsDialogMessageW` and continues to accept loader notifications. The
+shortcut table in `cmd/nvwin/actions_windows.go` also supplies the controls
+text. `Session.PageNumbers` reports one-based page numbers and returns zeros
+for an empty or changing listing. `Session.JumpToPage` checks the number
+again before resetting the pairing history and selecting the new anchor.
+
 To open asynchronously, create the session with an empty listing and
 call `Session.Open` on the UI thread. Launch arguments and file drops
 use the same path. One worker coalesces pending opens and checks for

@@ -260,6 +260,7 @@ type testSurface struct {
 
 func (s *testSurface) Wake()             { s.ready <- struct{}{} }
 func (s *testSurface) Title(string)      {}
+func (s *testSurface) ReportError(error) {}
 func (s *testSurface) Size() image.Point { return s.size }
 func (s *testSurface) Clear(slot int)    { s.slots[slot] = nil }
 func (s *testSurface) Swap() {

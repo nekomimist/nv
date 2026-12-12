@@ -4,7 +4,8 @@
 extern "C" {
 #endif
 typedef struct nv_window nv_window;
-enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP };
+enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP };
+enum { NV_PAGE, NV_HELP, NV_ERROR };
 typedef struct {
     int kind, x, y, delta;
 } nv_event;
@@ -14,6 +15,9 @@ void nv_title(nv_window *w, const uint16_t *text);
 void nv_error(const uint16_t *text);
 void nv_wake(nv_window *w);
 void nv_activate(nv_window *w);
+void nv_fullscreen(nv_window *w);
+int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int total);
+void nv_dismiss_panel(nv_window *w);
 nv_event nv_next(nv_window *w);
 uint32_t nv_drop_query(nv_window *w, uint32_t index, uint16_t *text, uint32_t capacity);
 void nv_drop_finish(nv_window *w);
