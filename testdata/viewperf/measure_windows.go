@@ -10,6 +10,7 @@ package viewperf
 #include <windows.h>
 #include <psapi.h>
 #include <mmsystem.h>
+#include <stdlib.h>
 
 typedef struct {
     DWORD pid;
