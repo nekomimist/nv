@@ -8,6 +8,7 @@ import (
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
+	"nv/navlogic"
 )
 
 // ErrSurfaceLost requests a single re-upload after graphics device loss.
@@ -50,12 +51,19 @@ type Session struct {
 	displayed           int
 	zoom, panX, panY    float64
 	left, right         image.Point
-	revisions           [2]uint64
-	resolution          float64
+	slots               [2]residentPage
 	pair                pairing
 	singles             map[int]bool
+	learned             []float64
 	hint                imgdecode.Hint
 	residentHint        imgdecode.Hint
+}
+
+// Keep just enough information to reuse the surface's bitmap, even after
+// the matching CPU pixels have been evicted.
+type residentPage struct {
+	revision   uint64
+	resolution float64
 }
 
 type Options struct {
@@ -112,7 +120,49 @@ func (a *Session) ToggleBook() {
 	a.book = !a.book
 	a.pair = pairForward
 	a.singles = nil
+	if !a.book && a.showingCurrent() {
+		a.window.Title(a.label())
+		a.keepFirst()
+		return
+	}
 	a.load(loadView)
+}
+
+func (a *Session) showingCurrent() bool {
+	return a.pending == idle && a.displayed == a.index && a.left.X > 0
+}
+
+// Keep the first page in reading order, including in an RTL spread.
+func (a *Session) keepFirst() {
+	if a.right.X == 0 {
+		return
+	}
+	if a.rtl {
+		a.swap()
+	}
+	a.window.Clear(1)
+	a.slots[1] = residentPage{}
+	a.right = image.Point{}
+	a.Redraw()
+}
+
+// MarkSpread learns the source proportions of the pages actually visible.
+// Never associate a previous view with a pending navigation destination.
+func (a *Session) MarkSpread() {
+	if !a.showingCurrent() {
+		return
+	}
+	n := len(a.learned)
+	a.learned = navlogic.LearnSpread(a.learned[:n:n],
+		navlogic.PageMetrics{Width: a.left.X, Height: a.left.Y},
+		navlogic.PageMetrics{Width: a.right.X, Height: a.right.Y})
+	if len(a.learned) == n {
+		a.window.Title(a.label() + "  [Spread ratio already learned]")
+		return
+	}
+	a.singles = nil
+	a.window.Title(a.label() + "  [Spread ratio learned]")
+	a.keepFirst()
 }
 
 func (a *Session) ToggleDirection() {
@@ -126,7 +176,7 @@ func (a *Session) ToggleDirection() {
 func (a *Session) swap() {
 	a.window.Swap()
 	a.left, a.right = a.right, a.left
-	a.revisions[0], a.revisions[1] = a.revisions[1], a.revisions[0]
+	a.slots[0], a.slots[1] = a.slots[1], a.slots[0]
 }
 
 func (a *Session) First() { a.goTo(0, pairForward) }
@@ -166,39 +216,52 @@ func (a *Session) load(kind loadKind) {
 		a.hint = a.target(a.window.Size())
 		hint = a.hint
 	}
-	a.loader.Request(Request{Index: a.index, Book: a.book, pair: a.pair, Hint: hint, Reload: kind == reloadView})
+	pair := a.pair
+	if (kind == refineView || kind == restoreView) && a.right.X == 0 {
+		// Keep an existing single page stable while changing resolution
+		// or recreating its surface. F5 can evaluate its neighbor again.
+		pair = standalone
+	}
+	a.loader.Request(Request{
+		Index: a.index, Book: a.book, pair: pair, Hint: hint,
+		Reload: kind == reloadView, learned: a.learned,
+	})
 }
 
 func (a *Session) clear() {
 	a.window.Clear(0)
 	a.window.Clear(1)
 	a.left, a.right = image.Point{}, image.Point{}
-	a.revisions = [2]uint64{}
+	a.slots = [2]residentPage{}
 	a.displayed = -1
 }
 
 func (a *Session) upload(left, right Page) error {
 	// A reversed spread, or switching between one and two pages, can
 	// leave a matching bitmap on the opposite side.
-	if left.revision != 0 && left.revision == a.revisions[1] ||
-		right.revision != 0 && right.revision == a.revisions[0] {
+	if left.revision != 0 && left.revision == a.slots[1].revision ||
+		right.revision != 0 && right.revision == a.slots[0].revision {
 		a.swap()
 	}
 	for slot, page := range [2]Page{left, right} {
 		if page.Pixels == nil {
-			if a.revisions[slot] != 0 {
+			if a.slots[slot].revision != 0 {
 				a.window.Clear(slot)
-				a.revisions[slot] = 0
+				a.slots[slot] = residentPage{}
 			}
 			continue
 		}
-		if page.revision != 0 && a.revisions[slot] == page.revision {
+		if page.revision != 0 && a.slots[slot].revision == page.revision {
 			continue
 		}
 		if err := a.window.Upload(slot, page.Pixels); err != nil {
 			return err
 		}
-		a.revisions[slot] = page.revision
+		b := page.Pixels.Bounds().Size()
+		a.slots[slot] = residentPage{
+			revision:   page.revision,
+			resolution: min(1, float64(b.X)/float64(page.Source.X), float64(b.Y)/float64(page.Source.Y)),
+		}
 	}
 	return nil
 }
@@ -208,14 +271,14 @@ func (a *Session) present(left, right Page) error {
 		return err
 	}
 	a.left, a.right = left.Source, right.Source
-	a.resolution = 1
-	for _, p := range [2]Page{left, right} {
-		if p.Pixels != nil {
-			b := p.Pixels.Bounds().Size()
-			a.resolution = min(a.resolution, float64(b.X)/float64(p.Source.X), float64(b.Y)/float64(p.Source.Y))
-		}
-	}
 	return a.draw()
+}
+
+func (a *Session) resolution() float64 {
+	if a.right.X == 0 {
+		return a.slots[0].resolution
+	}
+	return min(a.slots[0].resolution, a.slots[1].resolution)
 }
 
 func (a *Session) Receive() {
@@ -321,6 +384,15 @@ func (a *Session) Move(step int) {
 	a.goTo(a.index+step, pairForward)
 }
 
+// MoveOne shifts the anchor by one page without leaving book mode.
+func (a *Session) MoveOne(step int) {
+	if (step != 1 && step != -1) || a.index+step < 0 || a.index+step >= len(a.paths) {
+		return
+	}
+	a.singles = nil
+	a.goTo(a.index+step, pairForward)
+}
+
 func (a *Session) Fit() {
 	a.zoom, a.panX, a.panY = 0, 0, 0
 	a.Redraw()
@@ -374,15 +446,13 @@ func (a *Session) placement(screen image.Point) Placement {
 func (a *Session) Redraw() {
 	if err := a.draw(); err != nil {
 		if errors.Is(err, ErrSurfaceLost) {
-			hadPixels := a.left.X != 0
-			a.clear()
-			// Keep a pending navigation request. Its result will populate
-			// the new target. Otherwise request one restore of the current view.
-			if a.pending != idle {
-				return
-			}
-			if hadPixels {
+			// Capture the visible page count before clearing the slots.
+			// A pending navigation will populate the new target itself.
+			if a.pending == idle && a.left.X != 0 {
 				a.load(restoreView)
+			}
+			a.clear()
+			if a.pending != idle {
 				return
 			}
 		}
@@ -407,7 +477,7 @@ func (a *Session) draw() error {
 	size = RotatedSize(size, a.rotation)
 	a.panX = p.X - (float64(screen.X)-float64(size.X)*p.Scale)/2
 	a.panY = p.Y - (float64(screen.Y)-float64(size.Y)*p.Scale)/2
-	if a.resolution > 0 && a.resolution < 1 && p.Scale > a.resolution+1e-9 && a.target(screen) != a.hint {
+	if res := a.resolution(); res > 0 && res < 1 && p.Scale > res+1e-9 && a.target(screen) != a.hint {
 		a.load(refineView)
 	}
 	return nil

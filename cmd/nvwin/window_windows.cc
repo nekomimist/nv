@@ -228,12 +228,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
         // Repeat navigation and zoom, but toggle modes only once per press.
         if ((lp & (1L << 30)) && (wp == VK_F11 || wp == VK_RETURN || wp == VK_F5 || wp == 'A' ||
-                                 wp == 'B' || wp == 'T' || wp == 'R'))
+                                 wp == 'B' || wp == 'T' || wp == 'R' || wp == 'J'))
             return 0;
-        if (wp == VK_F11 || wp == VK_RETURN)
+        if (wp == VK_F11 || wp == VK_RETURN) {
             toggle_fullscreen(w);
-        else
-            PostMessageW(hwnd, notify, NV_KEY, wp);
+        } else {
+            // Snapshot Shift as the key is dispatched, before queued
+            // notifications can outlive the original modifier state.
+            PostMessageW(hwnd, notify, NV_KEY, MAKELPARAM(wp, GetKeyState(VK_SHIFT) < 0));
+        }
         return 0;
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};

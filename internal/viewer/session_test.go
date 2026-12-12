@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,7 +18,7 @@ func TestZoomAtKeepsCanvasPoint(t *testing.T) {
 		for _, angle := range []int{0, 90, 180, 270} {
 			w := &testSurface{size: image.Pt(800, 600)}
 			a := &Session{window: w, left: image.Pt(1600, 1200), right: right,
-				rotation: angle, zoom: 1, panX: 70, panY: -50, resolution: 1}
+				rotation: angle, zoom: 1, panX: 70, panY: -50}
 			at := image.Pt(240, 165)
 			a.Redraw()
 			old := w.drawn
@@ -116,6 +117,126 @@ func receiveView(t *testing.T, a *Session, w *faultSurface) {
 	default:
 		t.Fatal("missing completion")
 	}
+}
+
+func TestMarkSpreadKeepsFirstPage(t *testing.T) {
+	for _, direction := range []string{"ltr", "rtl"} {
+		t.Run(direction, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				var decoded, skipped []int
+				a := testSession(w, func(i int, hint imgdecode.Hint, accept imgdecode.SourceFilter) (Frame, error) {
+					width, height := 40, 30
+					if i == 1 {
+						width = 48
+					}
+					if accept != nil && !accept(width, height) {
+						skipped = append(skipped, i)
+						return Frame{}, nil
+					}
+					decoded = append(decoded, i)
+					size := image.Pt(width, height)
+					if i != 0 && hint.MaxWidth != 0 {
+						size = size.Div(2)
+					}
+					pix := image.NewRGBA(image.Rectangle{Max: size})
+					pix.Pix[0] = byte(i)
+					return Frame{Pixels: pix, Info: imgdecode.Info{SourceWidth: width, SourceHeight: height}}, nil
+				})
+				defer a.Close()
+				a.MarkSpread()
+				if a.learned != nil {
+					t.Fatal("learned an unfinished view")
+				}
+				receiveView(t, a, w)
+				first := w.slots[0]
+				if direction == "rtl" {
+					a.ToggleDirection()
+				}
+				a.MarkSpread()
+				synctest.Wait()
+				if len(a.learned) != 2 || !a.book || a.right.X > 0 || w.slots != [2]*image.RGBA{first, nil} ||
+					w.uploads != 2 || a.resolution() != 1 || len(w.ready) != 0 || !slices.Equal(decoded, []int{0, 1}) {
+					t.Fatalf("did not keep the original bitmap: %+v, decoded %v", w, decoded)
+				}
+				a.MarkSpread()
+				if !strings.Contains(w.title, "already learned") || len(a.learned) != 2 {
+					t.Fatal("learned duplicate proportions")
+				}
+				// Restore just the first page after device loss.
+				w.failDraw = 1
+				a.Redraw()
+				receiveView(t, a, w)
+				if !slices.Equal(decoded, []int{0, 1, 0}) || len(skipped) != 0 || w.slots[1] != nil {
+					t.Fatalf("restore investigated a hidden partner: %v, %v", decoded, skipped)
+				}
+				a.Move(1)
+				receiveView(t, a, w)
+				if a.index != 1 || w.slots[0].Pix[0] != 1 || w.slots[1] != nil || !slices.Equal(skipped, []int{2}) {
+					t.Fatalf("next view disregarded learning: index %d, skipped %v", a.index, skipped)
+				}
+				a.ActualSize()
+				receiveView(t, a, w)
+				if !slices.Equal(skipped, []int{2}) || a.resolution() != 1 {
+					t.Fatal("zoom reprobed a rejected neighbor or did not refine the page")
+				}
+				a.Reload()
+				receiveView(t, a, w)
+				if !slices.Equal(skipped, []int{2, 2}) || w.slots[1] != nil {
+					t.Fatal("reload lost the learned rule or did not reevaluate the neighbor")
+				}
+				a.Move(-1)
+				receiveView(t, a, w)
+				if a.index != 0 || w.slots[1] != nil {
+					t.Fatal("backward turn did not restore the original single page")
+				}
+			})
+		})
+	}
+}
+
+func TestMoveOneShiftsTheSpread(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &faultSurface{}
+		a := testSession(w, func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
+			f := syntheticPage()
+			f.Pixels.(*image.RGBA).Pix[0] = byte(i)
+			return f, nil
+		})
+		defer a.Close()
+		check := func(index int, pair bool) {
+			t.Helper()
+			receiveView(t, a, w)
+			if !a.book || a.index != index || int(w.slots[0].Pix[0]) != index ||
+				(w.slots[1] != nil) != pair || pair && int(w.slots[1].Pix[0]) != index+1 {
+				t.Fatalf("wanted page %d, pair %v, got index %d", index, pair, a.index)
+			}
+		}
+		check(0, true)
+		a.MoveOne(-1)
+		if a.pending != idle {
+			t.Fatal("moved before the beginning")
+		}
+		a.Move(1)
+		a.MarkSpread()
+		check(2, true)
+		a.MoveOne(-1)
+		check(1, true)
+		a.Move(1)
+		check(3, true)
+		a.MoveOne(1)
+		check(4, false)
+		a.MoveOne(1)
+		if a.pending != idle || a.learned != nil {
+			t.Fatal("moved past the end or learned a stale view")
+		}
+		a.MoveOne(-1)
+		check(3, true)
+		a.ToggleBook()
+		if a.pending != idle || a.book || w.slots[1] != nil || w.slots[0].Pix[0] != 3 {
+			t.Fatal("leaving book mode reread the page with caching disabled")
+		}
+	})
 }
 
 func TestSurfaceLossDuringPresentation(t *testing.T) {
@@ -226,7 +347,7 @@ func TestRefinementKeepsVisibleSpread(t *testing.T) {
 					t.Fatal("unexpected reload after refinement")
 				}
 				if mode == "success" {
-					if w.slots[0] == preview[0] || w.slots[1] == preview[1] || a.resolution != 1 {
+					if w.slots[0] == preview[0] || w.slots[1] == preview[1] || a.resolution() != 1 {
 						t.Fatal("did not replace both previews")
 					}
 				} else if w.slots != preview || !strings.Contains(w.title, "limit exceeded") {
@@ -235,7 +356,7 @@ func TestRefinementKeepsVisibleSpread(t *testing.T) {
 					w.failDraw = 1
 					a.Redraw()
 					receiveView(t, a, w)
-					if a.pending != idle || a.displayed != 0 || a.resolution != 0.5 || w.slots[1] == nil {
+					if a.pending != idle || a.displayed != 0 || a.resolution() != 0.5 || w.slots[1] == nil {
 						t.Fatal("restore used the failed refinement hint")
 					}
 				}

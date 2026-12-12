@@ -26,6 +26,8 @@ type Request struct {
 	Hint   imgdecode.Hint
 	Reload bool
 	pair   pairing
+	// Session publishes an immutable snapshot with each request.
+	learned []float64
 }
 
 func (r Request) neighbor() int {
@@ -300,5 +302,5 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 }
 
 func (req *ticket) canPair(first navlogic.PageMetrics, w, h int) bool {
-	return navlogic.ShouldUseBookMode(first, navlogic.PageMetrics{Width: w, Height: h}, 1.5, nil)
+	return navlogic.ShouldUseBookMode(first, navlogic.PageMetrics{Width: w, Height: h}, 1.5, req.learned)
 }

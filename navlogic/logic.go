@@ -3,6 +3,7 @@ package navlogic
 const (
 	minAspectRatio         = 0.4
 	maxAspectRatio         = 2.5
+	duplicateTolerance     = 1.02
 	learnedSpreadTolerance = 1.12
 )
 
@@ -298,8 +299,8 @@ func ExplainBookModeDecision(leftMetrics, rightMetrics PageMetrics, aspectRatioT
 		return decision
 	}
 
-	if matchesLearnedSpreadAspect(decision.LeftAspect, learnedSpreadAspects) &&
-		matchesLearnedSpreadAspect(decision.RightAspect, learnedSpreadAspects) {
+	if matchesAspect(decision.LeftAspect, learnedSpreadAspects, learnedSpreadTolerance) &&
+		matchesAspect(decision.RightAspect, learnedSpreadAspects, learnedSpreadTolerance) {
 		decision.Reason = "matches learned pre-joined spread ratio"
 		return decision
 	}
@@ -320,12 +321,28 @@ func aspectDistance(a, b float64) float64 {
 	return a / b
 }
 
-func matchesLearnedSpreadAspect(aspect float64, learnedSpreadAspects []float64) bool {
-	for _, learnedAspect := range learnedSpreadAspects {
+// LearnSpread records the original aspect ratios of pages already joined
+// by the publisher. Keep nearby examples distinct, but suppress duplicates
+// within 2%. Pairing uses a wider tolerance to allow for different crops.
+func LearnSpread(learned []float64, pages ...PageMetrics) []float64 {
+	for _, page := range pages {
+		if !isAvailable(page) {
+			continue
+		}
+		aspect := aspectRatio(page)
+		if !matchesAspect(aspect, learned, duplicateTolerance) {
+			learned = append(learned, aspect)
+		}
+	}
+	return learned
+}
+
+func matchesAspect(aspect float64, learned []float64, tolerance float64) bool {
+	for _, learnedAspect := range learned {
 		if learnedAspect <= 0 {
 			continue
 		}
-		if aspectDistance(aspect, learnedAspect) <= learnedSpreadTolerance {
+		if aspectDistance(aspect, learnedAspect) <= tolerance {
 			return true
 		}
 	}

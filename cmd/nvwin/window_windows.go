@@ -138,9 +138,9 @@ func (w *window) dispatch(a *viewer.Session) bool {
 		case 0x1b, 'Q':
 			return false
 		case 0x27, 0x22, ' ', 'N':
-			a.Move(1)
+			movePage(a, 1, e.y != 0)
 		case 0x25, 0x21, 0x08, 'P':
-			a.Move(-1)
+			movePage(a, -1, e.y != 0)
 		case 0x24:
 			a.First()
 		case 0x23:
@@ -162,9 +162,19 @@ func (w *window) dispatch(a *viewer.Session) bool {
 			a.Rotate()
 		case 'B':
 			a.ToggleBook()
+		case 'J':
+			a.MarkSpread()
 		case 'T':
 			a.ToggleDirection()
 		}
 	}
 	return true
+}
+
+func movePage(a *viewer.Session, step int, shift bool) {
+	if shift {
+		a.MoveOne(step)
+	} else {
+		a.Move(step)
+	}
 }

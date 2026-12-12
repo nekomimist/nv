@@ -268,8 +268,7 @@ func TestSessionNavigationAndRotation(t *testing.T) {
 		t.Fatal("direction change must swap the uploaded pages immediately")
 	}
 	s.ToggleBook()
-	receive(0, 2)
-	if surface.slots[0] != pair[0] || surface.slots[1] != nil {
+	if s.pending != idle || surface.uploads != 2 || surface.slots[0] != pair[0] || surface.slots[1] != nil {
 		t.Fatal("leaving an RTL spread must keep the first page only")
 	}
 	s.ToggleBook()

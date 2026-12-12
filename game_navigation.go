@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"time"
 
@@ -71,14 +70,6 @@ func (g *Game) displayImageAt(idx int, hint imgdecode.Hint) DisplayImage {
 	return g.imageManager.GetImage(idx, hint)
 }
 
-func (g *Game) pageAspectAt(idx int) float64 {
-	size := g.imageManager.SourceSize(idx)
-	if size.X <= 0 || size.Y <= 0 {
-		return 0
-	}
-	return float64(size.X) / float64(size.Y)
-}
-
 func (g *Game) logDisplayPlan(context string, state navlogic.State, plan navlogic.DisplayPlan) {
 	if !debugMode {
 		return
@@ -133,24 +124,6 @@ func (g *Game) logDisplayPlan(context string, state navlogic.State, plan navlogi
 		"threshold", state.AspectRatioThreshold,
 		"reason", decision.Reason,
 	)
-}
-
-func (g *Game) addLearnedSpreadAspect(aspect float64) bool {
-	if aspect <= 0 || math.IsNaN(aspect) || math.IsInf(aspect, 0) {
-		return false
-	}
-
-	for _, existing := range g.learnedSpreadAspects {
-		if existing <= 0 {
-			continue
-		}
-		if max(aspect/existing, existing/aspect) <= 1.02 {
-			return false
-		}
-	}
-
-	g.learnedSpreadAspects = append(g.learnedSpreadAspects, aspect)
-	return true
 }
 
 // calculateDisplayContent determines what should be displayed based on current state.
@@ -243,18 +216,14 @@ func (g *Game) markCurrentAsPreJoinedSpread() {
 		return
 	}
 
-	indices := []int{plan.LeftIndex}
+	before := len(g.learnedSpreadAspects)
+	left := g.knownPageMetrics(plan.LeftIndex)
+	var right navlogic.PageMetrics
 	if plan.RightIndex >= 0 && plan.RightIndex != plan.LeftIndex {
-		indices = append(indices, plan.RightIndex)
+		right = g.knownPageMetrics(plan.RightIndex)
 	}
-
-	learned := make([]float64, 0, len(indices))
-	for _, idx := range indices {
-		aspect := g.pageAspectAt(idx)
-		if g.addLearnedSpreadAspect(aspect) {
-			learned = append(learned, aspect)
-		}
-	}
+	g.learnedSpreadAspects = navlogic.LearnSpread(g.learnedSpreadAspects, left, right)
+	learned := g.learnedSpreadAspects[before:]
 
 	if len(learned) == 0 {
 		g.showOverlayMessage("Pre-joined spread ratio already learned")

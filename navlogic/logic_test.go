@@ -15,6 +15,23 @@ func lookupFromSlice(metrics []PageMetrics) MetricsLookup {
 	}
 }
 
+func TestLearnSpread(t *testing.T) {
+	got := LearnSpread(nil, PageMetrics{}, PageMetrics{0, 10}, PageMetrics{20, -5})
+	if len(got) != 0 {
+		t.Fatal("learned missing or invalid dimensions")
+	}
+	got = LearnSpread(got, PageMetrics{100, 100}, PageMetrics{102, 100}, PageMetrics{105, 100})
+	if len(got) != 2 || got[0] != 1 || got[1] != 1.05 {
+		t.Fatalf("duplicate handling: %v", got)
+	}
+	if ShouldUseBookMode(PageMetrics{94, 100}, PageMetrics{116, 100}, 1.5, got) {
+		t.Fatal("did not recognize two previously joined pages")
+	}
+	if !ShouldUseBookMode(PageMetrics{100, 100}, PageMetrics{118, 100}, 1.5, got) {
+		t.Fatal("one matching page suppressed a possible pair")
+	}
+}
+
 type testPageKind int
 
 const (

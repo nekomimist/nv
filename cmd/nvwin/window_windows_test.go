@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"nv/internal/collection"
@@ -136,6 +137,31 @@ func TestWindowWakeAndUpload(t *testing.T) {
 	s.ToggleDirection()
 	if w.uploaded != 2 {
 		t.Fatalf("direction change caused upload %d", w.uploaded)
+	}
+	s.MarkSpread()
+	if w.uploaded != 2 || !strings.Contains(w.title, "Spread ratio learned") {
+		t.Fatalf("separating the spread: title %q, uploads %d", w.title, w.uploaded)
+	}
+	// Re-enable book mode while both decoded pages are still cached.
+	// The learned rule must apply even when no codec is involved.
+	s.ToggleBook()
+	s.ToggleBook()
+	for strings.HasPrefix(w.title, "Loading") {
+		if !w.dispatch(s) || w.failure != nil {
+			t.Fatalf("re-enabling book mode: %v", w.failure)
+		}
+	}
+	if w.uploaded != 2 {
+		t.Fatalf("learned spread was uploaded again: %d", w.uploaded)
+	}
+	movePage(s, 1, true)
+	for strings.HasPrefix(w.title, "Loading") {
+		if !w.dispatch(s) || w.failure != nil {
+			t.Fatalf("moving one page: %v", w.failure)
+		}
+	}
+	if w.uploaded != 3 || !strings.Contains(w.title, "[2/2]") {
+		t.Fatalf("single step: title %q, uploads %d", w.title, w.uploaded)
 	}
 }
 

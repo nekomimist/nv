@@ -140,6 +140,7 @@ also lists its siblings in natural order.
 | Control | Action |
 |---|---|
 | Right, Page Down, Space, N / Left, Page Up, Backspace, P | Next / previous |
+| Shift + any next / previous key | Move exactly one page to adjust the pairing in book mode |
 | Home / End | First / last |
 | Wheel | Zoom around the pointer, including partial wheel steps |
 | + / − | Zoom around the center |
@@ -147,6 +148,7 @@ also lists its siblings in natural order.
 | Left drag | Pan |
 | R / F11 or Enter | Rotate clockwise / toggle fullscreen |
 | B / T | Toggle book mode / reading direction |
+| J | Treat the visible pages as already joined spreads for this session |
 | A | Switch between normal and fast downscaling |
 | F5 | Flush cached pages and reload the current view |
 | Escape or Q | Quit |
@@ -183,9 +185,14 @@ files. These limits do not bound total process memory.
 | `-max-input-mib` | 256 | An image file or one extracted archive entry |
 | `-max-image-mib` | 1024 | Width × height × 4, after supported JPEG or WebP reduction. JPEG XL always uses the full canvas for this check. |
 
+When two images are already scans of entire spreads, press `J` to separate
+them. Both viewers remember their original proportions for the current
+collection. Future pairs stay separate if both images match learned
+proportions. Turning book mode off and on preserves the rule.
+
 This preview uses fixed controls and a separate event loop. It does not read or
-write the regular viewer's settings. Help, settings, single-instance forwarding
-and learned spread rules remain in the regular viewer.
+write the regular viewer's settings. Help, settings and single-instance
+forwarding remain in the regular viewer.
 
 ## Requirements
 

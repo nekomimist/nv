@@ -81,6 +81,13 @@ The worker decodes the required page first, then tries the neighbor. The
 result is in reading order. The UI applies the current reading direction
 when presenting it. An incompatible or unreadable neighbor leaves the
 required page visible. Only single-page boundaries need navigation history.
+Shift with a navigation key changes the anchor by one page and resets that
+history. The frontend samples Shift when handling the original key message.
+The worker gets an immutable snapshot of the session's learned spread
+ratios. Both the optional decoder and the cache-hit path use the same rule.
+Leaving book mode or marking a spread keeps the first page in reading
+order on the surface without fetching it again. Refinement and device
+recovery preserve an existing single page.
 
 Each loader worker owns its archive handles. The loader coalesces pending work. A running
 codec can finish after navigation, but a superseded result cannot reach
@@ -475,12 +482,17 @@ and integer corners, so they agree exactly on their shared edges.
 
 ### Book mode
 
-Book mode compatibility is decided from image aspect ratios.
-Pairs are rejected when:
+Book mode uses the source aspect ratios. Any of these conditions rules
+out a pair.
 
 - either image is missing
 - either image is extremely tall or wide
-- the aspect ratios differ more than `config.AspectRatioThreshold`
+- the aspect ratios differ by more than the configured factor (1.5 in the preview)
+- both pages match learned proportions within a factor of 1.12
+
+`navlogic.LearnSpread` records each distinct ratio from the current view.
+It suppresses duplicates within a factor of 1.02. Learning belongs to the
+open collection and is never written to settings.
 
 When a pair is not suitable, the app falls back to single-image display.
 
