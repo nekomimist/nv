@@ -371,7 +371,7 @@ func decodeNativePNGLibpng(data []byte) (image.Image, Info, error) {
 	return img, info, nil
 }
 
-func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeNativeJPEG(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	var srcWidth, srcHeight C.int
 	status := C.nv_jpeg_header(
 		(*C.uchar)(unsafe.Pointer(&data[0])), C.size_t(len(data)),
@@ -380,6 +380,9 @@ func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, fmt.Errorf("turbojpeg status %d", int(status))
 	}
 
+	if !accept.accepts(int(srcWidth), int(srcHeight)) {
+		return sourceOnly(int(srcWidth), int(srcHeight))
+	}
 	targetW, targetH := ContainTarget(int(srcWidth), int(srcHeight), hint)
 
 	var outWidth, outHeight C.int

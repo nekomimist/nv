@@ -16,6 +16,49 @@ import (
 	"nv/internal/imgdecode"
 )
 
+// The optional neighbor is a 2048-square image. Match and reject use the
+// same compressed neighbor and differ only in the required page's aspect.
+// Disable caching to measure the cost of a first encounter on every turn.
+func BenchmarkSpreadCandidate(b *testing.B) {
+	for _, kind := range []string{"JPEG", "PNG"} {
+		paths := benchmarkPair(b, kind)
+		for _, tc := range []struct {
+			name string
+			w    int
+			pair bool
+		}{
+			{"match", 192, true},
+			{"reject", 128, false},
+		} {
+			b.Run(kind+"/"+tc.name, func(b *testing.B) {
+				var buf bytes.Buffer
+				if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, tc.w, 256))); err != nil {
+					b.Fatal(err)
+				}
+				paths[0].Path = filepath.Join(b.TempDir(), "first.png")
+				if err := os.WriteFile(paths[0].Path, buf.Bytes(), 0600); err != nil {
+					b.Fatal(err)
+				}
+				ready := make(chan struct{}, 1)
+				opts := DefaultOptions()
+				opts.CacheBytes = 0
+				loader := NewLoader(paths, func() { ready <- struct{}{} }, opts)
+				defer loader.Close()
+				req := Request{Book: true, Hint: imgdecode.Hint{MaxWidth: 1280, MaxHeight: 960}}
+				b.ReportAllocs()
+				for b.Loop() {
+					loader.Request(req)
+					<-ready
+					r := loader.Take()
+					if r == nil || r.Err != nil || r.SecondErr != nil || r.First.Pixels == nil || (r.Second.Pixels != nil) != tc.pair {
+						b.Fatalf("unexpected view: %+v", r)
+					}
+				}
+			})
+		}
+	}
+}
+
 // Each 2560x3072 grayscale PNG takes 30 MiB after conversion to RGBA.
 // Read two adjacent spreads repeatedly in both directions. With preloading
 // off, the cost of re-decoding pages falls entirely inside the timing.

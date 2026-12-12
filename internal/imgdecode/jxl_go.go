@@ -11,7 +11,16 @@ import (
 	"github.com/gen2brain/jxl"
 )
 
-func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeJXL(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
+	if accept != nil {
+		cfg, err := jxl.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, Info{}, err
+		}
+		if !accept(cfg.Width, cfg.Height) {
+			return sourceOnly(cfg.Width, cfg.Height)
+		}
+	}
 	// Apply the bound to both the canvas and individual frames, including
 	// intermediate layers that are needed to compose the first visible one.
 	limit := jxl.DefaultFrameSizeLimit

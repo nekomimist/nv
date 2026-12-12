@@ -134,7 +134,7 @@ func TestSurfaceLossDuringPresentation(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := &faultSurface{failRight: tc.upload, failDraw: tc.draw}
 				var decodes int
-				a := testSession(w, func(int, imgdecode.Hint) (Frame, error) {
+				a := testSession(w, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 					decodes++
 					return syntheticPage(), nil
 				})
@@ -161,7 +161,7 @@ func TestSurfaceLossAfterPresentation(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := &faultSurface{}
-				a := testSession(w, func(int, imgdecode.Hint) (Frame, error) { return syntheticPage(), nil })
+				a := testSession(w, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) { return syntheticPage(), nil })
 				defer a.Close()
 				receiveView(t, a, w)
 				want := 0
@@ -192,7 +192,7 @@ func TestRefinementKeepsVisibleSpread(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := &faultSurface{}
-				a := testSession(w, func(i int, h imgdecode.Hint) (Frame, error) {
+				a := testSession(w, func(i int, h imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
 					f := syntheticPage()
 					f.Info.SourceWidth, f.Info.SourceHeight = 32, 32
 					if h.MaxWidth != 0 {
@@ -249,7 +249,7 @@ func TestSessionPreviousSpreadEndsBeforeCurrentView(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				w := &faultSurface{}
-				a := testSession(w, func(index int, hint imgdecode.Hint) (Frame, error) {
+				a := testSession(w, func(index int, hint imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
 					if mode == "broken" && index == 2 {
 						return Frame{}, errors.New("damaged optional page")
 					}

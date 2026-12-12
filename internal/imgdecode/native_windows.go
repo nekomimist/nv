@@ -55,11 +55,11 @@ func decodeNativePNG(data []byte) (image.Image, Info, error) {
 }
 
 func decodeNativePNGWIC(data []byte) (image.Image, Info, error) {
-	return decodeNativeWIC(data, Hint{})
+	return decodeNativeWIC(data, Hint{}, nil)
 }
 
-func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
-	return decodeNativeWIC(data, hint)
+func decodeNativeJPEG(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
+	return decodeNativeWIC(data, hint, accept)
 }
 
 // Keep JPEG output at the smallest power-of-two level covering the
@@ -75,7 +75,7 @@ func wicJPEGSize(w, h int, hint Hint) (int, int) {
 	return w, h
 }
 
-func decodeNativeWIC(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeNativeWIC(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	if len(data) == 0 {
 		return nil, Info{}, errNativeUnavailable
 	}
@@ -98,6 +98,9 @@ func decodeNativeWIC(data []byte, hint Hint) (image.Image, Info, error) {
 	defer C.nv_wic_close(frame.source)
 
 	sw, sh := int(frame.width), int(frame.height)
+	if !accept.accepts(sw, sh) {
+		return sourceOnly(sw, sh)
+	}
 	w, h := sw, sh
 	if frame.jpeg != 0 {
 		w, h = wicJPEGSize(sw, sh, hint)

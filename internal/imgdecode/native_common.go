@@ -8,16 +8,19 @@ import (
 	"math"
 )
 
-func decodeNative(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeNative(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	switch {
 	case isJPEGData(data):
-		return decodeNativeJPEG(data, hint)
+		return decodeNativeJPEG(data, hint, accept)
 	case isWebPData(data):
-		return decodeNativeWebP(data, hint)
+		return decodeNativeWebP(data, hint, accept)
 	case isPNGData(data):
 		w, h, ok := pngDimensions(data)
 		if !ok {
 			return nil, Info{}, errNativeUnavailable
+		}
+		if !accept.accepts(w, h) {
+			return sourceOnly(w, h)
 		}
 		if err := hint.checkRGBA(w, h); err != nil {
 			return nil, Info{}, err

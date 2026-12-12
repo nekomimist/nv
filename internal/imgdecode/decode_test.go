@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"math"
@@ -367,6 +368,66 @@ func TestPixelLimit(t *testing.T) {
 	for _, size := range []image.Point{{0, 1}, {1, -1}, {math.MaxInt, math.MaxInt}} {
 		if err := (Hint{MaxRGBABytes: limit}).checkRGBA(size.X, size.Y); !errors.Is(err, errImageTooLarge) {
 			t.Fatal(size, err)
+		}
+	}
+}
+
+func TestDecodeBytesIf(t *testing.T) {
+	const w, h = 79, 51
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"png", encodeTestPNG(t, w, h)},
+		{"jpeg", mustEncodeJPEG(t, "test", w, h).data},
+		{"jxl", wrapJXL(encodeTestJXL(t, syntheticImage(w, h)), true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSourceFilter(t, tc.data, w, h)
+		})
+	}
+}
+
+func checkSourceFilter(t *testing.T, data []byte, w, h int) {
+	t.Helper()
+	hint := Hint{MaxWidth: 5, MaxHeight: 6, MaxRGBABytes: 1}
+	// A rejected page never reaches the output size check or fallback.
+	want := Info{SourceWidth: w, SourceHeight: h}
+	got, info, err := DecodeBytesIf(data, "mislabeled.gif", hint, func(int, int) bool { return false })
+	if got != nil || info != want || err != nil {
+		t.Fatalf("rejected: %T, %+v, %v", got, info, err)
+	}
+	accept := func(width, height int) bool { return width == w && height == h }
+	if _, _, err := DecodeBytesIf(data, "page", hint, accept); !errors.Is(err, errImageTooLarge) {
+		t.Fatalf("missing pixel limit after acceptance: %v", err)
+	}
+	hint.MaxRGBABytes = 0
+	got, info, err = DecodeBytesIf(data, "page", hint, accept)
+	if err != nil || got == nil || info.SourceWidth != w || info.SourceHeight != h {
+		t.Fatalf("accepted: %T, %+v, %v", got, info, err)
+	}
+}
+
+func TestSourceFilterUsesFirstGIFFrame(t *testing.T) {
+	palette := color.Palette{color.Black, color.White}
+	first := image.NewPaletted(image.Rect(3, 2, 13, 22), palette)
+	var buf bytes.Buffer
+	err := gif.EncodeAll(&buf, &gif.GIF{
+		Image: []*image.Paletted{first}, Delay: []int{0},
+		Config: image.Config{ColorModel: palette, Width: 30, Height: 30},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, accept := range []bool{true, false} {
+		im, info, err := DecodeBytesIf(buf.Bytes(), "page.gif", Hint{}, func(w, h int) bool {
+			if w != 10 || h != 20 {
+				t.Fatalf("filter saw canvas %dx%d", w, h)
+			}
+			return accept
+		})
+		if err != nil || (im != nil) != accept || info.SourceWidth != 10 || info.SourceHeight != 20 {
+			t.Fatalf("accept %t: %T, %+v, %v", accept, im, info, err)
 		}
 	}
 }

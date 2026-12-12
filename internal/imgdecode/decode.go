@@ -178,24 +178,51 @@ func DecodeBytes(data []byte, origin string) (image.Image, error) {
 // output while receiving scanlines. PNG and the Go decoders always produce
 // full-size images. Callers that do not need Info can use DecodeBytes.
 func DecodeBytesScaled(data []byte, origin string, hint Hint) (image.Image, Info, error) {
+	return DecodeBytesIf(data, origin, hint, nil)
+}
+
+// SourceFilter decides whether the original dimensions are useful to the
+// caller. It must give the same answer if a fallback repeats the check.
+type SourceFilter func(width, height int) bool
+
+func (f SourceFilter) accepts(w, h int) bool {
+	return f == nil || f(w, h)
+}
+
+func sourceOnly(w, h int) (image.Image, Info, error) {
+	return nil, Info{SourceWidth: w, SourceHeight: h}, nil
+}
+
+// DecodeBytesIf checks accept as soon as the source dimensions are known.
+// Rejection returns only those dimensions, with nil pixels and nil error.
+// Native decoders stop before output allocation. A nil filter accepts
+// every size.
+func DecodeBytesIf(data []byte, origin string, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	// The signature chooses the decoder. An archive member may have a
 	// misleading extension, and normalizing a long path can allocate.
 	if isJXLData(data) {
 		// Pick one JPEG XL decoder per build. A failed large decode must
 		// not cause another attempt with a second full-frame working set.
-		return decodeJXL(data, hint)
+		return decodeJXL(data, hint, accept)
 	}
-	img, info, nativeErr := decodeNative(data, hint)
+	img, info, nativeErr := decodeNative(data, hint, accept)
 	if nativeErr == nil {
 		return img, info, nil
 	}
 	if errors.Is(nativeErr, errImageTooLarge) {
 		return nil, Info{}, nativeErr
 	}
-	if hint.MaxRGBABytes > 0 {
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	var checkFrame bool
+	if hint.MaxRGBABytes > 0 || accept != nil {
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil {
 			return nil, Info{}, fmt.Errorf("reading dimensions for %s: %w", origin, err)
+		}
+		// GIF's header describes the canvas. The first frame returned
+		// by image.Decode can occupy only a subrectangle of that canvas.
+		checkFrame = accept != nil && format == "gif"
+		if !checkFrame && !accept.accepts(cfg.Width, cfg.Height) {
+			return sourceOnly(cfg.Width, cfg.Height)
 		}
 		if err := hint.checkRGBA(cfg.Width, cfg.Height); err != nil {
 			return nil, Info{}, err
@@ -208,7 +235,11 @@ func DecodeBytesScaled(data []byte, origin string, hint Hint) (image.Image, Info
 		}
 		return nil, Info{}, err
 	}
-	return img, infoFromImage(img), nil
+	info = infoFromImage(img)
+	if checkFrame && !accept(info.Width, info.Height) {
+		return sourceOnly(info.Width, info.Height)
+	}
+	return img, info, nil
 }
 
 // infoFromImage builds the Info for a decode that ignored (or had no) scale

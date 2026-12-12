@@ -183,7 +183,7 @@ func TestNativeDecodeJPEGIsOpaqueRGBA(t *testing.T) {
 		t.Fatalf("jpeg encode: %v", err)
 	}
 
-	img, _, err := decodeNative(buf.Bytes(), Hint{})
+	img, _, err := decodeNative(buf.Bytes(), Hint{}, nil)
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -275,7 +275,8 @@ func TestNativeDecodeWebPAlphaIsPremultiplied(t *testing.T) {
 		t.Fatalf("decoding fixture base64: %v", err)
 	}
 
-	img, info, err := decodeNative(data, Hint{})
+	checkSourceFilter(t, data, 3, 1)
+	img, info, err := decodeNative(data, Hint{}, nil)
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -332,7 +333,7 @@ func TestNativeDecodeWebPScaledReducesResolution(t *testing.T) {
 	hint := Hint{MaxWidth: 20, MaxHeight: 20}
 	const wantW, wantH = 20, 10
 
-	img, info, err := decodeNative(data, hint)
+	img, info, err := decodeNative(data, hint, nil)
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}

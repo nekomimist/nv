@@ -27,7 +27,7 @@ func TestSpreadDoesNotEvictItsNeighborBeforeUse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ready := make(chan struct{}, 1)
 			var decoded []int
-			l := startLoader(preloadPaths(t), 16*tc.slots, func(i int, _ imgdecode.Hint) (Frame, error) {
+			l := startLoader(preloadPaths(t), 16*tc.slots, func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
 				decoded = append(decoded, i)
 				return syntheticPage(), nil
 			}, func() { ready <- struct{}{} }, func() {})
@@ -137,7 +137,7 @@ func TestLoaderCacheInvalidation(t *testing.T) {
 			}
 			ready := make(chan struct{}, 1)
 			closed := 0
-			l := startLoader([]collection.ImagePath{entry}, tc.budget, func(int, imgdecode.Hint) (Frame, error) {
+			l := startLoader([]collection.ImagePath{entry}, tc.budget, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 				return Frame{Pixels: image.NewRGBA(image.Rect(0, 0, 1, 1)), Info: imgdecode.Info{SourceWidth: 1, SourceHeight: 1}}, nil
 			}, func() { ready <- struct{}{} }, func() { closed++ })
 			defer l.Close()

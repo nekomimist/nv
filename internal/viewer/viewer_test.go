@@ -56,7 +56,7 @@ func nextResult(t *testing.T, l *Loader, ready chan struct{}) *Result {
 func TestLatestRequestWins(t *testing.T) {
 	started, resume, ready := make(chan struct{}), make(chan struct{}), make(chan struct{}, 4)
 	calls := make(chan int, 4)
-	l := startLoader(make([]collection.ImagePath, 5), 0, func(i int, _ imgdecode.Hint) (Frame, error) {
+	l := startLoader(make([]collection.ImagePath, 5), 0, func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
 		calls <- i
 		if i == 0 {
 			close(started)
@@ -82,7 +82,7 @@ func TestStandalonePageSkipsNeighbor(t *testing.T) {
 		paths[0].Path = filepath.Join(t.TempDir(), "missing-left.jxl")
 		paths[2].Path = filepath.Join(t.TempDir(), "missing-right.jxl")
 		ready := make(chan struct{}, 1)
-		l := startLoader(paths, DefaultCacheBytes, func(int, imgdecode.Hint) (Frame, error) {
+		l := startLoader(paths, DefaultCacheBytes, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 			f := syntheticPage()
 			// Pairing must use original dimensions, even with a tiny preview.
 			f.Info.SourceWidth, f.Info.SourceHeight = 100, 800
@@ -94,6 +94,43 @@ func TestStandalonePageSkipsNeighbor(t *testing.T) {
 		if r.SecondErr != nil || r.Second.Pixels != nil || r.First.Source != image.Pt(100, 800) {
 			t.Fatalf("unnecessary neighbor lookup for pair %v: %+v", pair, r)
 		}
+	}
+}
+
+func TestIncompatibleNeighborStopsAtHeader(t *testing.T) {
+	paths := make([]collection.ImagePath, 3)
+	dir := t.TempDir()
+	for i, width := range []int{48, 12, 48} {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, width, 24))); err != nil {
+			t.Fatal(err)
+		}
+		paths[i].Path = filepath.Join(dir, fmt.Sprintf("%d.png", i))
+		if err := os.WriteFile(paths[i].Path, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := DefaultOptions()
+	opts.MaxRGBABytes = 12 * 24 * 4
+	opts.Preload = false
+	ready := make(chan struct{}, 1)
+	l := NewLoader(paths, func() { ready <- struct{}{} }, opts)
+	defer l.Close()
+	for _, pair := range []pairing{pairForward, pairBackward} {
+		l.Request(Request{Index: 1, Book: true, pair: pair})
+		r := nextResult(t, l, ready)
+		if r.First.Source != image.Pt(12, 24) || r.Second.Pixels != nil || r.SecondErr != nil {
+			t.Fatalf("incompatible page reached the output limit: %+v", r)
+		}
+		if len(l.cache.entries) != 1 || l.cache.entries[0].index != 1 {
+			t.Fatal("cached an unused page")
+		}
+	}
+	// Opening the same file directly must still enforce the output limit.
+	l.Request(Request{Index: 2})
+	<-ready
+	if r := l.Take(); r == nil || r.Err == nil || r.First.Pixels != nil {
+		t.Fatalf("mandatory request skipped the limit: %+v", r)
 	}
 }
 

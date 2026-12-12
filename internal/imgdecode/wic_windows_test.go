@@ -32,7 +32,7 @@ func BenchmarkWICJPEG(b *testing.B) {
 			data := mustEncodeJPEG(b, tc.name, tc.size, tc.size).data
 			b.ReportAllocs()
 			for b.Loop() {
-				_, info, err := decodeNativeJPEG(data, tc.hint)
+				_, info, err := decodeNativeJPEG(data, tc.hint, nil)
 				if err != nil || info.SourceWidth != tc.size || info.Reduced != (tc.hint.MaxWidth > 0) {
 					b.Fatalf("info %+v: %v", info, err)
 				}
@@ -55,7 +55,7 @@ func TestWICScaleAndOddDimensions(t *testing.T) {
 		{Hint{MaxHeight: 192}, image.Pt(257, 193)},
 		{Hint{MaxWidth: 1, MaxHeight: 1}, image.Pt(129, 97)},
 	} {
-		img, info, err := decodeNativeJPEG(data, tc.hint)
+		img, info, err := decodeNativeJPEG(data, tc.hint, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,12 +73,12 @@ func TestWICConcurrentLifetime(t *testing.T) {
 		workers.Go(func() {
 			defer BeginBatch()()
 			for i := range 6 {
-				if _, _, err := decodeNativeJPEG([]byte("missing header"), Hint{}); err == nil {
+				if _, _, err := decodeNativeJPEG([]byte("missing header"), Hint{}, nil); err == nil {
 					t.Error("short input accepted")
 					return
 				}
 				runtime.GC()
-				img, info, err := decodeNativeJPEG(data, Hint{MaxWidth: 100})
+				img, info, err := decodeNativeJPEG(data, Hint{MaxWidth: 100}, nil)
 				if err != nil || img.Bounds().Size() != image.Pt(130, 97) || !info.Reduced {
 					t.Errorf("iteration %d: info %+v, error %v", i, info, err)
 					return

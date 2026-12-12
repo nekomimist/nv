@@ -84,10 +84,10 @@ type Loader struct {
 
 func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
 	archives := collection.NewArchiveCache()
-	l := startLoader(paths, options.CacheBytes, func(index int, hint imgdecode.Hint) (Frame, error) {
+	l := startLoader(paths, options.CacheBytes, func(index int, hint imgdecode.Hint, accept imgdecode.SourceFilter) (Frame, error) {
 		hint.MaxRGBABytes = options.MaxRGBABytes
 		hint.FastJPEG = options.FastJPEG
-		return decodePage(archives, paths[index], hint, options.MaxInputBytes)
+		return decodePage(archives, paths[index], hint, options.MaxInputBytes, accept)
 	}, wake, archives.CloseAll)
 	if options.Preload && options.CacheBytes > 0 && len(paths) > 1 {
 		l.enablePreload(options)
@@ -95,7 +95,7 @@ func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Load
 	return l
 }
 
-type decodeFunc func(int, imgdecode.Hint) (Frame, error)
+type decodeFunc func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error)
 
 func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
 	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *ticket, 1)}
@@ -216,12 +216,12 @@ func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
 	return item, nil
 }
 
-func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc) error {
+func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc, accept imgdecode.SourceFilter) error {
 	if item.page.Pixels != nil || !l.active(req) {
 		return nil
 	}
-	f, err := decode(item.index, req.Hint)
-	if err == nil && l.active(req) {
+	f, err := decode(item.index, req.Hint, accept)
+	if err == nil && f.Pixels != nil && l.active(req) {
 		item.page = f.page()
 	}
 	return err
@@ -256,7 +256,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	}
 	first, err := l.lookup(req, req.Index)
 	if err == nil {
-		err = l.fill(req, &first, decode)
+		err = l.fill(req, &first, decode, nil)
 	}
 	if err != nil || !l.active(req) {
 		r.Err = err
@@ -278,17 +278,27 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	if !wantPair || r.SecondErr != nil {
 		return r
 	}
-	r.SecondErr = l.fill(req, &next, decode)
+	// The codec already reads the original dimensions before allocating
+	// pixels. Ask it to stop there for an incompatible optional page.
+	if next.page.Pixels == nil {
+		r.SecondErr = l.fill(req, &next, decode, func(w, h int) bool {
+			return req.canPair(a, w, h)
+		})
+	}
 	if r.SecondErr != nil || next.page.Pixels == nil {
 		return r
 	}
 	l.remember(req, &next)
-	b := navlogic.PageMetrics{Width: next.page.Source.X, Height: next.page.Source.Y}
-	if navlogic.ShouldUseBookMode(a, b, 1.5, nil) {
+	// Cached or predicted pixels can arrive without passing the filter.
+	if req.canPair(a, next.page.Source.X, next.page.Source.Y) {
 		r.Second = next.page
 		if req.pair == pairBackward {
 			r.First, r.Second = r.Second, r.First
 		}
 	}
 	return r
+}
+
+func (req *ticket) canPair(first navlogic.PageMetrics, w, h int) bool {
+	return navlogic.ShouldUseBookMode(first, navlogic.PageMetrics{Width: w, Height: h}, 1.5, nil)
 }

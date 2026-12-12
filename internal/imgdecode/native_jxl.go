@@ -35,7 +35,7 @@ func jxlDivisor(w, h int, hint Hint) int {
 	return 1
 }
 
-func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeJXL(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	var pin runtime.Pinner
 	pin.Pin(&data[0])
 	defer pin.Unpin()
@@ -45,6 +45,9 @@ func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
 	}
 	defer C.nv_jxl_close(frame.source)
 	w, h := int(frame.width), int(frame.height)
+	if !accept.accepts(w, h) {
+		return sourceOnly(w, h)
+	}
 	// Preserve the level 5 canvas bounds of the Go decoder.
 	if w > 1<<18 || h > 1<<18 || int64(w)*int64(h) > 1<<28 {
 		return nil, Info{}, fmt.Errorf("%w: JPEG XL canvas %dx%d", errImageTooLarge, w, h)

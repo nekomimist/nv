@@ -44,7 +44,7 @@ func TestPreloadPromotion(t *testing.T) {
 				resume := make(chan struct{})
 				release := sync.OnceFunc(func() { close(resume) })
 				var requested, predicted []int
-				l := startLoader(paths, DefaultCacheBytes, func(i int, _ imgdecode.Hint) (Frame, error) {
+				l := startLoader(paths, DefaultCacheBytes, func(i int, _ imgdecode.Hint, _ imgdecode.SourceFilter) (Frame, error) {
 					requested = append(requested, i)
 					return syntheticPage(), nil
 				}, func() { ready <- struct{}{} }, func() {})
@@ -132,7 +132,7 @@ func TestPreloadPlan(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var predicted []int
 				ready := make(chan struct{}, 4)
-				l := startLoader(paths, tc.budget, func(int, imgdecode.Hint) (Frame, error) {
+				l := startLoader(paths, tc.budget, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
 					return syntheticPage(), nil
 				}, func() { ready <- struct{}{} }, func() {})
 				defer l.Close()
