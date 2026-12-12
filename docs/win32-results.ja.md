@@ -120,6 +120,21 @@ JPEG では 2 枚分の入力を保持し、ヘッダーも先に調べる。通
 
 先読み対象は通常ファイルと ZIP の JPEG、PNG、WebP。1 枚あたり入力 8 MiB、原寸 RGBA 換算 32 MiB までに制限し、Win32 版は進行方向に次の 1 画面だけを候補にする。実行中のデコード自体は途中で止められない。表示したいページが予測と一致すれば処理を引き継ぎ、別方向の入力では待ち合わせを解除する。
 
+### 同時に 2 枚を展開する場合
+
+4ccba68 では、見開きの左右の入力がそろい、先読みの展開が終了していれば 2 枚を並列にデコードできる。対象は 1 枚 100 万画素以上、原寸 RGBA 換算 32 MiB 以下、入力は 2 枚合計 8 MiB 以下。PNG は 2 枚分のフィルター指定を含む行データが合計 32 MiB に収まることも確認する。Go が使える論理 CPU が 1 個のとき、片側を再利用できるとき、上記の条件を外れるときは逐次処理する。書庫を読むのは同じワーカーで、ページ移動や終了時にも両方の展開が終わるまで入力を再利用しない。
+
+`BenchmarkSpreadWorkingSet` を 98d0ff8 にも同じ条件で追加して比較した。前節と同じ 2048² の合成ファイル 2 枚を使用。毎回新規プロセスで逐次版と並列版を交互に 12 回 × 5 組測った中央値。時間は読み込み要求から受け取りまでで、どちらも画素は合計 2 MiB。プロセス全体のピークにはテスト用ファイルの生成も含む。
+
+| 機種・形式 | 時間（ms） | Go 割り当て（MiB/組） | ピーク WS（MiB） | ピークコミット（MiB） |
+|---|---:|---:|---:|---:|
+| x64 JPEG | 66.36 → 34.61 | 2.56 → 2.56 | 67.54 → 68.64 | 103.5 → 104.7 |
+| ARM64 JPEG | 254.52 → 129.76 | 2.56 → 2.56 | 67.90 → 68.31 | 100.6 → 101.1 |
+| x64 PNG | 24.66 → 13.47 | 3.05 → 4.07 | 51.95 → 67.36 | 89.1 → 105.0 |
+| ARM64 PNG | 130.37 → 66.88 | 3.05 → 4.07 | 51.16 → 66.75 | 85.41 → 100.9 |
+
+PNG の同時展開はピークコミットが約 16 MiB 増えた。作業領域を 1 本しか再利用できない試作では 15.27 MiB/組を割り当てた。6d57d04 で再利用する容量の上限を据え置き、用途ごとに最大 2 本を保持できるようにした。無効になった要求を取り消しても、開始済みの 2 枚分の CPU 時間は残り得る。
+
 ## 3. モアレ、等倍、鮮明さ
 
 ### GPU 縮小
@@ -364,7 +379,7 @@ Windows x64 の `BenchmarkSpreadCandidate` で、必須ページを 128×256（�
 
 ### 入力バッファと ZIP
 
-両版でワーカーごとに最大 8 MiB の入力領域を 1 個保持する。通常版では最大 8 MiB、Win32 版で先読みも使うと最大 16 MiB が画素キャッシュの予算に加わる。大きな入力はその回だけ確保する。直前と同一の書庫・ファイル識別子・サイズ・更新時刻・項目番号・項目名なら、前景処理は読み込んだ内容も再利用できる。見開きに採用しなかったページを次に開く際、ソリッド RAR の先頭まで戻らずに済む。通常ファイルは毎回読み直す。
+両版でワーカーごとに入力領域を合計 8 MiB まで保持する。Win32 版の見開きはこの枠を 2 枚で共有する。通常版では最大 8 MiB、Win32 版で先読みも使うと最大 16 MiB が画素キャッシュの予算に加わる。大きな入力はその回だけ確保する。直前と同一の書庫・ファイル識別子・サイズ・更新時刻・項目番号・項目名なら、前景処理は読み込んだ内容も再利用できる。見開きに採用しなかったページを次に開く際、ソリッド RAR の先頭まで戻らずに済む。通常ファイルは毎回読み直す。
 
 `BenchmarkImageInput` は 2 MiB の 2 件を交互に 31 回 × 5 組読む。初回確保後の定常状態で、ファイルを開く処理や書庫の差し替え確認を含む。a1c3be6 の同じ実行ファイルで毎回独立した領域を返す場合と、次の読み込みまで借りる場合を比較した。
 
@@ -499,6 +514,11 @@ go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestNativeZIP' -test.bench '^Benchmark(ImageInput|ZIPPayload)$' -test.benchmem -test.benchtime=31x -test.count=5)
 /tmp/nv-pages.exe -test.run '^$' -test.bench '^BenchmarkSpreadCandidate$' -test.benchmem -test.benchtime=8x -test.count=5
 /tmp/nv-pages.exe -test.run '^Test(PNG|SpreadFit|FitPage)' -test.bench '^Benchmark(BookFit|SpreadCache)$' -test.benchmem -test.benchtime=8x -test.count=5
+for trial in 1 2 3 4 5; do
+  for kind in JPEG PNG; do
+    /tmp/nv-pages.exe -test.run '^$' -test.bench "^BenchmarkSpreadWorkingSet$/^${kind}$" -test.benchtime=12x
+  done
+done
 /tmp/nv-pages.exe -test.run '^TestJXLDisplayPixels$' -test.bench '^BenchmarkJXLPage$' -test.benchmem -test.benchtime=5x -test.count=5
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkPreparePixels -test.benchmem -test.benchtime=5x -test.count=3

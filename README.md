@@ -195,7 +195,9 @@ displayed.
 
 In book mode, fit uses the space each page occupies in the spread. The
 preview can check both headers before decoding JPEG, PNG or WebP files
-on disk or in ZIP archives. Leaving book mode keeps the first page visible
+on disk or in ZIP archives. It can decode two pages concurrently when
+both inputs fit in 8 MiB together and each page needs at most 32 MiB
+of full-size RGBA. Leaving book mode keeps the first page visible
 while a higher-resolution copy loads if needed.
 
 For decoded pages of 128 MiB or more, the preview can keep the current

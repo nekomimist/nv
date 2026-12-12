@@ -185,6 +185,16 @@ or an initial read over 8 MiB skips the second probe. If an apparently
 compatible partner fails to decode, the first page can be refined to the
 single-page target. Manual zoom already specifies per-page requirements.
 
+The foreground worker can decode a compatible pair concurrently when
+both inputs are already staged, no preload is in flight and GOMAXPROCS
+is at least two. Each page must have at least one million pixels and
+fit in 32 MiB of full-resolution RGBA. The encoded inputs together must
+fit in 8 MiB. PNG filtered rows for the pair must fit the 32 MiB scratch
+budget, including one filter byte per row. The extra goroutine receives
+only its own borrowed bytes. No archive handle is shared between codecs.
+Even on cancellation or failure, the foreground worker joins both decodes
+before reusing the buffers, closing handles or publishing a result.
+
 After a fit-mode presentation, the session can schedule one view in the
 direction of travel. One extra worker owns the latest plan and decodes at
 most one page at a time. It checks input length, file signatures and source
@@ -219,7 +229,9 @@ window. `BenchmarkRevisit`, `BenchmarkBookFit` and `BenchmarkSpreadCache`
 in `internal/viewer` stop before upload. `BenchmarkBookFit` measures both
 decoded pixel buffers on a cache miss. `BenchmarkSpreadCache` varies the
 cache budget across two spreads with 30 MiB of full-resolution RGBA per
-page or 1.875 MiB per fitted native preview.
+page or 1.875 MiB per fitted native preview. Run the Windows-only
+`BenchmarkSpreadWorkingSet` with one format per process to measure peak
+working set and commit for cache misses.
 
 `testdata/viewperf` measures both applications on an interactive Windows
 desktop. Pass the two EXEs via `-regular` and `-preview`. The test copies
@@ -564,12 +576,12 @@ only its display buffer. The workspace during decode is still
 requires more space than full-size decoding. The pixel limit always
 checks the original canvas.
 
-The PNG decoder can reuse one buffer for joined IDAT payloads up to 8 MiB
-and one for filtered rows up to 32 MiB across both workers. Each slot holds
-a weak pointer, so idle buffers can be collected at the next GC. A worker
-removes the pointer while using the buffer. Concurrent decodes, larger
-requests and cache misses get separate storage. The compressed source
-and the returned pixels never enter these slots. These thresholds only
+The PNG decoder can reuse up to two buffers per kind across both workers.
+Combined capacity is limited to 8 MiB for joined IDAT payloads and 32 MiB
+for filtered rows. Each slot holds a weak pointer, so idle buffers can be
+collected at the next GC. A worker takes the smallest adequate buffer and
+removes its pointer while using it. A miss gets separate storage. The
+compressed source and the returned pixels never enter these slots. These thresholds only
 govern reuse and impose no new image size limits.
 
 Both viewers set `Hint.DisplayRGBA` on foreground reads. For full-size
