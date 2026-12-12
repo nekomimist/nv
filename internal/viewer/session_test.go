@@ -3,6 +3,7 @@ package viewer
 import (
 	"errors"
 	"image"
+	"math"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -10,6 +11,67 @@ import (
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
+
+func TestZoomAtKeepsCanvasPoint(t *testing.T) {
+	for _, right := range []image.Point{{}, {X: 1000, Y: 1000}} {
+		for _, angle := range []int{0, 90, 180, 270} {
+			w := &testSurface{size: image.Pt(800, 600)}
+			a := &Session{window: w, left: image.Pt(1600, 1200), right: right,
+				rotation: angle, zoom: 1, panX: 70, panY: -50, resolution: 1}
+			at := image.Pt(240, 165)
+			a.Redraw()
+			old := w.drawn
+			a.ZoomAt(1.25, at)
+			p := w.drawn
+			x, y := float64(at.X), float64(at.Y)
+			if p.Scale != 1.25 || math.Abs((x-p.X)/p.Scale-(x-old.X)) > 1e-9 ||
+				math.Abs((y-p.Y)/p.Scale-(y-old.Y)) > 1e-9 {
+				t.Errorf("right %v, rotation %d: point moved from %+v to %+v", right, angle, old, p)
+			}
+			a.ZoomAt(.8, at)
+			if got := w.drawn; got.Scale != old.Scale || math.Abs(got.X-old.X) > 1e-9 || math.Abs(got.Y-old.Y) > 1e-9 {
+				t.Errorf("right %v, rotation %d: round trip %+v -> %+v", right, angle, old, got)
+			}
+		}
+	}
+}
+
+func TestZoomBoundsAndFallback(t *testing.T) {
+	w := &testSurface{size: image.Pt(800, 600)}
+	a := &Session{window: w, left: image.Pt(1600, 1200), panX: 70, panY: -50, zoom: 1}
+	a.ZoomBy(1.25)
+	if a.panX != 87.5 || a.panY != -62.5 {
+		t.Fatalf("keyboard zoom moved the center, pan = %v, %v", a.panX, a.panY)
+	}
+	a.ZoomAt(.8, image.Pt(-1, 20))
+	if a.panX != 70 || a.panY != -50 || a.zoom != 1 {
+		t.Fatal("point outside client did not zoom around center")
+	}
+	for _, factor := range []float64{1, 0, -1, math.NaN()} {
+		a.ZoomBy(factor)
+	}
+	w.size = image.Point{}
+	a.ZoomAt(2, image.Point{})
+	if a.zoom != 1 {
+		t.Fatalf("invalid input or minimized window changed zoom to %v", a.zoom)
+	}
+	w.size = image.Pt(200, 100)
+	a.left = image.Pt(32769, 1000)
+	a.Fit()
+	fit := w.drawn
+	a.ZoomBy(.8)
+	if a.zoom != 0 || w.drawn != fit {
+		t.Fatal("zooming out increased panorama scale or lost fit mode")
+	}
+	a.ZoomBy(1.25)
+	if a.zoom != fit.Scale*1.25 {
+		t.Fatalf("small scale jumped to %v", a.zoom)
+	}
+	a.ZoomBy(.5)
+	if w.drawn != fit {
+		t.Fatalf("cannot return to panorama fit: %+v, want %+v", w.drawn, fit)
+	}
+}
 
 type faultSurface struct {
 	testSurface

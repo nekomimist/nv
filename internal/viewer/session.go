@@ -327,13 +327,38 @@ func (a *Session) Fit() {
 }
 
 func (a *Session) ZoomBy(factor float64) {
-	if a.zoom == 0 {
-		a.zoom = a.placement(a.window.Size()).Scale
-		if a.zoom == 0 {
-			return
-		}
+	a.zoomAround(factor, nil)
+}
+
+// ZoomAt keeps the image under a client point in device pixels. Placement
+// still centers pages smaller than the window and prevents overscrolling.
+func (a *Session) ZoomAt(factor float64, at image.Point) {
+	a.zoomAround(factor, &at)
+}
+
+func (a *Session) zoomAround(factor float64, at *image.Point) {
+	screen := a.window.Size()
+	old := a.placement(screen)
+	if old.Scale <= 0 || factor <= 0 || math.IsNaN(factor) || factor == 1 {
+		return
 	}
-	a.zoom = max(0.01, min(8, a.zoom*factor))
+	// A panorama in a small window can already fit below the usual 1%.
+	// Never turn a zoom-out into a zoom-in.
+	size := RotatedSize(a.canvas(), a.rotation)
+	floor := min(0.01, old.Scale, float64(screen.X)/float64(size.X), float64(screen.Y)/float64(size.Y))
+	zoom := min(8, max(floor, old.Scale*factor))
+	if zoom == old.Scale {
+		return
+	}
+	cx, cy := float64(screen.X)/2, float64(screen.Y)/2
+	x, y := cx, cy
+	if at != nil && at.In(image.Rectangle{Max: screen}) {
+		x, y = float64(at.X), float64(at.Y)
+	}
+	ratio := zoom / old.Scale
+	a.panX = x + (old.X-x)*ratio - (cx - float64(size.X)*zoom/2)
+	a.panY = y + (old.Y-y)*ratio - (cy - float64(size.Y)*zoom/2)
+	a.zoom = zoom
 	a.Redraw()
 }
 

@@ -5,6 +5,7 @@ package main
 import (
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,18 @@ import (
 	"nv/internal/collection"
 	"nv/internal/viewer"
 )
+
+func TestWheelFactor(t *testing.T) {
+	for delta, want := range map[int]float64{0: 1, 120: 1.25, -120: .8, 240: 1.5625, -240: .64} {
+		if got := wheelFactor(delta); math.Abs(got-want) > 1e-12 {
+			t.Errorf("delta %d: %v, want %v", delta, got, want)
+		}
+	}
+	if math.Abs(math.Pow(wheelFactor(15), 8)-1.25) > 1e-12 ||
+		math.Abs(wheelFactor(15)*wheelFactor(-15)-1) > 1e-12 {
+		t.Fatal("partial wheel events do not compose")
+	}
+}
 
 func TestDirect2D(t *testing.T) {
 	runtime.LockOSThread()

@@ -226,15 +226,23 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYDOWN:
-        if (wp == VK_F11) {
-            if (!(lp & (1L << 30)))
-                toggle_fullscreen(w);
-        } else if (wp != 'A' || !(lp & (1L << 30)))
+        // Repeat navigation and zoom, but toggle modes only once per press.
+        if ((lp & (1L << 30)) && (wp == VK_F11 || wp == VK_RETURN || wp == VK_F5 || wp == 'A' ||
+                                 wp == 'B' || wp == 'T' || wp == 'R'))
+            return 0;
+        if (wp == VK_F11 || wp == VK_RETURN)
+            toggle_fullscreen(w);
+        else
             PostMessageW(hwnd, notify, NV_KEY, wp);
         return 0;
-    case WM_MOUSEWHEEL:
-        PostMessageW(hwnd, notify, NV_WHEEL, GET_WHEEL_DELTA_WPARAM(wp));
+    case WM_MOUSEWHEEL: {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (!ScreenToClient(hwnd, &p))
+            p = {-1, -1};
+        if (GET_WHEEL_DELTA_WPARAM(wp))
+            PostMessageW(hwnd, notify, MAKEWPARAM(NV_WHEEL, HIWORD(wp)), MAKELPARAM(p.x, p.y));
         return 0;
+    }
     case WM_LBUTTONDOWN:
         SetCapture(hwnd);
         w->drag = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -324,11 +332,12 @@ nv_event nv_next(nv_window *w) {
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (m.hwnd == w->hwnd && m.message == notify)
-            return {int(m.wParam), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam)};
+            return {LOWORD(m.wParam), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam),
+                    GET_WHEEL_DELTA_WPARAM(m.wParam)};
         TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    return {NV_QUIT, 0, 0};
+    return {NV_QUIT, 0, 0, 0};
 }
 
 void nv_size(nv_window *w, int *width, int *height) {

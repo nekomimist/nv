@@ -6,7 +6,7 @@ extern "C" {
 typedef struct nv_window nv_window;
 enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL };
 typedef struct {
-    int kind, x, y;
+    int kind, x, y, delta;
 } nv_event;
 nv_window *nv_open(int hidden);
 void nv_close(nv_window *w);

@@ -134,12 +134,13 @@ also lists its siblings in natural order.
 
 | Control | Action |
 |---|---|
-| Right, Page Down, Space / Left, Page Up | Next / previous |
+| Right, Page Down, Space, N / Left, Page Up, Backspace, P | Next / previous |
 | Home / End | First / last |
-| Wheel or + / − | Zoom |
+| Wheel | Zoom around the pointer, including partial wheel steps |
+| + / − | Zoom around the center |
 | 0 / 1 | Fit / actual size |
 | Left drag | Pan |
-| R / F11 | Rotate clockwise / toggle fullscreen |
+| R / F11 or Enter | Rotate clockwise / toggle fullscreen |
 | B / T | Toggle book mode / reading direction |
 | A | Switch between normal and fast downscaling |
 | F5 | Flush cached pages and reload the current view |

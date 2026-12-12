@@ -13,6 +13,7 @@ import "C"
 import (
 	"fmt"
 	"image"
+	"math"
 	"unsafe"
 
 	"nv/internal/viewer"
@@ -113,6 +114,12 @@ func (w *window) run(a *viewer.Session) {
 	}
 }
 
+// WHEEL_DELTA is 120 units per notch. Trackpads and precision wheels can
+// send fractions or several notches in a single message.
+func wheelFactor(delta int) float64 {
+	return math.Pow(1.25, float64(delta)/120)
+}
+
 func (w *window) dispatch(a *viewer.Session) bool {
 	e := C.nv_next(w.ptr)
 	switch e.kind {
@@ -123,20 +130,16 @@ func (w *window) dispatch(a *viewer.Session) bool {
 	case C.NV_REDRAW:
 		a.Redraw()
 	case C.NV_WHEEL:
-		if e.x > 0 {
-			a.ZoomBy(1.25)
-		} else {
-			a.ZoomBy(0.8)
-		}
+		a.ZoomAt(wheelFactor(int(e.delta)), image.Pt(int(e.x), int(e.y)))
 	case C.NV_DRAG:
 		a.Drag(float64(e.x), float64(e.y))
 	case C.NV_KEY:
 		switch e.x {
 		case 0x1b, 'Q':
 			return false
-		case 0x27, 0x22, ' ':
+		case 0x27, 0x22, ' ', 'N':
 			a.Move(1)
-		case 0x25, 0x21:
+		case 0x25, 0x21, 0x08, 'P':
 			a.Move(-1)
 		case 0x24:
 			a.First()
