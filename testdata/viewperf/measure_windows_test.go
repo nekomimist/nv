@@ -25,6 +25,7 @@ var (
 	regular  = flag.String("regular", "", "path to the regular Windows binary")
 	preview  = flag.String("preview", "", "path to the Win32 preview binary")
 	preload  = flag.Bool("preload", true, "enable preloading in both viewers")
+	cacheMiB = flag.Int("cache-mib", -1, "Win32 viewer cache budget in MiB (-1 uses the default)")
 	trials   = flag.Int("trials", 1, "trials per viewer, alternating launch order")
 	idle     = flag.Duration("idle", 3*time.Second, "interval to sample process CPU time")
 	gap      = flag.Duration("gap", 120*time.Millisecond, "delay after each visible page change")
@@ -81,7 +82,11 @@ func trial(t *testing.T, dir, archive, app string, win32 bool) {
 	args := []string{"-c", cfg, archive}
 	if win32 {
 		previous = 0x25
-		args = []string{fmt.Sprintf("-preload=%t", *preload), archive}
+		args = []string{fmt.Sprintf("-preload=%t", *preload)}
+		if *cacheMiB >= 0 {
+			args = append(args, fmt.Sprintf("-cache-mib=%d", *cacheMiB))
+		}
+		args = append(args, archive)
 	} else {
 		data := fmt.Sprintf(`{"window_width":%d,"window_height":%d,"preload_enabled":%t}`, *logicalW, *logicalH, *preload)
 		if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
@@ -144,7 +149,7 @@ func TestWindowTiming(t *testing.T) {
 	if *regular == "" && *preview == "" {
 		t.Skip("specify -regular or -preview")
 	}
-	if *trials < 1 || *turns < 0 || *pages < 2 || *pages > 64 || *idle < 0 || *gap < 0 || *logicalW <= 0 || *logicalH <= 0 {
+	if *trials < 1 || *turns < 0 || *pages < 2 || *pages > 64 || *cacheMiB < -1 || *idle < 0 || *gap < 0 || *logicalW <= 0 || *logicalH <= 0 {
 		t.Fatal("invalid trial count, turns, page count, duration or window size")
 	}
 	prepare(t)
