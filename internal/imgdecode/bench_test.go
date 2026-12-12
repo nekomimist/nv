@@ -43,14 +43,8 @@ func BenchmarkDecode(b *testing.B) {
 	}
 }
 
-// BenchmarkDecodeScaled requests a decode at half of each fixture's native
-// size, so it directly measures Stage 2a's payoff: for a JPEG served by the
-// native decoder, this hint should land on the 1/2 libjpeg-turbo/WIC DCT
-// scaling factor and decode substantially cheaper than BenchmarkDecode's
-// full-resolution pass over the same bytes. htop.png/debian-logo.png (and
-// any other PNG fixture) go through the registered Go decoder either
-// way -- PNG ignores the hint entirely -- so they serve as noise controls:
-// their numbers here should be indistinguishable from BenchmarkDecode's.
+// BenchmarkDecodeScaled requests half of each fixture's native dimensions.
+// Small or unsupported PNG shapes remain full size.
 func BenchmarkDecodeScaled(b *testing.B) {
 	for _, tc := range benchmarkImages(b) {
 		if tc.width <= 0 || tc.height <= 0 {
@@ -63,16 +57,18 @@ func BenchmarkDecodeScaled(b *testing.B) {
 			b.SetBytes(tc.bytes)
 			b.ReportMetric(float64(tc.pixels)/1_000_000, "MPix/input")
 
+			var info Info
 			for b.Loop() {
-				img, info, err := DecodeBytesScaled(tc.data, tc.name, hint)
+				img, actual, err := DecodeBytesScaled(tc.data, tc.name, hint)
 				if err != nil {
 					b.Fatalf("DecodeBytesScaled failed: %v", err)
 				}
 				if img.Bounds().Empty() {
 					b.Fatalf("decoded image is empty")
 				}
-				_ = info
+				info = actual
 			}
+			b.ReportMetric(float64(info.Width*info.Height)/1_000_000, "MPix/output")
 			b.ReportMetric(float64(tc.pixels*int64(b.N))/b.Elapsed().Seconds()/1_000_000, "MPix/s")
 		})
 	}

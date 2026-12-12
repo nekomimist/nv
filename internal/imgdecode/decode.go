@@ -28,7 +28,7 @@ type Hint struct {
 	MaxHeight int
 	// MaxRGBABytes is a hard per-image limit on the pixel count expressed
 	// as packed RGBA. It applies to the actual decode size, including a
-	// registered decoder's full-size fallback. JPEG XL always checks the
+	// registered decoder's full-size fallback. JPEG XL and PNG check the
 	// full canvas even when reducing the output. Zero disables the limit.
 	MaxRGBABytes int64
 	// FastJPEG allows WIC to favor decoder speed over antialiasing on
@@ -181,9 +181,9 @@ func DecodeBytes(data []byte, origin string) (image.Image, error) {
 }
 
 // DecodeBytesScaled decodes an image from memory. Native JPEG and WebP
-// decoders can decode at reduced resolution. The libjxl path can reduce its
-// output while receiving scanlines. PNG and the Go decoders always produce
-// full-size images. Callers that do not need Info can use DecodeBytes.
+// decoders can decode at reduced resolution. The libjxl and libdeflate PNG
+// paths can reduce their output during row processing. Registered Go
+// decoders produce full-size images.
 func DecodeBytesScaled(data []byte, origin string, hint Hint) (image.Image, Info, error) {
 	return DecodeBytesIf(data, origin, hint, nil)
 }

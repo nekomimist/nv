@@ -26,13 +26,7 @@ func jxlDivisor(w, h int, hint Hint) int {
 	if w*h < 1_000_000 {
 		return 1
 	}
-	minW, minH := ContainTarget(w, h, hint)
-	for _, d := range [...]int{16, 8, 4, 2} {
-		if (w+d-1)/d >= minW && (h+d-1)/d >= minH {
-			return d
-		}
-	}
-	return 1
+	return displayDivisor(w, h, hint, 16)
 }
 
 func decodeJXL(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {

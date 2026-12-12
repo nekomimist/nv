@@ -36,7 +36,7 @@ func TestNativeDecodePNGAlphaIsPremultiplied(t *testing.T) {
 		t.Fatalf("png encode: %v", err)
 	}
 
-	img, _, err := decodeNativePNG(buf.Bytes())
+	img, _, err := decodeNativePNG(buf.Bytes(), Hint{})
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestNativeDecodeInterlacedPNGAlphaIsPremultiplied(t *testing.T) {
 		t.Fatalf("decoding fixture base64: %v", err)
 	}
 
-	img, _, err := decodeNativePNG(data)
+	img, _, err := decodeNativePNG(data, Hint{})
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}

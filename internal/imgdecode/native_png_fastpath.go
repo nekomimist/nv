@@ -14,10 +14,21 @@ package imgdecode
 #include <string.h>
 
 #include <libdeflate.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include "png_neon.h"
+#elif defined(__SSE2__)
+#include "png_sse2.h"
+#endif
 
 // Reads and writes may overlap. Read ahead of the write cursor, including
 // within a pixel when a 1-byte filter gap separates the two cursors.
 static inline void nv_png_expand_row(const unsigned char *cur, unsigned char *out, size_t width, int channels) {
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__SSE2__)
+	size_t done = nv_png_expand_simd(cur, out, width, channels);
+	cur += done * channels;
+	out += done * 4;
+	width -= done;
+#endif
 	switch (channels) {
 	case 1: // gray, always opaque
 		for (size_t x = 0; x < width; x++) {
@@ -71,7 +82,99 @@ static inline void nv_png_expand_row(const unsigned char *cur, unsigned char *ou
 	}
 }
 
-// Inflate at the END of the allocation and emit dense RGBA at the START.
+// Average the same premultiplied samples as the full-size path. All sums
+// are bounded by 16 * 16 * 255. The raw input stays intact for the next
+// row's predictor. Edge blocks use their actual sample count.
+static inline __attribute__((always_inline)) void nv_png_box(
+		const unsigned char *src, size_t stride, size_t cols,
+		size_t rows, int channels, unsigned char *out) {
+	unsigned r = 0, g = 0, b = 0, a = 0;
+	for (size_t y = 0; y < rows; ++y) {
+		const unsigned char *p = src + y * stride;
+		switch (channels) {
+		case 1:
+			for (size_t i = 0; i < cols; ++i)
+				r += p[i];
+			break;
+		case 2:
+			for (size_t i = 0; i < cols; ++i, p += 2) {
+				r += (p[0] * p[1] + 127) / 255;
+				a += p[1];
+			}
+			break;
+		case 3:
+			for (size_t i = 0; i < cols; ++i, p += 3) {
+				r += p[0];
+				g += p[1];
+				b += p[2];
+			}
+			break;
+		case 4:
+			for (size_t i = 0; i < cols; ++i, p += 4) {
+				r += (p[0] * p[3] + 127) / 255;
+				g += (p[1] * p[3] + 127) / 255;
+				b += (p[2] * p[3] + 127) / 255;
+				a += p[3];
+			}
+			break;
+		}
+	}
+	const unsigned n = (unsigned)(rows * cols);
+	out[0] = (r + n/2) / n;
+	out[1] = channels <= 2 ? out[0] : (g + n/2) / n;
+	out[2] = channels <= 2 ? out[0] : (b + n/2) / n;
+	out[3] = channels & 1 ? 255 : (a + n/2) / n;
+}
+
+// Dispatch by channel count once per group of rows. Constant 2x2 and
+// 4x4 blocks let the compiler unroll the sums and replace each divide.
+static inline __attribute__((always_inline)) void nv_png_blocks(
+		const unsigned char *restrict src, size_t stride, size_t width,
+		int channels, size_t d, unsigned char *restrict out) {
+	if (d == 2) {
+		for (size_t x = 0; x < width; x += 2, out += 4)
+			nv_png_box(src + x * channels, stride, 2, 2, channels, out);
+	} else {
+		for (size_t x = 0; x < width; x += 4, out += 4)
+			nv_png_box(src + x * channels, stride, 4, 4, channels, out);
+	}
+}
+
+static void nv_png_reduce_row(const unsigned char *src, size_t stride, size_t width,
+		size_t rows, int channels, size_t d, unsigned char *out) {
+	size_t x = 0;
+	if ((d == 2 || d == 4) && rows == d) {
+		x = width - width % d;
+		switch (channels) {
+		case 1: nv_png_blocks(src, stride, x, 1, d, out); break;
+		case 2: nv_png_blocks(src, stride, x, 2, d, out); break;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+		case 3:
+		case 4:
+			x = width - width % (8 * d);
+			nv_png_color_blocks(src, stride, x, channels, d, out);
+			break;
+#else
+		case 3: nv_png_blocks(src, stride, x, 3, d, out); break;
+#if defined(__SSE2__)
+		case 4:
+			x = width - width % (4 * d);
+			nv_png_rgba_blocks(src, stride, x, d, out);
+			break;
+#else
+		case 4: nv_png_blocks(src, stride, x, 4, d, out); break;
+#endif
+#endif
+		}
+		out += (x / d) * 4;
+	}
+	for (; x < width; x += d, out += 4) {
+		const size_t cols = width - x < d ? width - x : d;
+		nv_png_box(src + x * channels, stride, cols, rows, channels, out);
+	}
+}
+
+// At full size, inflate at the END of the allocation and emit dense RGBA at the START.
 // For 1-3 channels, each inflated row (including its filter byte) fits in
 // the output stride. The source is farthest ahead on the first row. Even
 // on the last row the gap is (4-channels)*width, enough to expand pixels
@@ -79,19 +182,21 @@ static inline void nv_png_expand_row(const unsigned char *cur, unsigned char *ou
 // gap by one byte per row. Neither layout overwrites a future row.
 static int nv_png_fastpath_decode(
 	const unsigned char *idat, size_t idat_len,
-	unsigned char *dst, size_t capacity,
-	int width, int height, int channels) {
+	unsigned char *raw, size_t raw_capacity,
+	unsigned char *dst, size_t dst_capacity,
+	int width, int height, int channels, size_t divisor) {
 	if (width <= 0 || height <= 0 || channels < 1 || channels > 4 ||
-	    (size_t)width > (SIZE_MAX - 1) / 4)
+	    (size_t)width > (SIZE_MAX - 1) / 4 || divisor == 0 || divisor > 16)
 		return 1;
 
 	const size_t row_bytes = (size_t)width * channels;
 	const size_t raw_stride = row_bytes + 1;
-	const size_t dst_stride = (size_t)width * 4;
-	if (capacity / (size_t)height < raw_stride || capacity / (size_t)height < dst_stride)
+	const size_t dst_stride = (1 + ((size_t)width - 1) / divisor) * 4;
+	const size_t dst_rows = 1 + ((size_t)height - 1) / divisor;
+	if (raw_capacity / (size_t)height < raw_stride || dst_capacity / dst_rows < dst_stride)
 		return 2;
 	const size_t raw_len = raw_stride * (size_t)height;
-	unsigned char *raw = dst + (capacity - raw_len);
+	raw += raw_capacity - raw_len;
 
 	struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
 	if (d == NULL) {
@@ -152,11 +257,20 @@ static int nv_png_fastpath_decode(
 
 		// Unfilter needs the original color components from the previous
 		// row. Expand and premultiply that row only after its last use.
-		if (prev_row)
+		if (divisor > 1) {
+			size_t row = (size_t)y / divisor;
+			size_t first = row * divisor;
+			size_t rows = (size_t)y + 1 - first;
+			if (rows == divisor || y + 1 == height)
+				nv_png_reduce_row(raw + first * raw_stride + 1, raw_stride, width,
+				                  rows, channels, divisor, dst + row * dst_stride);
+		} else if (prev_row) {
 			nv_png_expand_row(prev_row, dst + (size_t)(y - 1) * dst_stride, width, channels);
+		}
 		prev_row = cur;
 	}
-	nv_png_expand_row(prev_row, dst + (size_t)(height - 1) * dst_stride, width, channels);
+	if (divisor == 1)
+		nv_png_expand_row(prev_row, dst + (size_t)(height - 1) * dst_stride, width, channels);
 
 	return 0;
 }
@@ -172,7 +286,7 @@ import (
 // The fast path supports non-interlaced 8-bit grayscale, RGB, grayscale
 // with alpha and RGBA. Leave unsupported input or codec errors to the
 // platform decoder. The returned image always has a tightly packed stride.
-func decodeNativePNGFastPath(data []byte) (image.Image, Info, bool) {
+func decodeNativePNGFastPath(data []byte, hint Hint) (image.Image, Info, bool) {
 	fp, ok := parsePNGFastPath(data)
 	if !ok {
 		return nil, Info{}, false
@@ -181,16 +295,28 @@ func decodeNativePNGFastPath(data []byte) (image.Image, Info, bool) {
 	if !ok {
 		return nil, Info{}, false
 	}
-	buf := make([]byte, size)
+	d := displayDivisor(fp.width, fp.height, hint, 16)
+	w, h := 1+(fp.width-1)/d, 1+(fp.height-1)/d
+	var raw, buf []byte
+	if d == 1 {
+		raw = make([]byte, size)
+		buf = raw[:w*h*4]
+	} else {
+		// libdeflate needs all filtered rows. Keep the smaller output
+		// separate so it does not retain that workspace in the cache.
+		raw = make([]byte, (fp.width*fp.channels+1)*fp.height)
+		buf = make([]byte, w*h*4)
+	}
 	status := C.nv_png_fastpath_decode(
 		(*C.uchar)(unsafe.Pointer(&fp.idat[0])), C.size_t(len(fp.idat)),
+		(*C.uchar)(unsafe.Pointer(&raw[0])), C.size_t(len(raw)),
 		(*C.uchar)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)),
-		C.int(fp.width), C.int(fp.height), C.int(fp.channels))
+		C.int(fp.width), C.int(fp.height), C.int(fp.channels), C.size_t(d))
 	if status != 0 {
 		return nil, Info{}, false
 	}
-	img := imageFromRGBABuffer(buf[:fp.width*4*fp.height], fp.width, fp.height)
-	return img, infoFromImage(img), true
+	img := imageFromRGBABuffer(buf, w, h)
+	return img, Info{Width: w, Height: h, SourceWidth: fp.width, SourceHeight: fp.height, Reduced: d != 1}, true
 }
 
 func pngBufferSize(w, h, channels int) (int, bool) {

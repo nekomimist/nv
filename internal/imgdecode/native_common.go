@@ -26,10 +26,25 @@ func decodeNative(data []byte, hint Hint, accept SourceFilter) (image.Image, Inf
 			return nil, Info{}, err
 		}
 		if int64(w)*int64(h) >= nativePNGMinPixels {
-			return decodeNativePNG(data)
+			return decodeNativePNG(data, hint)
 		}
 	}
 	return nil, Info{}, errNativeUnavailable
+}
+
+// Pick the coarsest power-of-two grid that still covers both dimensions
+// of the display target. A partial block at either edge yields one sample.
+func displayDivisor(w, h int, hint Hint, largest int) int {
+	minW, minH := ContainTarget(w, h, hint)
+	if minW == w && minH == h {
+		return 1
+	}
+	for d := largest; d >= 2; d /= 2 {
+		if 1+(w-1)/d >= minW && 1+(h-1)/d >= minH {
+			return d
+		}
+	}
+	return 1
 }
 
 // newRGBABuffer allocates a tightly packed 4-bytes-per-pixel buffer for the

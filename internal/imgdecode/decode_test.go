@@ -107,7 +107,7 @@ func TestDecodeBytesInvalid(t *testing.T) {
 	}
 }
 
-// PNG and small JPEG XL images stay full-size across builds, even with a hint.
+// Small inputs and requests above the half-size grid stay full-size.
 func TestDecodeBytesScaledFullResolution(t *testing.T) {
 	pngSmall := encodeTestPNG(t, 24, 18)
 	pngAtNativeGate := encodeTestPNG(t, 1024, 1024) // >= nativePNGMinPixels
@@ -123,7 +123,7 @@ func TestDecodeBytesScaledFullResolution(t *testing.T) {
 	}{
 		{"zero hint, small PNG", pngSmall, "zero.png", Hint{}, 24, 18},
 		{"small hint, small PNG (below native PNG gate)", pngSmall, "small.png", Hint{MaxWidth: 4, MaxHeight: 4}, 24, 18},
-		{"small hint, large PNG (at/above native PNG gate)", pngAtNativeGate, "large.png", Hint{MaxWidth: 4, MaxHeight: 4}, 1024, 1024},
+		{"above half size, large PNG", pngAtNativeGate, "large.png", Hint{MaxWidth: 513}, 1024, 1024},
 		{"small hint, JPEG XL", jxlSmall, "small.jxl", Hint{MaxWidth: 4, MaxHeight: 4}, 24, 18},
 	}
 
@@ -142,6 +142,35 @@ func TestDecodeBytesScaledFullResolution(t *testing.T) {
 			}
 			if got := img.Bounds(); got.Dx() != tc.wantW || got.Dy() != tc.wantH {
 				t.Fatalf("bounds = %v, want %dx%d", got, tc.wantW, tc.wantH)
+			}
+		})
+	}
+}
+
+func TestDecodeBytesScaledPNG(t *testing.T) {
+	const width, height = 1024, 1024
+	hint := Hint{MaxWidth: 4, MaxHeight: 4, MaxRGBABytes: width * height * 4}
+	for _, tc := range []struct {
+		name string
+		img  image.Image
+		fast bool
+	}{
+		{"gray", image.NewGray(image.Rect(0, 0, width, height)), true},
+		{"alpha", image.NewNRGBA(image.Rect(0, 0, width, height)), true},
+		{"palette", image.NewPaletted(image.Rect(0, 0, width, height), color.Palette{color.Black, color.White}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, tc.img); err != nil {
+				t.Fatal(err)
+			}
+			want := Info{Width: width, Height: height, SourceWidth: width, SourceHeight: height}
+			if tc.fast && nativeEnabled() {
+				want.Width, want.Height, want.Reduced = width/16, height/16, true
+			}
+			img, info, err := DecodeBytesScaled(buf.Bytes(), "book.zip:page", hint)
+			if err != nil || info != want || img.Bounds().Size() != image.Pt(want.Width, want.Height) {
+				t.Fatalf("got %+v, %v, want %+v", info, err, want)
 			}
 		})
 	}

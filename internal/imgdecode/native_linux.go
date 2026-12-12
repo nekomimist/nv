@@ -319,7 +319,7 @@ func nativeEnabled() bool {
 	return true
 }
 
-func decodeNativePNG(data []byte) (image.Image, Info, error) {
+func decodeNativePNG(data []byte, hint Hint) (image.Image, Info, error) {
 	// Try the libdeflate fast path first (native_png_fastpath.go): it
 	// covers the common PNG shapes (see parsePNGFastPath) and is
 	// substantially faster than libpng, whose decode time is dominated by
@@ -329,7 +329,7 @@ func decodeNativePNG(data []byte) (image.Image, Info, error) {
 	// correctness safety net for everything else (16-bit, palette,
 	// interlaced, tRNS-bearing, or simply malformed PNGs) -- a bug in the
 	// fast path must never surface as a broken image, only as lost speed.
-	if img, info, ok := decodeNativePNGFastPath(data); ok {
+	if img, info, ok := decodeNativePNGFastPath(data, hint); ok {
 		return img, info, nil
 	}
 	return decodeNativePNGLibpng(data)

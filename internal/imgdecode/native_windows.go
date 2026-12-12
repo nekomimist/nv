@@ -47,8 +47,8 @@ func nativeEnabled() bool {
 // remains the correctness safety net for everything else (16-bit, palette,
 // interlaced, tRNS-bearing, or simply malformed PNGs) -- a bug in the fast
 // path must never surface as a broken image, only as lost speed.
-func decodeNativePNG(data []byte) (image.Image, Info, error) {
-	if img, info, ok := decodeNativePNGFastPath(data); ok {
+func decodeNativePNG(data []byte, hint Hint) (image.Image, Info, error) {
+	if img, info, ok := decodeNativePNGFastPath(data, hint); ok {
 		return img, info, nil
 	}
 	return decodeNativePNGWIC(data)
@@ -65,14 +65,8 @@ func decodeNativeJPEG(data []byte, hint Hint, accept SourceFilter) (image.Image,
 // Keep JPEG output at the smallest power-of-two level covering the
 // contain target. Round an incomplete block up on each axis.
 func wicJPEGSize(w, h int, hint Hint) (int, int) {
-	minW, minH := ContainTarget(w, h, hint)
-	for _, divisor := range [...]int{8, 4, 2} {
-		dx, dy := 1+(w-1)/divisor, 1+(h-1)/divisor
-		if dx >= minW && dy >= minH {
-			return dx, dy
-		}
-	}
-	return w, h
+	d := displayDivisor(w, h, hint, 8)
+	return 1 + (w-1)/d, 1 + (h-1)/d
 }
 
 func decodeNativeWIC(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {

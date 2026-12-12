@@ -59,7 +59,8 @@ func BenchmarkSpreadCandidate(b *testing.B) {
 	}
 }
 
-// Each 2560x3072 grayscale PNG takes 30 MiB after conversion to RGBA.
+// Each 2560x3072 grayscale PNG takes 30 MiB as full-resolution RGBA
+// or 7.5 MiB with a native half-size preview.
 // Read two adjacent spreads repeatedly in both directions. With preloading
 // off, the cost of re-decoding pages falls entirely inside the timing.
 func BenchmarkSpreadCache(b *testing.B) {

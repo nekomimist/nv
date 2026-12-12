@@ -40,7 +40,7 @@ func assertFastPathMatchesLibpng(t *testing.T, label string, data []byte) {
 		t.Fatalf("%s: parsePNGFastPath reports ineligible; this fixture is meant to exercise the fast path", label)
 	}
 
-	fastImg, fastInfo, ok := decodeNativePNGFastPath(data)
+	fastImg, fastInfo, ok := decodeNativePNGFastPath(data, Hint{})
 	if !ok {
 		t.Fatalf("%s: decodeNativePNGFastPath declined an eligible PNG", label)
 	}
