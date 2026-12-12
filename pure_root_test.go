@@ -9,6 +9,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 
+	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
 
@@ -788,6 +789,51 @@ func TestPureExpandToDirectorySwitchesCollectionSource(t *testing.T) {
 	}
 }
 
+func TestPureSingleImageMode(t *testing.T) {
+	g := &Game{}
+	initializeSingleFileMode(g, []string{"dir.jpg"}, []ImagePath{{Path: filepath.Join("dir.jpg", "p.png")}})
+	if g.launchSingleFile != "" {
+		t.Fatalf("treated directory as a single image: %q", g.launchSingleFile)
+	}
+	initializeSingleFileMode(g, []string{"p.png"}, []ImagePath{{Path: "p.png"}})
+	if g.launchSingleFile != "p.png" {
+		t.Fatal("did not recognize a single image")
+	}
+}
+
+func TestPureExpandDottedPath(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"page2.jpg", "page10.jpg", "page1.jpg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.ToSlash(dir) + "/./page2.jpg"
+	for _, tc := range []struct{ method, selected int }{
+		{SortNatural, 1},
+		{SortSimple, 2},
+		{SortEntryOrder, 2},
+	} {
+		im := &stubImageManager{}
+		im.SetPaths([]ImagePath{{Path: path}})
+		g := &Game{
+			imageManager:     im,
+			launchSingleFile: path,
+			config:           Config{SortMethod: tc.method},
+			collectionSource: newArgsCollectionSource([]string{path}),
+			zoomState:        NewZoomState(),
+			fullscreen:       true,
+			currentLogicalW:  800,
+			currentLogicalH:  600,
+		}
+		g.expandToDirectoryAndJump()
+		p, ok := im.GetPath(g.idx)
+		if !ok || im.GetPathsCount() != 3 || g.idx != tc.selected || p.Path != filepath.Clean(path) {
+			t.Fatalf("method %d: selected %q at %d of %d", tc.method, p.Path, g.idx, im.GetPathsCount())
+		}
+	}
+}
+
 func TestPureReloadPathsForCurrentSourceKeepsExpandedDirectorySelection(t *testing.T) {
 	tempDir := t.TempDir()
 	originalFile := filepath.Join(tempDir, "page2.jpg")
@@ -811,7 +857,7 @@ func TestPureReloadPathsForCurrentSourceKeepsExpandedDirectorySelection(t *testi
 	imageManager := &stubImageManager{}
 	imageManager.SetPaths(initialPaths)
 
-	originalIdx := findImagePathIndex(initialPaths, originalFile)
+	originalIdx := collection.SiblingIndex(initialPaths, originalFile)
 	if originalIdx < 0 {
 		t.Fatalf("expected to find original file in initial paths")
 	}
@@ -869,7 +915,7 @@ func TestPureApplyNewConfigReloadsFromCurrentSource(t *testing.T) {
 	imageManager := &stubImageManager{}
 	imageManager.SetPaths(initialPaths)
 
-	originalIdx := findImagePathIndex(initialPaths, originalFile)
+	originalIdx := collection.SiblingIndex(initialPaths, originalFile)
 	if originalIdx < 0 {
 		t.Fatalf("expected to find original file in initial paths")
 	}

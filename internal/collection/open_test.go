@@ -81,7 +81,7 @@ func TestOpenCancellation(t *testing.T) {
 
 func TestSiblingIndexPrefersExactCase(t *testing.T) {
 	paths := []ImagePath{{Path: "ITEM.PNG"}, {Path: "item.png"}}
-	if got := siblingIndex(paths, "item.png"); got != 1 {
+	if got := SiblingIndex(paths, "item.png"); got != 1 {
 		t.Fatalf("selected %d", got)
 	}
 }

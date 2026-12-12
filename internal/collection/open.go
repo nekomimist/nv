@@ -16,6 +16,12 @@ type Selection struct {
 	Index int
 }
 
+// SingleImage reports whether the argument itself was the only image
+// collected. A directory named "book.jpg" can also contain just one image.
+func SingleImage(args []string, paths []ImagePath) bool {
+	return len(args) == 1 && len(paths) == 1 && paths[0].ArchivePath == "" && paths[0].Path == args[0]
+}
+
 // Open lists each argument in natural order and expands a single image
 // to its siblings. A newer open can interrupt a walk between entries.
 func Open(ctx context.Context, args []string) (Selection, error) {
@@ -36,7 +42,7 @@ func Open(ctx context.Context, args []string) (Selection, error) {
 		return Selection{}, errors.New("no supported images found")
 	}
 	page := Selection{Paths: paths}
-	if len(args) != 1 || len(paths) != 1 || paths[0].ArchivePath != "" || paths[0].Path != args[0] {
+	if !SingleImage(args, paths) {
 		return page, nil
 	}
 	nearby, err := siblings(ctx, args[0], NaturalOrder)
@@ -45,14 +51,17 @@ func Open(ctx context.Context, args []string) (Selection, error) {
 	}
 	// A file can be readable even when its containing directory is not.
 	if err == nil {
-		if i := siblingIndex(nearby, filepath.Clean(args[0])); i >= 0 {
+		if i := SiblingIndex(nearby, args[0]); i >= 0 {
 			return Selection{Paths: nearby, Index: i}, nil
 		}
 	}
 	return page, nil
 }
 
-func siblingIndex(paths []ImagePath, name string) int {
+// SiblingIndex matches only regular files from a Siblings listing. Check
+// file identity before accepting a case variant, including on Windows.
+func SiblingIndex(paths []ImagePath, name string) int {
+	name = filepath.Clean(name)
 	// Prefer exact names even in a case-sensitive Windows directory.
 	for i := range paths {
 		if paths[i].Path == name {

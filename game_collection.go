@@ -17,6 +17,11 @@ func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
 }
 
 func collectImagesFromSameDirectory(path string, sortMethod int) ([]ImagePath, error) {
+	// Directory entry order has always been lexical, unlike the stored
+	// order of an archive. Siblings now filters before applying this sort.
+	if sortMethod == SortEntryOrder {
+		sortMethod = SortSimple
+	}
 	return collection.Siblings(path, GetSortStrategy(sortMethod).SortInPlace)
 }
 
@@ -69,10 +74,6 @@ func (s CollectionSource) collect(sortMethod int) ([]ImagePath, error) {
 	}
 }
 
-func findImagePathIndex(paths []ImagePath, targetPath string) int {
-	return findPageIndex(paths, ImagePath{Path: targetPath})
-}
-
 func findPageIndex(paths []ImagePath, target ImagePath) int {
 	if target.Path == "" {
 		return -1
@@ -118,7 +119,7 @@ func (g *Game) reloadPathsForCurrentSource() bool {
 
 	targetIdx := findPageIndex(paths, current)
 	if targetIdx < 0 && g.collectionSource.Mode == CollectionSourceExpandedSingleDirectory {
-		targetIdx = findImagePathIndex(paths, g.collectionSource.ExpandedFilePath)
+		targetIdx = collection.SiblingIndex(paths, g.collectionSource.ExpandedFilePath)
 	}
 	if targetIdx < 0 {
 		targetIdx = 0
@@ -182,7 +183,7 @@ func (g *Game) expandToDirectoryAndJump() {
 		return
 	}
 
-	originalFileIndex := findImagePathIndex(newPaths, originalFilePath)
+	originalFileIndex := collection.SiblingIndex(newPaths, originalFilePath)
 
 	if originalFileIndex == -1 {
 		g.showOverlayMessage("Original file not found in directory")
@@ -256,7 +257,7 @@ func (g *Game) replaceCollectionFromArgs(args []string, paths []ImagePath) {
 	g.pageInputBuffer = ""
 
 	g.resetZoomToInitial()
-	initializeSingleFileMode(g, args)
+	initializeSingleFileMode(g, args, paths)
 	initializeBookModeForLaunch(g, paths)
 	g.calculateDisplayContent()
 	g.imageManager.StartPreload(g.idx, NavigationJump)

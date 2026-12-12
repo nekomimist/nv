@@ -10,6 +10,8 @@ import (
 	"os"
 
 	"github.com/hajimehoshi/ebiten/v2"
+
+	"nv/internal/collection"
 	"nv/navlogic"
 )
 
@@ -106,7 +108,7 @@ func newGameFromStartup(configResult ConfigLoadResult, configPath string, args [
 	g.renderer = NewRenderer(g)
 
 	applyStartupConfigWarning(g, configResult)
-	initializeSingleFileMode(g, args)
+	initializeSingleFileMode(g, args, paths)
 	initializeBookModeForLaunch(g, paths)
 	g.calculateDisplayContent()
 	imageManager.StartPreload(g.idx, NavigationForward)
@@ -126,8 +128,8 @@ func applyStartupConfigWarning(g *Game, configResult ConfigLoadResult) {
 	g.showOverlayMessage(fmt.Sprintf("Config %s: Using defaults", configResult.Status))
 }
 
-func initializeSingleFileMode(g *Game, args []string) {
-	if len(args) == 1 && isSupportedExt(args[0]) && !isArchiveExt(args[0]) {
+func initializeSingleFileMode(g *Game, args []string, paths []ImagePath) {
+	if collection.SingleImage(args, paths) {
 		g.launchSingleFile = args[0]
 		debugKV("startup", "single_file_mode_enabled", "path", args[0])
 	}
