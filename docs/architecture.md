@@ -343,9 +343,14 @@ When a pair is not suitable, the app falls back to single-image display.
 
 Book mode navigation is now heuristic rather than perfectly symmetric.
 
-- `NavigateNext` still advances by display unit from the current anchor
+- On a page draw the game records the page numbers of a complete spread.
+  `NavigateNextFrom` advances by two only when that spread starts at the
+  current anchor. A loading placeholder does not complete a spread. An
+  error card counts as a displayed page. A worker completion between draw
+  and input cannot change the step.
 - `NavigatePrevious` prioritizes the nearest not-yet-shown prior page, then
-  tries to pair it with the adjacent page if that pair is compatible
+  tries to pair it with the adjacent page if both source sizes are known
+  and compatible
 - this intentionally prioritizes "no skipped pages" and "no duplicate pages"
   over perfectly matching forward/backward grouping in odd-length runs
 - even-length runs of compatible pages between incompatible boundaries still

@@ -76,6 +76,9 @@ func TestGUI_NavigateNextKeepsSpreadBehavior(t *testing.T) {
 		currentLogicalH: 600,
 	}
 
+	g.calculateDisplayContent()
+	g.renderer = NewRenderer(g)
+	g.Draw(ebiten.NewImage(800, 600))
 	g.NavigateNext()
 
 	if g.idx != 2 {
@@ -1207,5 +1210,71 @@ func copyFileForTest(t *testing.T, src, dst string) {
 	}
 	if err := os.WriteFile(dst, data, 0o644); err != nil {
 		t.Fatalf("writing %s: %v", dst, err)
+	}
+}
+
+func TestGUI_NavigateNextUsesPresentedPages(t *testing.T) {
+	for _, rtl := range []bool{false, true} {
+		for _, tc := range []struct {
+			name string
+			want int
+		}{
+			{"neighbor finished", 1},
+			{"new plan not drawn", 1},
+			{"loading placeholder", 1},
+			{"failure card", 2},
+			{"pair split after draw", 2},
+			{"collection replaced", 1},
+			{"repeat before draw", 3},
+		} {
+			t.Run(fmt.Sprintf("%s/rtl=%v", tc.name, rtl), func(t *testing.T) {
+				img := testDisplayImage(40, 30)
+				m := &stubImageManager{paths: make([]ImagePath, 5), images: []DisplayImage{img, img, img, img, img}}
+				g := &Game{imageManager: m, bookMode: true, config: defaultConfig(), zoomState: NewZoomState(), currentLogicalW: 180, currentLogicalH: 120}
+				g.config.RightToLeft = rtl
+				g.config.BookMode = true
+				g.renderer = NewRenderer(g)
+				switch tc.name {
+				case "neighbor finished", "new plan not drawn":
+					m.images[0] = testDisplayImage(70, 100)
+					m.images[1] = nil
+				case "loading placeholder":
+					m.images[1] = createLoadingPlaceholder()
+				case "failure card":
+					m.images[1] = newFailedDisplayImage("broken", fmt.Errorf("invalid image"))
+				}
+				g.calculateDisplayContent()
+				g.Draw(ebiten.NewImage(180, 120))
+				switch tc.name {
+				case "neighbor finished":
+					m.images[1] = m.images[0]
+				case "new plan not drawn":
+					m.images[1] = m.images[0]
+					g.calculateDisplayContent()
+				case "pair split after draw":
+					m.images[1] = testDisplayImage(70, 100)
+					g.calculateDisplayContent()
+				case "collection replaced":
+					g.replaceCollectionFromArgs([]string{"a", "b"}, m.paths)
+					g.bookMode = true
+				case "repeat before draw":
+					g.NavigateNext()
+				}
+				g.NavigateNext()
+				if g.idx != tc.want {
+					t.Fatalf("advanced to %d, want %d", g.idx, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestGUI_NavigatePreviousUnknownPair(t *testing.T) {
+	img := testDisplayImage(40, 30)
+	m := &stubImageManager{paths: make([]ImagePath, 4), images: []DisplayImage{nil, nil, img, img}}
+	g := &Game{imageManager: m, idx: 2, bookMode: true, config: defaultConfig(), zoomState: NewZoomState()}
+	g.NavigatePrevious()
+	if g.idx != 1 || !g.tempSingleMode {
+		t.Fatalf("speculative previous pair skipped a page: %d, single=%v", g.idx, g.tempSingleMode)
 	}
 }

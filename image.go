@@ -880,10 +880,14 @@ func (m *DefaultImageManager) recordPreloadResult(preload bool, success bool) {
 	m.preloadManager.recordResult(success, len(m.preloadRequests))
 }
 
+// A provisional slot is not a page the reader has seen. Error cards, on
+// the other hand, are final results and can be navigated past.
+type loadingDisplayImage struct{ DisplayImage }
+
 func createLoadingPlaceholder() DisplayImage {
 	img := ebiten.NewImage(200, 150)
 	img.Fill(color.RGBA{45, 45, 45, 255})
-	return createDisplayImageFromEbitenImage(img)
+	return &loadingDisplayImage{createDisplayImageFromEbitenImage(img)}
 }
 
 // createDisplayImageFromEbitenImage wraps img as a single-tile DisplayImage

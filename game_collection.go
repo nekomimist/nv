@@ -92,7 +92,7 @@ func findImagePathIndex(paths []ImagePath, targetPath string) int {
 }
 
 func (g *Game) setCurrentIndex(targetIdx int) {
-	g.applyNavigationState(navlogic.SetCurrentIndex(g.navigationState(), targetIdx, g.pageMetricsAt))
+	g.applyNavigationState(navlogic.SetCurrentIndex(g.navigationState(), targetIdx, g.knownPageMetrics))
 }
 
 func (g *Game) reloadPathsForCurrentSource() bool {
@@ -111,6 +111,7 @@ func (g *Game) reloadPathsForCurrentSource() bool {
 	}
 
 	g.imageManager.SetPaths(paths)
+	g.presented = navlogic.DisplayPlan{}
 
 	targetIdx := findImagePathIndex(paths, currentPath)
 	if targetIdx < 0 && g.collectionSource.Mode == CollectionSourceExpandedSingleDirectory {
@@ -191,6 +192,7 @@ func (g *Game) expandToDirectoryAndJump() {
 	}
 
 	g.imageManager.SetPaths(newPaths)
+	g.presented = navlogic.DisplayPlan{}
 	g.collectionSource = newExpandedDirectorySource(originalFilePath)
 	g.idx = originalFileIndex
 	g.showOverlayMessage(fmt.Sprintf("Loaded %d images from directory", len(newPaths)))
@@ -232,6 +234,7 @@ func (g *Game) applyPendingOpenRequest(req pendingLaunchRequest) {
 
 func (g *Game) replaceCollectionFromArgs(args []string, paths []ImagePath) {
 	g.imageManager.ReopenPaths(paths)
+	g.presented = navlogic.DisplayPlan{}
 	g.collectionSource = newArgsCollectionSource(args)
 	g.launchSingleFile = ""
 	g.idx = 0

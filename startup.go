@@ -99,7 +99,6 @@ func newGameFromStartup(configResult ConfigLoadResult, configPath string, args [
 	// Publish the decode budget before the first preload is queued, so the
 	// very first pages are decoded at display size rather than in full.
 	imageManager.SetDecodeBudget(g.decodeBudgetForSlot(false))
-	imageManager.StartPreload(0, NavigationForward)
 
 	keybindingManager := NewKeybindingManager(config.Keybindings)
 	g.keybindingManager = keybindingManager
@@ -114,6 +113,7 @@ func newGameFromStartup(configResult ConfigLoadResult, configPath string, args [
 	initializeSingleFileMode(g, args)
 	initializeBookModeForLaunch(g, paths)
 	g.calculateDisplayContent()
+	imageManager.StartPreload(g.idx, NavigationForward)
 	return g
 }
 

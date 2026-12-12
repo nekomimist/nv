@@ -126,6 +126,17 @@ func SetCurrentIndex(state State, targetIdx int, lookup MetricsLookup) State {
 
 func NavigateNext(state State, lookup MetricsLookup, singleStep bool) (State, Boundary) {
 	state = normalizeState(state)
+	var plan DisplayPlan
+	if state.BookMode && !state.TempSingleMode && !singleStep && state.Index+1 < state.PageCount {
+		plan = PlanDisplay(state, lookup)
+	}
+	return NavigateNextFrom(state, plan, singleStep)
+}
+
+// NavigateNextFrom advances past the pages actually presented. The metrics
+// of a pending neighbor may have changed since the last frame.
+func NavigateNextFrom(state State, shown DisplayPlan, singleStep bool) (State, Boundary) {
+	state = normalizeState(state)
 	if state.Index+1 >= state.PageCount {
 		return state, BoundaryLastPage
 	}
@@ -137,8 +148,8 @@ func NavigateNext(state State, lookup MetricsLookup, singleStep bool) (State, Bo
 		return state, BoundaryNone
 	}
 
-	currentPlan := PlanDisplay(state, lookup)
-	if state.BookMode && !singleStep && currentPlan.ActualImages == 2 {
+	if state.BookMode && !singleStep && shown.ActualImages == 2 &&
+		minDisplayedIndex(shown) == state.Index && maxDisplayedIndex(shown) == state.Index+1 {
 		if state.Index+2 >= state.PageCount {
 			return state, BoundaryLastPage
 		}
@@ -162,24 +173,15 @@ func NavigatePrevious(state State, lookup MetricsLookup, singleStep bool) (State
 		return state, BoundaryFirstPage
 	}
 
-	if state.TempSingleMode && !state.BookMode {
-		if state.Index < 2 {
-			state.Index = 0
-		} else {
-			state.Index -= 2
-		}
+	if state.TempSingleMode {
 		state.TempSingleMode = false
 		state.BookMode = true
-		return state, BoundaryNone
 	}
 
 	if state.BookMode && !singleStep {
-		currentPlan := PlanDisplay(state, lookup)
-		prevPage := minDisplayedIndex(currentPlan) - 1
-		if prevPage < 0 {
-			return state, BoundaryFirstPage
-		}
-
+		// A previous pair must end immediately before the current anchor.
+		// Unknown candidate sizes select one page until they are known.
+		prevPage := state.Index - 1
 		prevPairAnchor := prevPage - 1
 		if prevPairAnchor >= 0 {
 			prevState := state

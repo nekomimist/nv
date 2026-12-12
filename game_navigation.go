@@ -23,9 +23,37 @@ func (g *Game) navigationState() navlogic.State {
 }
 
 func (g *Game) applyNavigationState(state navlogic.State) {
+	if state.Index != g.idx || state.BookMode != g.bookMode || state.TempSingleMode != g.tempSingleMode {
+		g.presented = navlogic.DisplayPlan{}
+	}
 	g.idx = state.Index
 	g.bookMode = state.BookMode
 	g.tempSingleMode = state.TempSingleMode
+}
+
+// Keep page numbers only. The renderer may already have released the
+// previous textures by the time a subsequent input reaches the game.
+func (g *Game) recordPresentation() {
+	g.presented = navlogic.DisplayPlan{}
+	c := g.displayContent
+	if c == nil || c.LeftImage == nil || c.RightImage == nil {
+		return
+	}
+	_, leftPending := c.LeftImage.(*loadingDisplayImage)
+	_, rightPending := c.RightImage.(*loadingDisplayImage)
+	if leftPending || rightPending {
+		return
+	}
+	g.presented = navlogic.DisplayPlan{
+		LeftIndex:    c.Metadata.LeftPage - 1,
+		RightIndex:   c.Metadata.RightPage - 1,
+		ActualImages: c.Metadata.ActualImages,
+	}
+}
+
+func (g *Game) knownPageMetrics(idx int) navlogic.PageMetrics {
+	size := g.imageManager.SourceSize(idx)
+	return navlogic.PageMetrics{Width: size.X, Height: size.Y}
 }
 
 func (g *Game) pageMetricsAt(idx int) navlogic.PageMetrics {
@@ -33,12 +61,12 @@ func (g *Game) pageMetricsAt(idx int) navlogic.PageMetrics {
 		return navlogic.PageMetrics{}
 	}
 
-	size := g.imageManager.SourceSize(idx)
-	if size.X == 0 {
+	metrics := g.knownPageMetrics(idx)
+	if metrics.Width == 0 {
 		// Plan a provisional page with the loading placeholder's proportions.
 		return navlogic.PageMetrics{Width: 4, Height: 3}
 	}
-	return navlogic.PageMetrics{Width: size.X, Height: size.Y}
+	return metrics
 }
 
 func (g *Game) displayImageAt(idx int, hint imgdecode.Hint) DisplayImage {
@@ -277,7 +305,7 @@ func (g *Game) processPageInput() {
 
 func (g *Game) jumpToPage(pageNum int) {
 	prevState := g.navigationState()
-	nextState, boundary := navlogic.JumpToPage(prevState, pageNum, g.pageMetricsAt)
+	nextState, boundary := navlogic.JumpToPage(prevState, pageNum, g.knownPageMetrics)
 	if boundary == navlogic.BoundaryPageNotFound {
 		g.showOverlayMessage(fmt.Sprintf("Page %d not found (1-%d)", pageNum, g.imageManager.GetPathsCount()))
 		debugKV("nav", "jump_to_page", "requested_page", pageNum, "boundary", boundary, "reason", "page_not_found")
@@ -285,9 +313,9 @@ func (g *Game) jumpToPage(pageNum int) {
 	}
 
 	g.applyNavigationState(nextState)
-	g.imageManager.StartPreload(g.idx, NavigationJump)
 	g.resetZoomToInitial()
 	g.calculateDisplayContent()
+	g.imageManager.StartPreload(g.idx, NavigationJump)
 	debugKV("nav", "jump_to_page",
 		"requested_page", pageNum,
 		"prev_idx", prevState.Index,
@@ -300,7 +328,7 @@ func (g *Game) jumpToPage(pageNum int) {
 
 func (g *Game) navigateNext(singleStep bool) {
 	prevState := g.navigationState()
-	nextState, boundary := navlogic.NavigateNext(prevState, g.pageMetricsAt, singleStep)
+	nextState, boundary := navlogic.NavigateNextFrom(prevState, g.presented, singleStep)
 	if boundary == navlogic.BoundaryLastPage {
 		debugKV("nav", "navigate_next", "single_step", singleStep, "prev_idx", prevState.Index, "boundary", boundary)
 		g.showOverlayMessage("Last page")
@@ -324,7 +352,7 @@ func (g *Game) navigateNext(singleStep bool) {
 
 func (g *Game) navigatePrevious(singleStep bool) {
 	prevState := g.navigationState()
-	nextState, boundary := navlogic.NavigatePrevious(prevState, g.pageMetricsAt, singleStep)
+	nextState, boundary := navlogic.NavigatePrevious(prevState, g.knownPageMetrics, singleStep)
 	if boundary == navlogic.BoundaryFirstPage {
 		debugKV("nav", "navigate_previous", "single_step", singleStep, "prev_idx", prevState.Index, "boundary", boundary)
 		g.showOverlayMessage("First page")

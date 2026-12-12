@@ -370,10 +370,11 @@ func TestNavigateNextAndPrevious(t *testing.T) {
 	}
 
 	state, boundary = NavigatePrevious(State{
-		Index:          4,
-		PageCount:      len(metrics),
-		BookMode:       false,
-		TempSingleMode: true,
+		Index:                4,
+		PageCount:            len(metrics),
+		BookMode:             false,
+		TempSingleMode:       true,
+		AspectRatioThreshold: 1.5,
 	}, lookup, false)
 	if boundary != BoundaryNone || state.Index != 2 || !state.BookMode || state.TempSingleMode {
 		t.Fatalf("expected temp-single previous to restore book spread, got boundary=%v state=%+v", boundary, state)
@@ -747,6 +748,31 @@ func TestNavigationTraversalCoversEachPageExactlyOncePerDirection(t *testing.T) 
 					lastState := verifyForwardCoverage(t, kinds, rightToLeft)
 					verifyBackwardCoverage(t, kinds, lastState)
 				})
+			}
+		})
+	}
+}
+
+func TestNavigateNextFrom(t *testing.T) {
+	state := State{Index: 2, PageCount: 6, BookMode: true}
+	for _, tc := range []struct {
+		name   string
+		pair   DisplayPlan
+		single bool
+		want   int
+	}{
+		{"before first draw", DisplayPlan{}, false, 3},
+		{"single", DisplayPlan{LeftIndex: 2, RightIndex: -1, ActualImages: 1}, false, 3},
+		{"pair", DisplayPlan{LeftIndex: 2, RightIndex: 3, ActualImages: 2}, false, 4},
+		{"RTL pair", DisplayPlan{LeftIndex: 3, RightIndex: 2, ActualImages: 2}, false, 4},
+		{"forced single step", DisplayPlan{LeftIndex: 3, RightIndex: 2, ActualImages: 2}, true, 3},
+		{"stale pair", DisplayPlan{LeftIndex: 0, RightIndex: 1, ActualImages: 2}, false, 3},
+		{"wrong neighbor", DisplayPlan{LeftIndex: 2, RightIndex: 4, ActualImages: 2}, false, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, boundary := NavigateNextFrom(state, tc.pair, tc.single)
+			if got.Index != tc.want || boundary != BoundaryNone {
+				t.Fatalf("got %v %d", got, boundary)
 			}
 		})
 	}

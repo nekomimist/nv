@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"time"
+
+	"nv/navlogic"
 )
 
 const (
@@ -41,6 +43,7 @@ type Game struct {
 
 	// Display content state (what should be rendered)
 	displayContent *DisplayContent
+	presented      navlogic.DisplayPlan
 
 	// Zoom and pan state
 	zoomState              *ZoomState

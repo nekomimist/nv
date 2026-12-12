@@ -83,6 +83,9 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	} else {
 		g.renderer.Draw(screen)
 	}
+	if !g.showSettings {
+		g.recordPresentation()
+	}
 	g.renderer.lastSnapshot = currentSnapshot
 	g.renderer.hasSnapshot = true
 	if debugMode {
