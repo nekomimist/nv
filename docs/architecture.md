@@ -107,7 +107,9 @@ dimensions. The file read or archive extraction still takes place. A GIF
 needs the actual first frame because its canvas can be larger than that frame.
 Leaving book mode or marking a spread keeps the first page in reading
 order on the surface without fetching it again. Refinement and device
-recovery preserve an existing single page.
+recovery preserve an existing single page. A zoom-out or resize that
+returns within the resident resolution retires a pending refinement,
+including a completed result still waiting for the next UI event.
 
 Each loader worker owns its archive handles. The loader coalesces pending
 work and checks demand again between reading and decoding. A running

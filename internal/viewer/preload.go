@@ -87,20 +87,6 @@ func (l *Loader) startPreload(decode decodeFunc, closeCache func()) {
 	})
 }
 
-// A completed view can change without a foreground load. Retire its old
-// prediction and publish the new anchor and learning snapshot together.
-func (l *Loader) retain(req Request) {
-	if l.plans == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.current = &ticket{Request: req, paths: l.paths, generation: l.current.generation}
-	if l.flight != nil {
-		l.flight.owner = nil
-	}
-}
-
 // Called by the UI after a successful presentation, including any
 // resolution refinement. Only the UI reads its page boundary history.
 func (l *Loader) preload(backward, spread bool, singles map[int]bool) {

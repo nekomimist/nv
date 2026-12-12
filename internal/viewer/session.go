@@ -502,6 +502,14 @@ func (a *Session) draw() error {
 	if err := a.window.Draw(p, a.rotation, size, a.left, a.right); err != nil {
 		return err
 	}
+	if a.pending == refineView && a.displayed == a.index && a.left.X > 0 && p.Scale <= a.resolution()+1e-9 {
+		// A zoom-out or resize made the resident preview sufficient
+		// again. Do not replace it with stale pixels or an error.
+		a.pending, a.hint = idle, a.residentHint
+		a.loader.retain(Request{Index: a.index, Book: a.book, pair: a.pair, Hint: a.hint, learned: a.learned})
+		a.window.Title(a.label())
+		a.preload()
+	}
 	if a.pending != idle || a.left.X == 0 {
 		return nil
 	}

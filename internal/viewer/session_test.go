@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 
@@ -306,6 +307,62 @@ func TestSurfaceLossAfterPresentation(t *testing.T) {
 				synctest.Wait()
 				if a.displayed != want || a.pending != idle || len(w.ready) != 0 {
 					t.Fatalf("displayed %d, pending %v, ready %d", a.displayed, a.pending, len(w.ready))
+				}
+			})
+		})
+	}
+}
+
+func TestReturnToFitDuringRefinement(t *testing.T) {
+	for _, mode := range []string{"reading", "completed", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				resume := make(chan struct{})
+				release := sync.OnceFunc(func() { close(resume) })
+				var fullReads int
+				var staleWanted bool
+				a := testSession(w, func(_ pageRef, h imgdecode.Hint, _ imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+					edge := 16
+					if h.MaxWidth == 0 {
+						fullReads++
+						if fullReads == 1 {
+							switch mode {
+							case "reading":
+								<-resume
+								staleWanted = wanted()
+							case "failed":
+								return Frame{}, errors.New("obsolete failure")
+							}
+						}
+						edge = 32
+					}
+					return Frame{Pixels: image.NewRGBA(image.Rect(0, 0, edge, edge)),
+						Info: imgdecode.Info{SourceWidth: 32, SourceHeight: 32}}, nil
+				})
+				defer a.Close()
+				defer release()
+				receiveView(t, a, w)
+				preview := w.slots
+				a.ActualSize()
+				synctest.Wait()
+				a.Fit()
+				release()
+				synctest.Wait()
+				// A wake may already have been posted by the old request.
+				for len(w.ready) != 0 {
+					<-w.ready
+					a.Receive()
+				}
+				if !a.showingCurrent() || a.hint != a.residentHint || w.slots != preview || w.uploads != 2 ||
+					w.title != a.label() || staleWanted || (mode == "reading" && fullReads != 1) {
+					t.Fatalf("reads %d, obsolete page wanted=%t, uploads=%d, pending=%d, title=%q",
+						fullReads, staleWanted, w.uploads, a.pending, w.title)
+				}
+				a.ActualSize()
+				receiveView(t, a, w)
+				if a.resolution() != 1 || w.uploads != 4 {
+					t.Fatal("subsequent zoom did not request both pages again")
 				}
 			})
 		})

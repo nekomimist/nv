@@ -152,6 +152,19 @@ func (l *Loader) Request(req Request) {
 	l.request(req, nil)
 }
 
+// Keep the surface without scheduling a load. A previous refinement may
+// still be waiting on a prediction or have posted a completion already.
+func (l *Loader) retain(req Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.current = &ticket{Request: req, paths: l.paths, generation: l.current.generation}
+	l.result = nil
+	if l.flight != nil {
+		l.flight.owner = nil
+		l.changed.Broadcast()
+	}
+}
+
 func (l *Loader) request(req Request, replacement []collection.ImagePath) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
