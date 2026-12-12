@@ -196,8 +196,9 @@ displayed.
 In book mode, fit uses the space each page occupies in the spread. The
 preview can check both headers before decoding JPEG, PNG or WebP files
 on disk or in ZIP archives. It can decode two pages concurrently when
-both inputs fit in 8 MiB together and each page needs at most 32 MiB
-of full-size RGBA. Leaving book mode keeps the first page visible
+each needs at most 32 MiB of full-size RGBA. The input limit for this
+optimization is 8 MiB per page for a JPEG pair and 8 MiB combined for
+other pairs. Leaving book mode keeps the first page visible
 while a higher-resolution copy loads if needed.
 
 For decoded pages of 128 MiB or more, the preview can keep the current
@@ -208,7 +209,8 @@ full decoded buffer per visible page, even with the cache disabled. Use
 retention to the cache.
 
 Each image worker can keep up to 8 MiB for encoded input, separate from
-the pixel cache. Two pages share this input budget in book mode.
+the pixel cache. Two pages share this input budget in book mode. An
+extra buffer of up to 8 MiB can be reused until garbage collection.
 The regular viewer has one worker. The preview can use
 two with preloading enabled. Both viewers use libdeflate to check stored
 ZIP entries and expand DEFLATE entries when the output is at least 64 KiB

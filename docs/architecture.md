@@ -188,8 +188,9 @@ single-page target. Manual zoom already specifies per-page requirements.
 The foreground worker can decode a compatible pair concurrently when
 both inputs are already staged, no preload is in flight and GOMAXPROCS
 is at least two. Each page must have at least one million pixels and
-fit in 32 MiB of full-resolution RGBA. The encoded inputs together must
-fit in 8 MiB. PNG filtered rows for the pair must fit the 32 MiB scratch
+fit in 32 MiB of full-resolution RGBA. Two JPEG inputs can each use up to
+8 MiB. Other pairs must fit in 8 MiB combined. Both signatures and source
+dimensions are checked. PNG filtered rows for the pair must fit the 32 MiB scratch
 budget, including one filter byte per row. The extra goroutine receives
 only its own borrowed bytes. No archive handle is shared between codecs.
 Even on cancellation or failure, the foreground worker joins both decodes
@@ -420,7 +421,10 @@ backward read. A name-only request (number zero) scans for the first
 match. This keeps duplicate names distinct through sorting, preloading
 and caching. The Win32 session indexes its immutable list directly.
 
-Each `ArchiveCache` can retain up to 8 MiB of reusable input buffers in total.
+Each `ArchiveCache` holds up to 8 MiB of reusable input buffers strongly.
+If a second buffer of at most 8 MiB would exceed the limit, the worker
+keeps only a weak reference to its storage for the next spread. This
+spare never satisfies a request without a fresh read.
 A decoder using `BorrowImage` or `BorrowAhead` must consume the bytes before
 the next borrow or `CloseAll`. The foreground worker can call `PreserveInput`
 to keep the first page valid through one more borrow when planning a spread.

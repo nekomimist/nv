@@ -135,6 +135,30 @@ JPEG では 2 枚分の入力を保持し、ヘッダーも先に調べる。通
 
 PNG の同時展開はピークコミットが約 16 MiB 増えた。作業領域を 1 本しか再利用できない試作では 15.27 MiB/組を割り当てた。6d57d04 で再利用する容量の上限を据え置き、用途ごとに最大 2 本を保持できるようにした。無効になった要求を取り消しても、開始済みの 2 枚分の CPU 時間は残り得る。
 
+### 既定のウィンドウでの見開き表示
+
+Windows x64 の非表示ウィンドウ（クライアント 1078×744）で、合成画像 4 枚を見開きで往復した。`BenchmarkWindowSpread` を 3 つの版で各 8 回 × 5 組、起動順を変えて比較した。画素キャッシュと先読みを止めて両方向を一度開き、以降の移動要求からワーカーの通知、2 枚の転送、Direct2D の EndDraw までを計測した。ディスプレイへの提示は含まない。
+
+| 入力 | 607c365 | 98d0ff8（表示面積で縮小） | b3f7e55（条件付きで並列） | 転送対象の変化 |
+|---|---:|---:|---:|---:|
+| JPEG 2048² | 83.32 ms | 83.20 ms | 42.70 ms | 8 → 8 MiB |
+| JPEG 2304² | 101.05 ms | 89.57 ms | 90.61 ms | 10.125 → 2.53 MiB |
+| PNG 2304² | 37.52 ms | 34.38 ms | 25.00 ms | 10.125 → 2.53 MiB |
+
+幅 1078 では、2048² のページを 1/4 にすると見開きの片側に必要な約 538 画素に届かない。幅 1024 のローダー測定とは選ばれる解像度が異なり、ここでの JPEG 2048² の時間差は主に同時展開で生じた。2304² なら 1/4 の 576 画素で足りる。
+
+一方、JPEG 2304² の入力は 1 枚 4.048 MiB で、2 枚合計が 8 MiB をわずかに超えた。従来は同時展開を見送り、入力の片方も毎回確保し直していた。140838c で予算を超える予備領域を弱参照で再利用し、1f84e87 で **JPEG 同士の並列判定だけは 1 枚 8 MiB まで**にした。2 枚の入力を直接デコーダーへ渡せる。ほかの組み合わせと先読みの上限は維持した。
+
+この JPEG を同じ測定コードで b3f7e55 と 1f84e87 に渡し、条件ごとに新規プロセスで各 12 回 × 5 組、前後を交互に再測定した。上 2 行は 1024×768 のローダーのみ、最後の行は既定のウィンドウでの描画まで。いずれも転送対象は 2.53 MiB だった。
+
+| 範囲 | 時間（ms） | Go 割り当て（MiB/組） | ピークコミット（MiB） |
+|---|---:|---:|---:|
+| x64 ローダー | 84.83 → 43.47 | 6.95 → 4.25 | 112.1 → 110.9 |
+| ARM64 ローダー | 322.60 → 162.49 | 6.95 → 4.25 | 114.3 → 108.2 |
+| x64 描画まで | 89.58 → 49.99 | 6.62 → 3.92 | 未測定 |
+
+弱参照だけを入れた中間測定では、x64 の描画までの割り当てが 6.62 → 3.92 MiB、時間が 90.28 → 90.99 ms だった。再利用は確保量を減らし、並列展開は待ち時間を減らした。GC の時期や画像の圧縮率で割り当て量は変わる。
+
 ## 3. モアレ、等倍、鮮明さ
 
 ### GPU 縮小
@@ -379,7 +403,7 @@ Windows x64 の `BenchmarkSpreadCandidate` で、必須ページを 128×256（�
 
 ### 入力バッファと ZIP
 
-両版でワーカーごとに入力領域を合計 8 MiB まで保持する。Win32 版の見開きはこの枠を 2 枚で共有する。通常版では最大 8 MiB、Win32 版で先読みも使うと最大 16 MiB が画素キャッシュの予算に加わる。大きな入力はその回だけ確保する。直前と同一の書庫・ファイル識別子・サイズ・更新時刻・項目番号・項目名なら、前景処理は読み込んだ内容も再利用できる。見開きに採用しなかったページを次に開く際、ソリッド RAR の先頭まで戻らずに済む。通常ファイルは毎回読み直す。
+両版でワーカーごとに入力領域を合計 8 MiB まで強参照で保持する。Win32 版の見開きはこの枠を 2 枚で共有し、収まらない場合は 8 MiB 以下の予備領域を 1 本だけ GC まで再利用できる。通常版では最大 8 MiB、Win32 版で先読みも使うと最大 16 MiB が画素キャッシュの予算に加わる。使用中の入力と弱参照の領域は別に必要になる。直前と同一の書庫・ファイル識別子・サイズ・更新時刻・項目番号・項目名なら、前景処理は読み込んだ内容も再利用できる。見開きに採用しなかったページを次に開く際、ソリッド RAR の先頭まで戻らずに済む。通常ファイルは毎回読み直す。
 
 `BenchmarkImageInput` は 2 MiB の 2 件を交互に 31 回 × 5 組読む。初回確保後の定常状態で、ファイルを開く処理や書庫の差し替え確認を含む。a1c3be6 の同じ実行ファイルで毎回独立した領域を返す場合と、次の読み込みまで借りる場合を比較した。
 
@@ -515,7 +539,7 @@ go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 /tmp/nv-pages.exe -test.run '^$' -test.bench '^BenchmarkSpreadCandidate$' -test.benchmem -test.benchtime=8x -test.count=5
 /tmp/nv-pages.exe -test.run '^Test(PNG|SpreadFit|FitPage)' -test.bench '^Benchmark(BookFit|SpreadCache)$' -test.benchmem -test.benchtime=8x -test.count=5
 for trial in 1 2 3 4 5; do
-  for kind in JPEG PNG; do
+  for kind in JPEG PNG JPEG2304; do
     /tmp/nv-pages.exe -test.run '^$' -test.bench "^BenchmarkSpreadWorkingSet$/^${kind}$" -test.benchtime=12x
   done
 done
@@ -546,6 +570,8 @@ go test -c -o /tmp/nv-launch.exe ./internal/launch
 /tmp/nv-d2d.exe -test.run '^Test(PreviewForward|WindowForward|WindowDropAndOpen)$' -test.count=5
 /tmp/nv-d2d.exe -test.bench 'Benchmark(Direct2DUpload|WindowRevisit)' -test.benchmem -test.benchtime=15x -test.count=3
 /tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkClientSize$' -test.benchmem -test.benchtime=400ms -test.count=5
+/tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkWindowSpread$' -test.benchtime=8x -test.count=5
+/tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkWindowSpread$/^JPEG-2304$' -test.benchtime=12x
 # ローカルの巨大 JPEG XL を等倍に切り替える。比較は毎回別プロセスで行う。
 (
   cd cmd/nvwin || exit 1
