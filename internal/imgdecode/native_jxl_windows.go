@@ -18,6 +18,21 @@ import (
 	"runtime"
 )
 
+// JPEG XL reconstructs the original samples even when NV discards the
+// full-size output. Keep the input canvas limit in effect at all scales.
+func jxlDivisor(w, h int, hint Hint) int {
+	if w*h < 1_000_000 {
+		return 1
+	}
+	minW, minH := ContainTarget(w, h, hint)
+	for _, d := range [...]int{16, 8, 4, 2} {
+		if (w+d-1)/d >= minW && (h+d-1)/d >= minH {
+			return d
+		}
+	}
+	return 1
+}
+
 func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
 	var pin runtime.Pinner
 	pin.Pin(&data[0])
@@ -36,10 +51,15 @@ func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, err
 	}
 
-	rect := image.Rect(0, 0, w, h)
+	divisor := jxlDivisor(w, h, hint)
+	rect := image.Rect(0, 0, (w+divisor-1)/divisor, (h+divisor-1)/divisor)
 	var img image.Image
 	var pixels []byte
 	switch {
+	case divisor > 1:
+		// The row callback averages premultiplied colors for display.
+		im := image.NewRGBA(rect)
+		img, pixels = im, im.Pix
 	case frame.gray != 0 && frame.deep != 0:
 		im := image.NewGray16(rect)
 		img, pixels = im, im.Pix
@@ -59,8 +79,11 @@ func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
 	}
 	pin.Pin(&pixels[0])
 	threads := min(16, runtime.GOMAXPROCS(0), max(1, w*h/(512*512)))
-	if C.nv_jxl_copy(frame.source, C.size_t(threads), (*C.uint8_t)(&pixels[0]), C.size_t(len(pixels))) == 0 {
+	if C.nv_jxl_copy(frame.source, C.size_t(threads), C.size_t(divisor), (*C.uint8_t)(&pixels[0]), C.size_t(len(pixels))) == 0 {
 		return nil, Info{}, fmt.Errorf("decoding JPEG XL frame %dx%d", w, h)
 	}
-	return img, infoFromImage(img), nil
+	return img, Info{
+		Width: rect.Dx(), Height: rect.Dy(), SourceWidth: w, SourceHeight: h,
+		Reduced: divisor > 1,
+	}, nil
 }

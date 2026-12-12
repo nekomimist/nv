@@ -106,16 +106,8 @@ func TestDecodeBytesInvalid(t *testing.T) {
 	}
 }
 
-// TestDecodeBytesScaledIgnoresHintOutsideNativeJPEG covers every decode path
-// that Stage 2a leaves untouched: a zero Hint (full-resolution passthrough)
-// and formats without scaled-decode support (PNG and JPEG XL, whose Go
-// decoders must ignore the hint) -- including a PNG large enough to cross
-// nativePNGMinPixels. This also exercises the native PNG decoder's Info
-// reporting on native_decode builds, not only the registered Go decoder used
-// by the small cases and by non-native builds. Every case must report
-// Info.Reduced == false with Width/Height == SourceWidth/SourceHeight == the
-// image's real dimensions, regardless of which decoder actually served it.
-func TestDecodeBytesScaledIgnoresHintOutsideNativeJPEG(t *testing.T) {
+// PNG and small JPEG XL images stay full-size across builds, even with a hint.
+func TestDecodeBytesScaledFullResolution(t *testing.T) {
 	pngSmall := encodeTestPNG(t, 24, 18)
 	pngAtNativeGate := encodeTestPNG(t, 1024, 1024) // >= nativePNGMinPixels
 	jxlSmall := encodeTestJXL(t, image.NewNRGBA(image.Rect(0, 0, 24, 18)))
@@ -191,7 +183,7 @@ func TestDecodeLargeJXLFixture(t *testing.T) {
 		t.Fatalf("stat fixture: %v", err)
 	}
 
-	img, info, err := DecodeFileScaled(path, Hint{MaxWidth: 1_000, MaxHeight: 1_000})
+	img, info, err := DecodeFileScaled(path, Hint{})
 	if err != nil {
 		t.Fatalf("DecodeFileScaled failed: %v", err)
 	}
@@ -340,7 +332,7 @@ func encodeTestPNG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
-func encodeTestJXL(t *testing.T, src image.Image) []byte {
+func encodeTestJXL(t testing.TB, src image.Image) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := jpegxl.Encode(&buf, src, jpegxl.EncodeOptions{Lossless: true, Effort: 1, Threads: 1}); err != nil {
