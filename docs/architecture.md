@@ -183,7 +183,7 @@ The application startup path in `startup.go` is:
    instance owns it, forward the open request to that instance and exit.
 4. In the primary instance, collect image paths from files, directories, or archives.
 5. Create `ImageManager` with cache and preload settings, then create `Game`.
-6. Set up keyboard and mouse bindings, `InputHandler`, `Renderer`, and `UIController`.
+6. Set up keyboard and mouse bindings, `InputHandler` and `Renderer`.
 7. Apply the initial display state, connect the single-instance bridge to
    the game, and configure the window.
 8. Run `ebiten.RunGame`.
@@ -442,6 +442,12 @@ Save; Cancel restores the configured size. Retained UI text is clamped to
 unusable.
 
 ### Rendering optimization
+
+`Game.updateUI` runs after processing completed loads. It creates the
+`UIController` on the first Help, Settings or image-error screen. Closing
+a panel still processes focus and pending input. Once hidden, the retained
+widgets skip EbitenUI's per-tick keyboard polling. The renderer loads its
+own font on first use of a text overlay.
 
 The app skips redraws when no relevant state changed. Retained UI requests
 frames for pointer, wheel, keyboard and state changes; numeric text editing

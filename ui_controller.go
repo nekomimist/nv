@@ -199,6 +199,11 @@ func (c *UIController) Update() {
 	if c == nil || c.ui == nil {
 		return
 	}
+	// An invisible EbitenUI tree would still poll every key each tick.
+	// Process the closing transition to release focus and deferred events.
+	if !c.lastHelpVisible && !c.lastSettingsVisible && !c.hasVisibleUI() {
+		return
+	}
 	c.syncModalState()
 	c.captureUIInputActivity()
 	c.ui.Update()
@@ -250,7 +255,7 @@ func (c *UIController) hasVisibleUI() bool {
 	if c == nil || c.game == nil {
 		return false
 	}
-	if c.game.showHelp || c.game.showSettings || c.displayHasFailure() {
+	if c.game.needsWidgets() {
 		return true
 	}
 	for _, window := range c.errorWindows {
@@ -314,7 +319,7 @@ func (c *UIController) syncModalState() {
 	if c.game.showHelp != c.lastHelpVisible {
 		c.redrawRequested = true
 		if c.game.showHelp {
-			width := c.game.currentLogicalW
+			width := c.game.deviceViewport().X
 			if width <= 0 {
 				width = defaultWidth
 			}
@@ -1287,14 +1292,17 @@ func setSettingBoolValue(cfg *Config, name string, value bool) {
 	}
 }
 
-func (c *UIController) displayHasFailure() bool {
-	if c == nil || c.game == nil || c.game.displayContent == nil {
-		return false
-	}
-	if _, ok := displayImageFailure(c.game.displayContent.LeftImage); ok {
+func (g *Game) needsWidgets() bool {
+	if g.showHelp || g.showSettings {
 		return true
 	}
-	_, ok := displayImageFailure(c.game.displayContent.RightImage)
+	if g.displayContent == nil {
+		return false
+	}
+	if _, ok := displayImageFailure(g.displayContent.LeftImage); ok {
+		return true
+	}
+	_, ok := displayImageFailure(g.displayContent.RightImage)
 	return ok
 }
 

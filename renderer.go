@@ -27,24 +27,26 @@ var (
 
 // Renderer handles all drawing operations
 type Renderer struct {
-	renderState    RenderState
-	helpFontSource *text.GoTextFaceSource
-	lastSnapshot   RenderStateSnapshot // Previous frame's state for comparison
-	hasSnapshot    bool                // Whether lastSnapshot holds a valid snapshot
+	renderState  RenderState
+	overlayFont  *text.GoTextFaceSource
+	lastSnapshot RenderStateSnapshot // Previous frame's state for comparison
+	hasSnapshot  bool                // Whether lastSnapshot holds a valid snapshot
 }
 
-// NewRenderer creates a new Renderer
 func NewRenderer(renderState RenderState) *Renderer {
-	// Initialize font source with lightweight goregular
-	s, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
-	if err != nil {
-		fatalKV("renderer", "font_init_failed", "error", err)
-	}
+	return &Renderer{renderState: renderState}
+}
 
-	return &Renderer{
-		renderState:    renderState,
-		helpFontSource: s,
+// Parse the embedded font only when a HUD element actually needs text.
+func (r *Renderer) fontSource() *text.GoTextFaceSource {
+	if r.overlayFont == nil {
+		s, err := text.NewGoTextFaceSource(bytes.NewReader(goregular.TTF))
+		if err != nil {
+			fatalKV("renderer", "font_init_failed", "error", err)
+		}
+		r.overlayFont = s
 	}
+	return r.overlayFont
 }
 
 func (r *Renderer) Draw(screen *ebiten.Image) {
@@ -93,13 +95,13 @@ func (r *Renderer) drawPageInputOverlay(screen *ebiten.Image) {
 
 	// Create font for page input
 	inputFont := &text.GoTextFace{
-		Source: r.helpFontSource,
+		Source: r.fontSource(),
 		Size:   r.renderState.GetFontSize(),
 	}
 
 	// Create smaller font for range display
 	rangeFont := &text.GoTextFace{
-		Source: r.helpFontSource,
+		Source: r.fontSource(),
 		Size:   r.renderState.GetFontSize() * 0.8,
 	}
 
@@ -139,7 +141,7 @@ func (r *Renderer) drawPageInputOverlay(screen *ebiten.Image) {
 func (r *Renderer) drawInfoDisplay(screen *ebiten.Image) {
 	// Create font for info display (same size as help text)
 	infoFont := &text.GoTextFace{
-		Source: r.helpFontSource,
+		Source: r.fontSource(),
 		Size:   r.renderState.GetFontSize(),
 	}
 
@@ -170,7 +172,7 @@ func (r *Renderer) drawInfoDisplay(screen *ebiten.Image) {
 func (r *Renderer) drawOverlayMessage(screen *ebiten.Image) {
 	// Create font for overlay message
 	messageFont := &text.GoTextFace{
-		Source: r.helpFontSource,
+		Source: r.fontSource(),
 		Size:   r.renderState.GetFontSize(),
 	}
 

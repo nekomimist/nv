@@ -20,10 +20,6 @@ func (g *Game) Update() error {
 		g.wasInputHandled = g.inputHandler.HandleInput()
 	}
 
-	if g.uiController != nil {
-		g.uiController.Update()
-	}
-
 	if g.overlayMessage != "" && time.Since(g.overlayMessageTime) >= overlayMessageDuration {
 		g.overlayMessage = ""
 		g.overlayMessageTime = time.Time{}
@@ -40,7 +36,20 @@ func (g *Game) Update() error {
 		return ebiten.Termination
 	}
 
+	g.updateUI()
 	return nil
+}
+
+// Most sessions only need the image renderer and its lightweight overlays.
+// Check after the async refresh so a failed decode gets its card immediately.
+func (g *Game) updateUI() {
+	if g.uiController == nil {
+		if !g.needsWidgets() {
+			return
+		}
+		g.uiController = NewUIController(g)
+	}
+	g.uiController.Update()
 }
 
 func (g *Game) Draw(screen *ebiten.Image) {

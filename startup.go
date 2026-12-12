@@ -104,7 +104,6 @@ func newGameFromStartup(configResult ConfigLoadResult, configPath string, args [
 	g.mousebindingManager = mousebindingManager
 	g.inputHandler = NewInputHandler(g, g, keybindingManager, mousebindingManager)
 	g.renderer = NewRenderer(g)
-	g.uiController = NewUIController(g)
 
 	applyStartupConfigWarning(g, configResult)
 	initializeSingleFileMode(g, args)
