@@ -1,6 +1,9 @@
 #pragma once
 
 #include <emmintrin.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
 
 // Two RGBA pixels in 16-bit lanes. Replicate each alpha, then multiply
 // the alpha lanes by 255 so the same rounding preserves their values.
@@ -63,5 +66,67 @@ static void nv_png_rgba_blocks(const unsigned char *src, size_t stride, size_t w
         __m128i lo = nv_png_averages(p, stride, d);
         __m128i hi = nv_png_averages(p + 8 * d, stride, d);
         _mm_storeu_si128((__m128i *)out, _mm_packus_epi16(lo, hi));
+    }
+}
+
+// For RGB, a 16-byte boundary splits a pixel. Bring over the last
+// three samples, then double the distance after each prefix-sum step.
+static inline void nv_png_sub_rgb(unsigned char *row, size_t bytes) {
+    __m128i prev = _mm_setzero_si128();
+    size_t i = 0;
+    for (; bytes - i >= 16; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(row + i));
+        v = _mm_add_epi8(v, _mm_srli_si128(prev, 13));
+        v = _mm_add_epi8(v, _mm_slli_si128(v, 3));
+        v = _mm_add_epi8(v, _mm_slli_si128(v, 6));
+        v = _mm_add_epi8(v, _mm_slli_si128(v, 12));
+        _mm_storeu_si128((__m128i *)(row + i), v);
+        prev = v;
+    }
+    if (i == 0)
+        i = 3;
+    for (; i < bytes; ++i)
+        row[i] += row[i - 3];
+}
+
+// Read up to four packed components. At the end of a GA or RGB row
+// only the last pixel's two or three bytes remain valid.
+static inline __m128i nv_png_unpack(const unsigned char *p, size_t available, unsigned channels) {
+    uint32_t v = 0;
+    if (available >= 4)
+        memcpy(&v, p, 4);
+    else
+        memcpy(&v, p, channels);
+    return _mm_unpacklo_epi8(_mm_cvtsi32_si128((int)v), _mm_setzero_si128());
+}
+
+static inline __m128i nv_png_choose(__m128i test, __m128i then_value, __m128i else_value) {
+    return _mm_or_si128(_mm_and_si128(test, then_value), _mm_andnot_si128(test, else_value));
+}
+
+// Use the same Paeth thresholds as nv_png_paeth. Four independent
+// 16-bit lanes cover the intermediate range (-510..765). Only the
+// components belonging to the current pixel are written back.
+static inline __attribute__((always_inline)) void nv_png_predict_color(
+        unsigned char *restrict row, const unsigned char *restrict prev,
+        size_t bytes, unsigned channels, unsigned filter) {
+    __m128i a = _mm_setzero_si128(), c = _mm_setzero_si128();
+    for (size_t i = 0; i < bytes; i += channels) {
+        __m128i b = nv_png_unpack(prev + i, bytes - i, channels);
+        __m128i sum = _mm_add_epi16(a, b);
+        __m128i predictor;
+        if (filter == 3) {
+            predictor = _mm_srli_epi16(sum, 1);
+        } else {
+            __m128i lo = _mm_min_epi16(a, b);
+            __m128i hi = _mm_max_epi16(a, b);
+            __m128i t = _mm_sub_epi16(_mm_add_epi16(_mm_add_epi16(c, c), c), sum);
+            __m128i v = nv_png_choose(_mm_cmpgt_epi16(hi, t), c, lo);
+            predictor = nv_png_choose(_mm_cmpgt_epi16(t, lo), v, hi);
+        }
+        a = _mm_add_epi8(predictor, nv_png_unpack(row + i, bytes - i, channels));
+        c = b;
+        uint32_t rgba = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(a, a));
+        memcpy(row + i, &rgba, channels);
     }
 }

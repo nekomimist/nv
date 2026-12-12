@@ -16,9 +16,8 @@ package imgdecode
 #include <libdeflate.h>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include "png_neon.h"
-#elif defined(__SSE2__)
-#include "png_sse2.h"
 #endif
+#include "png_unfilter.h"
 
 // Reads and writes may overlap. Read ahead of the write cursor, including
 // within a pixel when a 1-byte filter gap separates the two cursors.
@@ -216,44 +215,8 @@ static int nv_png_fastpath_decode(
 		unsigned char filter = filter_byte[0];
 		unsigned char *cur = filter_byte + 1;
 
-		switch (filter) {
-		case 0: // None
-			break;
-		case 1: // Sub
-			for (size_t x = 0; x < row_bytes; x++) {
-				unsigned char a = (x >= (size_t)channels) ? cur[x - channels] : 0;
-				cur[x] = (unsigned char)(cur[x] + a);
-			}
-			break;
-		case 2: // Up
-			for (size_t x = 0; x < row_bytes; x++) {
-				unsigned char b = prev_row ? prev_row[x] : 0;
-				cur[x] = (unsigned char)(cur[x] + b);
-			}
-			break;
-		case 3: // Average, computed on the already-unfiltered a/b
-			for (size_t x = 0; x < row_bytes; x++) {
-				unsigned int a = (x >= (size_t)channels) ? cur[x - channels] : 0;
-				unsigned int b = prev_row ? prev_row[x] : 0;
-				cur[x] = (unsigned char)(cur[x] + (unsigned char)((a + b) / 2));
-			}
-			break;
-		case 4: // Paeth
-			for (size_t x = 0; x < row_bytes; x++) {
-				int a = (x >= (size_t)channels) ? cur[x - channels] : 0;
-				int b = prev_row ? prev_row[x] : 0;
-				int c = (prev_row && x >= (size_t)channels) ? prev_row[x - channels] : 0;
-				int p = a + b - c;
-				int pa = p > a ? p - a : a - p;
-				int pb = p > b ? p - b : b - p;
-				int pc = p > c ? p - c : c - p;
-				int pred = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
-				cur[x] = (unsigned char)(cur[x] + pred);
-			}
-			break;
-		default:
+		if (nv_png_unfilter(cur, prev_row, row_bytes, channels, filter))
 			return 6;
-		}
 
 		// Unfilter needs the original color components from the previous
 		// row. Expand and premultiply that row only after its last use.

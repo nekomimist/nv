@@ -14,14 +14,14 @@ import (
 
 // Use independent, filtered bytes for every row. The standard decoder
 // reconstructs the expected samples and exercises all predictor types.
-func filteredPNG(t testing.TB, width, height int, kind byte) []byte {
+func filteredPNG(t testing.TB, width, height int, kind byte, first int) []byte {
 	t.Helper()
 	channels, _ := pngFastPathChannels(kind)
 	row := make([]byte, width*channels+1)
 	var compressed bytes.Buffer
 	z := zlib.NewWriter(&compressed)
 	for y := range height {
-		row[0] = byte(y % 5)
+		row[0] = byte((first + y) % 5)
 		for x := 1; x < len(row); x++ {
 			row[x] = byte(x*13 + y*17 + x*y*7)
 		}
@@ -42,9 +42,14 @@ func filteredPNG(t testing.TB, width, height int, kind byte) []byte {
 
 func TestPNGFastPathRows(t *testing.T) {
 	for _, kind := range []byte{0, 2, 4, 6} {
-		for _, size := range []image.Point{{1, 1}, {1, 257}, {2, 15}, {3, 2}, {7, 13}, {16, 32}, {63, 65}, {128, 1}, {1025, 17}} {
+		// Exercise all five predictors with no previous row as well as
+		// both sides of the vector boundaries for each color type.
+		for i, size := range []image.Point{
+			{1, 1}, {1, 257}, {2, 15}, {3, 2}, {7, 13}, {15, 8}, {16, 32},
+			{17, 9}, {31, 15}, {32, 6}, {33, 17}, {63, 65}, {128, 1}, {1025, 17},
+		} {
 			t.Run(fmt.Sprintf("type%d_%dx%d", kind, size.X, size.Y), func(t *testing.T) {
-				data := filteredPNG(t, size.X, size.Y, kind)
+				data := filteredPNG(t, size.X, size.Y, kind, i%5)
 				original := bytes.Clone(data)
 				expected, err := png.Decode(bytes.NewReader(data))
 				if err != nil {
@@ -73,11 +78,29 @@ func TestPNGFastPathRows(t *testing.T) {
 	}
 }
 
+func TestPNGInvalidRowFilter(t *testing.T) {
+	var buf bytes.Buffer
+	z := zlib.NewWriter(&buf)
+	// Two gray pixels on each row. Only the second row has an invalid filter.
+	if _, err := z.Write([]byte{0, 1, 2, 5, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buildTestPNG(2, 2, 8, 0, 0, []pngChunkSpec{{"IDAT", buf.Bytes()}})
+	for _, hint := range []Hint{{}, {MaxWidth: 1}} {
+		if _, _, ok := decodeNativePNGFastPath(data, hint); ok {
+			t.Fatalf("accepted invalid filter for %+v", hint)
+		}
+	}
+}
+
 func TestPNGReducedRows(t *testing.T) {
 	for _, kind := range []byte{0, 2, 4, 6} {
 		for _, size := range []image.Point{{1, 73}, {75, 1}, {127, 97}, {128, 160}, {257, 259}} {
 			t.Run(fmt.Sprintf("type%d_%dx%d", kind, size.X, size.Y), func(t *testing.T) {
-				data := filteredPNG(t, size.X, size.Y, kind)
+				data := filteredPNG(t, size.X, size.Y, kind, 0)
 				original := bytes.Clone(data)
 				full, _, ok := decodeNativePNGFastPath(data, Hint{})
 				if !ok {
@@ -164,7 +187,7 @@ func BenchmarkPNGDisplay(b *testing.B) {
 		kind byte
 	}{{"Gray", 0}, {"GrayAlpha", 4}, {"RGB", 2}, {"RGBA", 6}} {
 		b.Run(tc.name, func(b *testing.B) {
-			data := filteredPNG(b, w, h, tc.kind)
+			data := filteredPNG(b, w, h, tc.kind, 0)
 			for _, d := range []int{1, 2, 4} {
 				b.Run(fmt.Sprintf("1-%d", d), func(b *testing.B) {
 					hint := Hint{MaxWidth: w / d}
