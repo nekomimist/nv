@@ -1,11 +1,8 @@
 package viewer
 
 import (
-	"archive/zip"
 	"bytes"
 	"image"
-	"image/color"
-	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -14,6 +11,7 @@ import (
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
+	"nv/testdata/testbook"
 )
 
 // The optional neighbor is a 2048-square image. Match and reject use the
@@ -21,7 +19,7 @@ import (
 // Disable caching to measure the cost of a first encounter on every turn.
 func BenchmarkSpreadCandidate(b *testing.B) {
 	for _, kind := range []string{"JPEG", "PNG"} {
-		paths := benchmarkPair(b, kind)
+		paths, _ := testbook.SquarePages(b, kind, 2048, 2)
 		for _, tc := range []struct {
 			name string
 			w    int
@@ -115,13 +113,13 @@ func BenchmarkSpreadCache(b *testing.B) {
 func BenchmarkBookFit(b *testing.B) {
 	for _, kind := range []string{"JPEG", "PNG", "ZIP_JPEG"} {
 		b.Run(kind, func(b *testing.B) {
-			benchmarkBookFit(b, kind)
+			benchmarkBookFit(b, kind, 2048)
 		})
 	}
 }
 
-func benchmarkBookFit(b *testing.B, kind string) {
-	paths := benchmarkPair(b, kind)
+func benchmarkBookFit(b *testing.B, kind string, side int) {
+	paths, size := testbook.SquarePages(b, kind, side, 2)
 	ready := make(chan struct{}, 1)
 	loader := NewLoader(paths, func() { ready <- struct{}{} }, Options{})
 	defer loader.Close()
@@ -137,6 +135,7 @@ func benchmarkBookFit(b *testing.B, kind string) {
 		}
 		bytes = r.First.bytes() + r.Second.bytes()
 	}
+	b.ReportMetric(float64(size)/(1<<20), "MiB/input")
 	b.ReportMetric(float64(bytes)/(1<<20), "MiB/spread")
 }
 
@@ -145,7 +144,7 @@ func benchmarkBookFit(b *testing.B, kind string) {
 func BenchmarkRevisit(b *testing.B) {
 	for _, kind := range []string{"JPEG", "PNG", "ZIP_JPEG"} {
 		b.Run(kind, func(b *testing.B) {
-			paths := benchmarkPair(b, kind)
+			paths, _ := testbook.SquarePages(b, kind, 2048, 2)
 			ready := make(chan struct{}, 1)
 			loader := NewLoader(paths, func() { ready <- struct{}{} }, DefaultOptions())
 			defer loader.Close()
@@ -167,56 +166,4 @@ func BenchmarkRevisit(b *testing.B) {
 			}
 		})
 	}
-}
-
-func benchmarkPair(b *testing.B, kind string) []collection.ImagePath {
-	b.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, 2048, 2048))
-	for y := range img.Rect.Dy() {
-		for x := range img.Rect.Dx() {
-			img.SetNRGBA(x, y, color.NRGBA{R: uint8(31*x + 7*y), G: uint8(3*x + 19*y), B: uint8(11*x + 13*y), A: 255})
-		}
-	}
-	dir := b.TempDir()
-	var buf bytes.Buffer
-	ext := ".jpg"
-	if kind == "PNG" {
-		ext = ".png"
-		if err := png.Encode(&buf, img); err != nil {
-			b.Fatal(err)
-		}
-	} else if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
-		b.Fatal(err)
-	}
-	var paths []collection.ImagePath
-	archive := filepath.Join(dir, "pages.zip")
-	var z bytes.Buffer
-	writer := zip.NewWriter(&z)
-	for _, name := range []string{"a" + ext, "b" + ext} {
-		if kind == "ZIP_JPEG" {
-			dst, err := writer.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-			if err != nil {
-				b.Fatal(err)
-			}
-			if _, err = dst.Write(buf.Bytes()); err != nil {
-				b.Fatal(err)
-			}
-			paths = append(paths, collection.ImagePath{Path: archive + ":" + name, ArchivePath: archive, EntryPath: name})
-		} else {
-			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
-				b.Fatal(err)
-			}
-			paths = append(paths, collection.ImagePath{Path: path})
-		}
-	}
-	if kind == "ZIP_JPEG" {
-		if err := writer.Close(); err != nil {
-			b.Fatal(err)
-		}
-		if err := os.WriteFile(archive, z.Bytes(), 0600); err != nil {
-			b.Fatal(err)
-		}
-	}
-	return paths
 }

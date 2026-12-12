@@ -3,31 +3,24 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
-	"image"
-	"image/color"
-	"image/jpeg"
-	"image/png"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
-	"nv/internal/collection"
 	"nv/internal/viewer"
+	"nv/testdata/testbook"
 )
 
 // Use the real default client size. Sizes on either side of a codec's
 // scale boundary can have very different upload costs on the same screen.
 func BenchmarkWindowSpread(b *testing.B) {
 	for _, tc := range []struct {
-		ext  string
+		kind string
 		side int
-	}{{"jpg", 2048}, {"jpg", 2304}, {"png", 2304}} {
-		b.Run(fmt.Sprintf("%s-%d", tc.ext, tc.side), func(b *testing.B) {
-			paths := spreadFiles(b, tc.ext, tc.side)
+	}{{"JPEG", 2048}, {"JPEG", 2304}, {"PNG", 2304}} {
+		b.Run(fmt.Sprintf("%s-%d", tc.kind, tc.side), func(b *testing.B) {
+			paths, size := testbook.SquarePages(b, tc.kind, tc.side, 4)
 			runtime.LockOSThread()
 			defer runtime.UnlockOSThread()
 			raw, err := openWindow(true)
@@ -67,37 +60,9 @@ func BenchmarkWindowSpread(b *testing.B) {
 			client := w.Size()
 			b.ReportMetric(float64(client.X), "client-width")
 			b.ReportMetric(float64(client.Y), "client-height")
+			b.ReportMetric(float64(size)/(1<<20), "MiB/input")
 			b.ReportMetric(float64(w.payload)/(1<<20)/float64(b.N), "MiB/spread")
 			b.ReportMetric((w.upload+w.draw).Seconds()*1000/float64(b.N), "ms/upload+draw")
 		})
 	}
-}
-
-func spreadFiles(b *testing.B, ext string, side int) []collection.ImagePath {
-	b.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, side, side))
-	for y := range side {
-		for x := range side {
-			img.SetNRGBA(x, y, color.NRGBA{R: uint8(31*x + 7*y), G: uint8(3*x + 19*y), B: uint8(11*x + 13*y), A: 255})
-		}
-	}
-	var data bytes.Buffer
-	var err error
-	if ext == "jpg" {
-		err = jpeg.Encode(&data, img, &jpeg.Options{Quality: 90})
-	} else {
-		err = png.Encode(&data, img)
-	}
-	if err != nil {
-		b.Fatal(err)
-	}
-	dir := b.TempDir()
-	paths := make([]collection.ImagePath, 4)
-	for i := range paths {
-		paths[i].Path = filepath.Join(dir, fmt.Sprintf("%d.%s", i, ext))
-		if err := os.WriteFile(paths[i].Path, data.Bytes(), 0600); err != nil {
-			b.Fatal(err)
-		}
-	}
-	return paths
 }
