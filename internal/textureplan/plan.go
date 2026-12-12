@@ -51,6 +51,15 @@ func Choose(width, height, limit int, windows bool) Mode {
 
 func paddingDoubles(n int) bool { return n >= 1024 && n&(n-1) == 0 }
 
+// BaseBytes estimates the DirectX base level of one RGBA texture. Callers
+// include any sampling gutters. Shared atlas space and mipmaps are excluded.
+func BaseBytes(width, height int) int64 {
+	if width <= 0 || height <= 0 {
+		return 0
+	}
+	return 4 * int64(rounded(width)) * int64(rounded(height))
+}
+
 // Ebitengine's DirectX driver rounds each dimension up to a power of two.
 func rounded(n int) int { return max(16, 1<<bits.Len(uint(n-1))) }
 

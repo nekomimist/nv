@@ -18,7 +18,7 @@ import (
 	"nv/internal/viewer"
 
 	"github.com/hajimehoshi/ebiten/v2"
-	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 )
 
 type ImagePath = collection.ImagePath
@@ -58,6 +58,7 @@ const (
 	defaultTileSize          = textureplan.TileSize
 	fallbackTileSize         = 1024
 	tileGutterSize           = textureplan.Gutter
+	windowsTextureBudget     = 512 << 20
 )
 
 type DisplayTile struct {
@@ -342,6 +343,11 @@ type imgCacheKey struct {
 	tier resTier
 }
 
+type cachedTexture struct {
+	image DisplayImage
+	bytes int64
+}
+
 // loadSourceKind records why a loadRequest was enqueued, purely for queue
 // selection and logging.
 type loadSourceKind int
@@ -372,7 +378,9 @@ type DefaultImageManager struct {
 	sourceSizes      map[string]image.Point
 	visiblePaths     [2]string
 	evictedVisible   map[imgCacheKey]DisplayImage
-	cache            *lru.Cache[imgCacheKey, DisplayImage]
+	cache            *simplelru.LRU[imgCacheKey, cachedTexture]
+	cacheBytes       int64 // estimated base textures in the LRU, guarded by mu
+	cacheLimit       int64 // zero keeps count-only eviction
 	mu               sync.RWMutex
 	// displayBudget is the box the viewer currently shows images in,
 	// published by SetDecodeBudget and read when planning preloads.
@@ -435,8 +443,45 @@ type loadTimings struct {
 	upload time.Duration
 }
 
-// The caller holds mu for every cache mutation, including this callback.
-func (m *DefaultImageManager) onEvict(key imgCacheKey, img DisplayImage) {
+func textureBytes(img DisplayImage) int64 {
+	var total int64
+	for _, t := range img.Tiles() {
+		total += textureplan.BaseBytes(t.W+2*t.SrcX, t.H+2*t.SrcY)
+	}
+	return total
+}
+
+// All LRU access, including the eviction callback, runs under mu. A page
+// larger than the entire budget only lives for as long as it is visible.
+func (m *DefaultImageManager) storeImage(key imgCacheKey, img DisplayImage) {
+	if previous, ok := m.cachedImage(key); ok {
+		// A cache key is immutable within a collection generation.
+		if previous != img {
+			img.Deallocate()
+		}
+		return
+	}
+	entry := cachedTexture{image: img}
+	if m.cacheLimit > 0 {
+		entry.bytes = textureBytes(img)
+		if entry.bytes > m.cacheLimit {
+			m.releaseOrPin(key, img)
+			return
+		}
+		for m.cacheBytes+entry.bytes > m.cacheLimit {
+			m.cache.RemoveOldest()
+		}
+		m.cacheBytes += entry.bytes
+	}
+	m.cache.Add(key, entry)
+}
+
+func (m *DefaultImageManager) onEvict(key imgCacheKey, entry cachedTexture) {
+	m.cacheBytes -= entry.bytes
+	m.releaseOrPin(key, entry.image)
+}
+
+func (m *DefaultImageManager) releaseOrPin(key imgCacheKey, img DisplayImage) {
 	if key.path == m.visiblePaths[0] || key.path == m.visiblePaths[1] {
 		m.evictedVisible[key] = img
 		return
@@ -508,10 +553,13 @@ func newDefaultImageManager(cacheSize, preloadCount int) *DefaultImageManager {
 		loadingPlaceholder: createLoadingPlaceholder(),
 		archiveCache:       collection.NewArchiveCache(),
 	}
-	cache, err := lru.NewWithEvict(cacheSize, manager.onEvict)
+	if runtime.GOOS == "windows" {
+		manager.cacheLimit = windowsTextureBudget
+	}
+	cache, err := simplelru.NewLRU(cacheSize, manager.onEvict)
 	if err != nil {
 		errorKV("cache", "cache_create_failed", "requested_size", cacheSize, "error", err)
-		cache, _ = lru.NewWithEvict(cacheSizeBound.def, manager.onEvict)
+		cache, _ = simplelru.NewLRU(cacheSizeBound.def, manager.onEvict)
 	}
 	manager.cache = cache
 	return manager
@@ -587,12 +635,14 @@ func (m *DefaultImageManager) beginLoad(req *loadRequest) bool {
 		m.asyncRefresh.Store(true)
 		m.retryOnDequeue = false
 	}
+	if req.source == loadSourcePreload {
+		m.updatePreloadQueueSize()
+	}
 	if !m.owns(*req) {
 		return false
 	}
 	status := m.inflight[req.cacheKey]
 	if req.source == loadSourcePreload {
-		m.updatePreloadQueueSize()
 		if status.requested {
 			req.source = loadSourceAsync
 		} else if req.preloadVersion != m.preloadVersion {
@@ -652,11 +702,15 @@ func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
 	}
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
+	m.mu.RLock()
+	count, cacheBytes := m.cache.Len(), m.cacheBytes
+	m.mu.RUnlock()
 	debugKV("cache", "cache_load_complete",
 		"path", req.cacheKey.path,
 		"tier", req.cacheKey.tier,
 		"source", req.source,
-		"cache_len", m.cache.Len(),
+		"cache_len", count,
+		"cache_texture_bytes", cacheBytes,
 		"mem_mb", mem.Alloc/1024/1024,
 	)
 
@@ -699,10 +753,18 @@ func (m *DefaultImageManager) publishLoadResult(req loadRequest, img DisplayImag
 		img = newFailedDisplayImage(req.path.Path, err)
 	}
 	m.sourceSizes[req.path.Path] = img.SourceBounds().Size()
-	m.cache.Add(req.cacheKey, img)
 	if err == nil && req.cacheKey.tier == tierFull {
+		// Make room before insertion so a refinement cannot evict an
+		// unrelated page while its smaller version still occupies a slot.
 		m.cache.Remove(budgetKey)
+		if pending, ok := m.inflight[budgetKey]; ok {
+			// A prediction at full resolution can satisfy a UI miss
+			// that was enqueued with a smaller hint during decoding.
+			speculative = speculative && pending.kind == loadSourcePreload && !pending.requested
+			delete(m.inflight, budgetKey)
+		}
 	}
+	m.storeImage(req.cacheKey, img)
 	if !speculative {
 		m.asyncRefresh.Store(true)
 	}
@@ -865,10 +927,11 @@ func (m *DefaultImageManager) SetPaths(paths []ImagePath) {
 	m.mu.Lock()
 	m.paths = paths
 	m.cancelPreloads()
+	count := m.cache.Len()
 	m.mu.Unlock()
 	debugKV("cache", "paths_replaced",
 		"paths_count", len(paths),
-		"cache_len", m.cache.Len(),
+		"cache_len", count,
 	)
 }
 
@@ -977,8 +1040,8 @@ func (m *DefaultImageManager) GetImage(idx int, hint imgdecode.Hint) DisplayImag
 
 // cachedImage also finds visible pages displaced by preloading or a small LRU.
 func (m *DefaultImageManager) cachedImage(key imgCacheKey) (DisplayImage, bool) {
-	if img, ok := m.cache.Get(key); ok {
-		return img, true
+	if entry, ok := m.cache.Get(key); ok {
+		return entry.image, true
 	}
 	img, ok := m.evictedVisible[key]
 	return img, ok

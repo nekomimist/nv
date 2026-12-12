@@ -390,7 +390,7 @@ func TestGUI_GetImageReturnsBudgetTierInsteadOfPlaceholder(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	budgetImg := testDisplayImage(40, 30)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
 
 	got := manager.GetImage(0, imgdecode.Hint{})
 	if got != budgetImg {
@@ -412,8 +412,8 @@ func TestGUI_GetImageTierFullWinsOverTierBudget(t *testing.T) {
 
 	budgetImg := testDisplayImage(40, 30)
 	fullImg := testDisplayImage(400, 300)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierFull}, fullImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierFull}, fullImg)
 
 	got := manager.GetImage(0, imgdecode.Hint{})
 	if got != fullImg {
@@ -431,8 +431,8 @@ func TestGUI_GetImageKeepsBudgetTierWhenFullTierFailed(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	budgetImg := testDisplayImage(40, 30)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
-	manager.cache.Add(
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(
 		imgCacheKey{path: path.Path, tier: tierFull},
 		newFailedDisplayImage(path.Path, fmt.Errorf("full decode failed")),
 	)
@@ -453,7 +453,7 @@ func TestGUI_FailedRefinementDoesNotEvictSingleEntryBudgetCache(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 	budgetImg := testDisplayImage(40, 30)
 	budgetKey := imgCacheKey{path: path.Path, tier: tierBudget}
-	manager.cache.Add(budgetKey, budgetImg)
+	manager.storeImage(budgetKey, budgetImg)
 
 	manager.processLoadRequest(loadRequest{
 		path:     path,
@@ -462,7 +462,7 @@ func TestGUI_FailedRefinementDoesNotEvictSingleEntryBudgetCache(t *testing.T) {
 	})
 
 	got, ok := manager.cache.Peek(budgetKey)
-	if !ok || got != budgetImg {
+	if !ok || got.image != budgetImg {
 		t.Fatalf("budget cache entry after failed refinement = (%v, %v), want original image", got, ok)
 	}
 	if _, ok := manager.cache.Peek(imgCacheKey{path: path.Path, tier: tierFull}); ok {
@@ -501,7 +501,7 @@ func TestGUI_TierFullLandingRemovesTierBudgetEntry(t *testing.T) {
 
 	deallocated := false
 	budgetKey := imgCacheKey{path: imagePath.Path, tier: tierBudget}
-	manager.cache.Add(budgetKey, &deallocateTrackingDisplayImage{
+	manager.storeImage(budgetKey, &deallocateTrackingDisplayImage{
 		DisplayImage: testDisplayImage(10, 10),
 		deallocated:  &deallocated,
 	})
@@ -533,9 +533,9 @@ func TestGUI_VisibleSpreadSurvivesEviction(t *testing.T) {
 	m.SetPaths(pages)
 	m.SetVisiblePages(0, 1)
 	left, right := testDisplayImage(4, 6), testDisplayImage(4, 6)
-	m.cache.Add(imgCacheKey{"left", tierFull}, left)
-	m.cache.Add(imgCacheKey{"right", tierFull}, right)
-	m.cache.Add(imgCacheKey{"preload", tierFull}, testDisplayImage(4, 6))
+	m.storeImage(imgCacheKey{"left", tierFull}, left)
+	m.storeImage(imgCacheKey{"right", tierFull}, right)
+	m.storeImage(imgCacheKey{"preload", tierFull}, testDisplayImage(4, 6))
 	if m.GetImage(0, imgdecode.Hint{}) != left || m.GetImage(1, imgdecode.Hint{}) != right || left.TileCount() != 1 || right.TileCount() != 1 {
 		t.Fatal("preload evicted a visible page from the spread")
 	}
@@ -576,7 +576,7 @@ func TestGUI_RefinementUsesContainedSizeAndRetriesAfterQueueFills(t *testing.T) 
 	path := ImagePath{Path: "portrait.jpg"}
 	m.SetPaths([]ImagePath{path})
 	img := &reducedDisplayImage{DisplayImage: testDisplayImage(450, 675), sourceBounds: image.Rect(0, 0, 1200, 1800)}
-	m.cache.Add(imgCacheKey{path.Path, tierBudget}, img)
+	m.storeImage(imgCacheKey{path.Path, tierBudget}, img)
 	m.GetImage(0, imgdecode.Hint{MaxWidth: 800, MaxHeight: 600})
 	if len(m.refineRequests) != 0 {
 		t.Fatal("fit-window escalated a sufficient portrait decode")
@@ -645,7 +645,7 @@ func TestGUI_EnsureResolutionNoopWhenAlreadyMaximal(t *testing.T) {
 	// exists, so EnsureResolution must not escalate even though this
 	// image is smaller than the hint below.
 	budgetImg := testDisplayImage(40, 30)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
 
 	manager.EnsureResolution(0, imgdecode.Hint{MaxWidth: 400, MaxHeight: 300})
 
@@ -677,7 +677,7 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 		DisplayImage: testDisplayImage(40, 30),
 		sourceBounds: image.Rect(0, 0, 400, 300),
 	}
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
 
 	hint := imgdecode.Hint{MaxWidth: 400, MaxHeight: 300}
 
@@ -1102,7 +1102,7 @@ func TestGUI_CheckDecodeBudgetRequestsRefinementWhenZoomedPastDecodedSize(t *tes
 		DisplayImage: testDisplayImage(100, 75),
 		sourceBounds: image.Rect(0, 0, 1000, 750),
 	}
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
 
 	g := &Game{
 		imageManager: manager,
@@ -1139,7 +1139,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementWhenNotYetZoomedPastDecodedSize(t *
 		DisplayImage: testDisplayImage(1000, 750),
 		sourceBounds: image.Rect(0, 0, 2000, 1500),
 	}
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
 
 	g := &Game{
 		imageManager: manager,
@@ -1173,7 +1173,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementAtSourceResolution(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	img := testDisplayImage(1000, 750)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, img)
+	manager.storeImage(imgCacheKey{path: path.Path, tier: tierBudget}, img)
 
 	g := &Game{
 		imageManager: manager,

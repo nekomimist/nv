@@ -17,6 +17,11 @@ The regular viewer aligns pages to device pixels at actual size. From 50%
 to just below 100% of the decoded dimensions it uses a GPU filter to reduce
 moiré in fine patterns. Stronger reductions use Ebitengine's mipmaps.
 
+On Windows the regular viewer limits the image cache by both `cache_size`
+(16 entries by default) and an estimated 512 MiB of base textures. Visible
+pages can outlive eviction. Decoder buffers, mipmaps and other graphics
+resources use additional memory.
+
 ## Usage
 
 ```bash

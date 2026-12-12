@@ -283,6 +283,16 @@ A positive `max_image_dimension` selects the explicit tiling threshold.
 The Windows heuristic also applies when a user overrides the graphics
 driver. Other platforms keep dimension-based splitting.
 
+On Windows the regular viewer also trims the LRU at an estimated 512 MiB
+of base textures, alongside the configured entry limit. It charges each
+uploaded tile once using its actual core and gutters with DirectX rounding.
+Atlas sharing, mipmaps, staging and driver overhead are outside the estimate.
+The manager lock covers lookups, updates and synchronous eviction callbacks.
+Visible pages displaced from the LRU stay pinned until a safe handoff between
+draws. A page over the entire budget bypasses the LRU. Other platforms keep
+the entry limit alone. Debug logs expose the estimate as `cache_texture_bytes`
+(zero when accounting is off).
+
 `testdata/gpumem` compares the base allocations for synthetic images on
 Windows. Run one process per trial to avoid reusing a previous atlas.
 It sums DXGI local and nonlocal usage separately across adapters at node
@@ -369,6 +379,9 @@ full tier, so both can coexist and a late budget result can never overwrite
 a full-resolution one. `GetImage` prefers the full tier and otherwise
 returns the budget image. A refinement requests full resolution when the
 current decode falls short of the aspect-preserving display target.
+An arriving full image frees its smaller cache slot before insertion and
+cancels any queued smaller decode for that path. A visible request covered
+by this cancellation still receives a refresh.
 Visible pages keep their textures across LRU eviction, including both
 pages of a spread when the configured cache size is one.
 
