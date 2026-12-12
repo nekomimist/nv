@@ -139,13 +139,16 @@ The standalone Windows test renders alternating black and white rows and
 columns into a Direct2D bitmap, reads it back and measures residual contrast.
 It checks a lower-frequency signal and pixel alignment across four rotations
 of an odd-sized spread. Pass `--bench` for offscreen draw timings with a
-synchronous one-pixel readback. From WSL with Windows interop, run the following
-commands.
+synchronous one-pixel readback. On a non-interactive Windows session, pass
+`--warp` to use a software D3D11 device without creating a window. This
+checks the same bitmap uploads, effects and transforms. It does not measure
+GPU performance, swap chain creation or presentation.
 
 ```sh
 x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \
-  -ld2d1 -luser32 -static -o /tmp/nv-resample.test.exe
+  -ld2d1 -ld3d11 -luser32 -static -o /tmp/nv-resample.test.exe
 /tmp/nv-resample.test.exe
+/tmp/nv-resample.test.exe --warp
 ```
 
 ## Startup Flow

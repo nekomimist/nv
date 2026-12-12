@@ -324,14 +324,11 @@ static HRESULT ensure_target(nv_window *w) {
     return w->target->Resize(size);
 }
 
-uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride) {
-    HRESULT hr = ensure_target(w);
-    if (FAILED(hr))
-        return hr;
-    auto &page = w->pages[slot];
+static HRESULT upload_pixels(ID2D1RenderTarget *target, page &page, const uint8_t *pixels, int width,
+                             int height, int stride) {
     page.clear();
     page.decoded = D2D1::SizeU(width, height);
-    const int limit = int(w->target->GetMaximumBitmapSize());
+    const int limit = int(target->GetMaximumBitmapSize());
     if (limit <= 2 || width <= 0 || height <= 0)
         return E_INVALIDARG;
     // Keep ordinary images in one bitmap. Split oversized images into
@@ -350,8 +347,8 @@ uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int
             int right = std::min(x1 + 1, width), bottom = std::min(y1 + 1, height);
             auto &t = page.tiles[page.count++];
             auto base = pixels + size_t(top) * stride + size_t(left) * 4;
-            hr = w->target->CreateBitmap(D2D1::SizeU(right - left, bottom - top), base, stride, props,
-                                         &t.bitmap);
+            HRESULT hr =
+                target->CreateBitmap(D2D1::SizeU(right - left, bottom - top), base, stride, props, &t.bitmap);
             if (FAILED(hr)) {
                 page.clear();
                 return hr;
@@ -361,6 +358,13 @@ uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int
         }
     }
     return S_OK;
+}
+
+uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride) {
+    HRESULT hr = ensure_target(w);
+    if (FAILED(hr))
+        return hr;
+    return upload_pixels(w->target, w->pages[slot], pixels, width, height, stride);
 }
 
 static void draw_content(nv_window *w, ID2D1RenderTarget *t, float x, float y, float scale, int rotation,
