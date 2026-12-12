@@ -349,6 +349,17 @@ void nv_error(const uint16_t *text) {
 
 void nv_wake(nv_window *w) { PostMessageW(w->hwnd, notify, NV_READY, 0); }
 
+void nv_activate(nv_window *w) {
+    if (!IsWindowVisible(w->hwnd))
+        return;
+    if (IsIconic(w->hwnd))
+        ShowWindow(w->hwnd, SW_RESTORE);
+    if (!SetForegroundWindow(w->hwnd)) {
+        FLASHWINFO flash{sizeof(FLASHWINFO), w->hwnd, FLASHW_TRAY, 2, 0};
+        FlashWindowEx(&flash);
+    }
+}
+
 uint32_t nv_drop_query(nv_window *w, uint32_t index, uint16_t *text, uint32_t capacity) {
     if (!w->drop)
         return 0;

@@ -402,7 +402,11 @@ Win32 版の展開済みページにも単体ファイル・書庫の識別を�
 
 次の名前付きパイプを先に用意し、終了時は接続待ちをキャンセルして完了を待つようにした。転送は接続に 3 秒、接続後の応答に一覧収集を含めて 30 秒の期限を設けた。新しい送信側が指定した期限を過ぎた一覧は UI に渡さない。ファイルシステムの呼び出し自体は中断されず、その間は後続の受付が遅れる可能性がある。
 
-Windows x64 と Linux の両方で、8 件同時の転送、満杯時の応答、日本語を含む 4 KiB 超の引数、不完全な入力、無応答、再起動を `TestPureIPC` で各 40 周確認した。Win32 試作版の多重起動は引き続き独立している。
+Windows x64 と Linux の両方で、8 件同時の転送、満杯時の応答、日本語を含む 4 KiB 超の引数、不完全な入力、無応答、再起動を `TestPureIPC` で各 40 周確認した。通信処理は両版の共通パッケージ `internal/launch` に移した。通信相手からの JSON 読み込みは 1 メッセージ 8 MiB に制限している。
+
+Win32 版の標準動作は独立したウィンドウである。`-single-instance` を付けて起動したウィンドウ同士は、ユーザー、Windows セッション、昇格状態が同じなら 1 つにまとめる。通常版とは別の名前を使用する。2 回目以降はウィンドウと Direct2D の初期化を省き、パスを絶対パスに変換して渡す。初回のオプションが維持され、起動処理中の新しい選択は最後の 1 件を残す。引数なしの復帰要求では保留中の選択を消さない。
+
+Win32 版は受け付けた時点で応答し、親ウィンドウ側で一覧作成とエラー表示を行う。x64 と ARM64 で別の作業フォルダから子プロセスを起動し、日本語、空白、絵文字を含む複数の相対パスを転送した。x64 では非表示ウィンドウ作成前と作成後の要求が Direct2D への転送まで到達することも確認した。実際の Explorer 起動時に Windows が前面表示を許可するかは未確認。
 
 ### Win32 版の起動とドロップ
 
@@ -418,7 +422,7 @@ Windows x64 の非表示ウィンドウで合成した `WM_DROPFILES` から画�
 
 `internal/collection` が入力と書庫、`internal/imgdecode` が画像の展開、`navlogic` が見開きの規則を担当する。`internal/viewer` がこれらを使い、画素の受け渡し、キャッシュ、表示寸法、操作に対する状態遷移を持つ。Windows のウィンドウ、メッセージ、DPI、GPU リソースは `cmd/nvwin` 内に置いた。
 
-Linux の新しいフロントエンドは `viewer.Surface` を実装し、イベントを `viewer.Session` に渡せる。ワーカーから呼べるのは `Wake` だけである。UI スレッドが通知を受けて `Receive` を実行し、`Upload` の戻りまでに画素を取り込む。デバイス消失時には 1 回だけ再構築を試す。[アーキテクチャ](architecture.md#event-driven-frontends) に寿命と責務を記した。既存の Linux 版は Ebitengine のまま利用できる。新規 Linux フロントエンド、設定 UI の共通化、通常版と同じ IPC は今後の作業となる。
+Linux の新しいフロントエンドは `viewer.Surface` を実装し、イベントを `viewer.Session` に渡せる。ワーカーから呼べるのは `Wake` だけである。UI スレッドが通知を受けて `Receive` を実行し、`Upload` で不変の画素を受け取る。デバイス消失時には 1 回だけ再構築を試す。[アーキテクチャ](architecture.md#event-driven-frontends) に寿命と責務を記した。既存の Linux 版は Ebitengine のまま利用できる。新規 Linux フロントエンドと設定 UI の共通化は今後の作業となる。
 
 ### 再現コマンド
 
@@ -469,6 +473,9 @@ go test -tags native_decode -c -o /tmp/nv-codecs.exe ./internal/imgdecode
   done
 )
 go test -tags native_decode -c -o /tmp/nv-d2d.exe ./cmd/nvwin
+go test -c -o /tmp/nv-launch.exe ./internal/launch
+/tmp/nv-launch.exe -test.run '^Test(PureIPC|Inbox)' -test.count=10
+/tmp/nv-d2d.exe -test.run '^Test(PreviewForward|WindowForward|WindowDropAndOpen)$' -test.count=5
 /tmp/nv-d2d.exe -test.bench 'Benchmark(Direct2DUpload|WindowRevisit)' -test.benchmem -test.benchtime=15x -test.count=3
 # ローカルの巨大 JPEG XL を等倍に切り替える。比較は毎回別プロセスで行う。
 (

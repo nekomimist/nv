@@ -260,8 +260,11 @@ func BenchmarkWindowRevisit(b *testing.B) {
 }
 
 func TestOptions(t *testing.T) {
-	if opt, _, err := parseOptions(nil); err != nil || !opt.partialUpload {
+	if opt, _, err := parseOptions(nil); err != nil || !opt.partialUpload || opt.singleInstance {
 		t.Fatalf("defaults: %+v, %v", opt, err)
+	}
+	if opt, args, err := parseOptions([]string{"-single-instance", "open.png"}); err != nil || !opt.singleInstance || len(args) != 1 || args[0] != "open.png" {
+		t.Fatalf("single instance: %+v, %v, %v", opt, args, err)
 	}
 	opt, args, err := parseOptions([]string{"-cache-mib", "0", "-max-input-mib", "3", "-max-image-mib", "100", "-preload=false", "-partial-upload=false", "-fast-scale", "-fast-jpeg", "pages.zip"})
 	if err != nil || opt.CacheBytes != 0 || opt.MaxInputBytes != 3<<20 || opt.MaxRGBABytes != 100<<20 || opt.Preload || opt.partialUpload || !opt.fastScale || !opt.FastJPEG || len(args) != 1 || args[0] != "pages.zip" {

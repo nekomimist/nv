@@ -11,6 +11,9 @@ import (
 	"runtime"
 	"strings"
 
+	"golang.org/x/sys/windows"
+
+	"nv/internal/launch"
 	"nv/internal/viewer"
 )
 
@@ -25,6 +28,7 @@ func main() {
 type launchOptions struct {
 	viewer.Options
 	fastScale, partialUpload bool
+	singleInstance           bool
 }
 
 func parseOptions(args []string) (launchOptions, []string, error) {
@@ -37,6 +41,7 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
 	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
 	flags.BoolVar(&options.partialUpload, "partial-upload", true, "keep large zoomed pages in RAM and upload the visible region")
+	flags.BoolVar(&options.singleInstance, "single-instance", false, "forward launches to one preview window in this Windows session")
 	flags.BoolVar(&options.fastScale, "fast-scale", false, "use the lightweight downscaling filter")
 	flags.BoolVar(&options.FastJPEG, "fast-jpeg", false, "use faster, less filtered WIC JPEG reduction")
 	if err := flags.Parse(args); err != nil {
@@ -61,6 +66,20 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	var inbox *launch.Inbox
+	if options.singleInstance {
+		identity, err := instanceIdentity()
+		if err != nil {
+			return err
+		}
+		inbox = &launch.Inbox{}
+		manager := launch.New(identity, nil)
+		primary, err := manager.AcquireOrForward(args, inbox.Handle)
+		if err != nil || !primary {
+			return err
+		}
+		defer manager.Close()
+	}
 	w, err := openWindow(false)
 	if err != nil {
 		return err
@@ -70,6 +89,10 @@ func run(args []string) error {
 	w.setFastScale(options.fastScale)
 	session := viewer.NewSessionWithOptions(w, nil, 0, options.Options)
 	defer session.Close()
+	if inbox != nil {
+		w.attach(inbox)
+		defer inbox.Close()
+	}
 	if len(args) == 0 {
 		w.Title("NV  —  Drop images, folders or archives here")
 	} else {
@@ -77,4 +100,19 @@ func run(args []string) error {
 	}
 	w.run(session)
 	return nil
+}
+
+func instanceIdentity() (string, error) {
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		return "", fmt.Errorf("identify Windows user: %w", err)
+	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session); err != nil {
+		return "", fmt.Errorf("identify desktop session: %w", err)
+	}
+	// A NUL cannot occur in a regular viewer configuration path. Keep
+	// independent desktops and elevated viewers in separate instances.
+	return fmt.Sprintf("nv-win32\x00%s\x00%d\x00%t", user.User.Sid.String(), session, token.IsElevated()), nil
 }

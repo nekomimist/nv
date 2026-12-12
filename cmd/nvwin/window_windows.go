@@ -16,6 +16,7 @@ import (
 	"math"
 	"unsafe"
 
+	"nv/internal/launch"
 	"nv/internal/viewer"
 
 	"golang.org/x/sys/windows"
@@ -27,6 +28,7 @@ type window struct {
 	fastScale     bool
 	partialUpload bool
 	large         [2]largePage
+	inbox         *launch.Inbox
 }
 
 func openWindow(hidden bool) (*window, error) {
@@ -73,6 +75,11 @@ func (w *window) close() {
 }
 
 func (w *window) Wake() { C.nv_wake(w.ptr) }
+
+func (w *window) attach(inbox *launch.Inbox) {
+	w.inbox = inbox
+	inbox.Attach(w.Wake)
+}
 
 func (w *window) Clear(slot int) {
 	w.large[slot] = largePage{}
@@ -195,6 +202,14 @@ func (w *window) dispatch(a *viewer.Session) bool {
 	case C.NV_QUIT:
 		return false
 	case C.NV_READY:
+		if w.inbox != nil {
+			if paths, pending := w.inbox.Take(); pending {
+				if len(paths) != 0 {
+					a.Open(paths)
+				}
+				C.nv_activate(w.ptr)
+			}
+		}
 		a.Receive()
 	case C.NV_DROP:
 		if paths, err := w.droppedPaths(); err != nil {

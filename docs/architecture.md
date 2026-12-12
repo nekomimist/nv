@@ -275,13 +275,27 @@ refused socket after checking its identity.
 The exchange uses JSON directly on the connection. The shared
 `internal/launch` reader limits each request and response to 8 MiB.
 Dialing, reading the request and writing a message each have a 3-second
-timeout. After dialing,
-the forwarding process allows 30 seconds for the exchange including file
-enumeration. A new client includes the expiration time. The primary checks
+timeout. After dialing, the forwarding process allows 30 seconds for the
+exchange including file enumeration. A new client includes the expiration
+time. The primary checks
 it before enumeration and again before queuing the result. Old clients can
 still omit this field. An acknowledgement means the request is queued.
 Enumeration remains serial and a blocked filesystem operation can run
 past the deadline.
+
+### Forwarding launches to the Windows preview
+
+The preview opts in with `-single-instance`. It derives a separate key
+from the user SID, Windows session ID and elevation state. A secondary
+process forwards its absolute paths or requests activation before creating
+any window or Direct2D resources. Only the primary's options apply.
+
+`launch.Inbox` accepts the latest selection even during window creation.
+An activation request preserves any queued paths. Acknowledgement means
+the selection was accepted for asynchronous opening. The same wakeup as
+a decode completion brings the UI thread back to `Session.Open`. Errors
+appear in the primary's title. The inbox detaches its nonblocking wake
+callback under a lock before the session and window shut down.
 
 ## Main Design Boundaries
 

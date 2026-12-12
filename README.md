@@ -143,6 +143,14 @@ any unfinished listing. An empty or unreadable listing leaves the previous
 book open and reports the error in the title. A new book keeps the book
 mode and reading direction and resets zoom, rotation and learned ratios.
 
+To reuse a preview window, start it with `-single-instance` and include
+the flag on subsequent launches, for example
+`./nv-win32.exe -single-instance 'C:\Pictures\book.zip'`. A launch with
+the flag alone requests activation. The first process owns the window
+and its options. Later processes send absolute paths and exit as soon
+as the request is queued. The primary shows any listing error in its title.
+Launches without the flag still open independent windows.
+
 | Control | Action |
 |---|---|
 | Right, Page Down, Space, N / Left, Page Up, Backspace, P | Next / previous |
@@ -211,8 +219,7 @@ collection. Future pairs stay separate if both images match learned
 proportions. Turning book mode off and on preserves the rule.
 
 This preview uses fixed controls and a separate event loop. It does not read or
-write the regular viewer's settings. Help, settings and single-instance
-forwarding remain in the regular viewer.
+write the regular viewer's settings. Help and settings remain in the regular viewer.
 
 ## Requirements
 

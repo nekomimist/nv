@@ -114,6 +114,18 @@ func TestWindowDropAndOpen(t *testing.T) {
 		}
 		paths = append(paths, f.Name())
 	}
+	drop(paths[0])
+	w.await(t, s, "[2/2]  "+paths[0], 1)
+	drop(t.TempDir())
+	w.await(t, s, "no supported images", 1)
+	s.Move(-1)
+	w.await(t, s, "[1/2]  "+paths[1], 2)
+	drop(paths...)
+	w.await(t, s, "[1/2]  "+paths[0], 3)
+}
+
+func (w *testWindow) await(t *testing.T, s *viewer.Session, title string, uploads int) {
+	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	done := make(chan struct{})
 	alarm := time.AfterFunc(time.Until(deadline), func() {
@@ -125,20 +137,9 @@ func TestWindowDropAndOpen(t *testing.T) {
 			<-done
 		}
 	}()
-	await := func(title string, uploads int) {
-		t.Helper()
-		for !strings.Contains(w.title, title) || w.uploaded != uploads {
-			if time.Now().After(deadline) || !w.dispatch(s) || w.failure != nil {
-				t.Fatalf("title %q, uploads %d: %v", w.title, w.uploaded, w.failure)
-			}
+	for !strings.Contains(w.title, title) || w.uploaded != uploads {
+		if time.Now().After(deadline) || !w.dispatch(s) || w.failure != nil {
+			t.Fatalf("title %q, uploads %d: %v", w.title, w.uploaded, w.failure)
 		}
 	}
-	drop(paths[0])
-	await("[2/2]  "+paths[0], 1)
-	drop(t.TempDir())
-	await("no supported images", 1)
-	s.Move(-1)
-	await("[1/2]  "+paths[1], 2)
-	drop(paths...)
-	await("[1/2]  "+paths[0], 3)
 }

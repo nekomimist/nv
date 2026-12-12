@@ -13,6 +13,7 @@ void nv_close(nv_window *w);
 void nv_title(nv_window *w, const uint16_t *text);
 void nv_error(const uint16_t *text);
 void nv_wake(nv_window *w);
+void nv_activate(nv_window *w);
 nv_event nv_next(nv_window *w);
 uint32_t nv_drop_query(nv_window *w, uint32_t index, uint16_t *text, uint32_t capacity);
 void nv_drop_finish(nv_window *w);
