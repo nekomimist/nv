@@ -239,6 +239,25 @@ and mouse navigation keep working while the pointer is over a card.
   sequential reads through solid RAR/7z archives do not re-decompress
   preceding entries on every load
 
+The regular Windows viewer selects storage through `internal/textureplan`.
+The DirectX driver in Ebitengine 2.8 rounds each texture axis to a power
+of two. An atlas also needs a padding pixel. A dedicated bitmap avoids
+the padding at a power-of-two edge of at least 1024 pixels and avoids
+atlas growth for a base texture of at least 32 MiB that is at least
+three quarters full. In automatic mode a single base texture of at least
+128 MiB can be split when the estimated tiled base area is at most half
+as large. The estimate includes the one-pixel gutters and rounding of
+each tile. The regular viewer still tiles above 8192 pixels by default.
+A positive `max_image_dimension` selects the explicit tiling threshold.
+The Windows heuristic also applies when a user overrides the graphics
+driver. Other platforms keep dimension-based splitting.
+
+`testdata/gpumem` compares the base allocations for synthetic images on
+Windows. Run one process per trial to avoid reusing a previous atlas.
+It sums DXGI local and nonlocal usage separately across adapters at node
+zero. Readings include driver allocations, and the two backends initialize
+different windows. Use the deltas for comparisons within a backend.
+
 Actual file/byte decoding is delegated to `internal/imgdecode` so that the
 decode path can be tested and benchmarked without importing Ebiten. All
 Makefile application targets enable CGO and the `native_decode` tag for

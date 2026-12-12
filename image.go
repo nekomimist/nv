@@ -14,6 +14,7 @@ import (
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
+	"nv/internal/textureplan"
 	"nv/internal/viewer"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -59,10 +60,10 @@ type PreloadStats struct {
 }
 
 const (
-	defaultMaxImageDimension = 8192
-	defaultTileSize          = 2048
+	defaultMaxImageDimension = textureplan.DefaultLimit
+	defaultTileSize          = textureplan.TileSize
 	fallbackTileSize         = 1024
-	tileGutterSize           = 1
+	tileGutterSize           = textureplan.Gutter
 )
 
 type DisplayTile struct {
@@ -625,7 +626,7 @@ func newDefaultImageManager(cacheSize, preloadCount int) *DefaultImageManager {
 }
 
 // SetMaxImageDimension updates the dimension threshold that switches decoded images to tiled rendering.
-// A value of 0 uses the default threshold.
+// A value of 0 uses the automatic texture policy.
 func (m *DefaultImageManager) SetMaxImageDimension(limit int) {
 	if limit < 0 {
 		limit = 0
@@ -1172,11 +1173,12 @@ func (m *DefaultImageManager) createEbitenImageFromDecoded(src image.Image, orig
 		return nil, fmt.Errorf("decoded image is nil for %s", origin)
 	}
 
-	limit := m.preferredMaxDimension()
+	limit := int(m.maxImageDimension.Load())
 	bounds := src.Bounds()
 	width := bounds.Dx()
 	height := bounds.Dy()
-	if limit > 0 && (width > limit || height > limit) {
+	mode := textureplan.Choose(width, height, limit, runtime.GOOS == "windows")
+	if mode == textureplan.Tiled {
 		infoKV("cache", "image_tiling",
 			"path", origin,
 			"width", width,
@@ -1192,8 +1194,9 @@ func (m *DefaultImageManager) createEbitenImageFromDecoded(src image.Image, orig
 		return tiled, nil
 	}
 
-	img, err := newDisplayImageFromImage(src)
+	texture, err := newEbitenImage(src, mode == textureplan.Dedicated)
 	if err == nil {
+		img := createDisplayImageFromEbitenImage(texture)
 		applySourceDims(img, info)
 		return img, nil
 	}
@@ -1213,19 +1216,19 @@ func (m *DefaultImageManager) createEbitenImageFromDecoded(src image.Image, orig
 	return tiled, nil
 }
 
-func newDisplayImageFromImage(src image.Image) (DisplayImage, error) {
+func newEbitenImage(src image.Image, unmanaged bool) (*ebiten.Image, error) {
 	var img *ebiten.Image
 	var recovered any
 	func() {
 		defer func() {
 			recovered = recover()
 		}()
-		img = ebiten.NewImageFromImage(src)
+		img = ebiten.NewImageFromImageWithOptions(src, &ebiten.NewImageFromImageOptions{Unmanaged: unmanaged})
 	}()
 	if recovered != nil {
 		return nil, fmt.Errorf("creating ebiten image: %v", recovered)
 	}
-	return createDisplayImageFromEbitenImage(img), nil
+	return img, nil
 }
 
 func createTiledDisplayImage(src image.Image, tileSize int) (DisplayImage, error) {
@@ -1344,32 +1347,5 @@ func drawTileWithClampedGutter(dst *image.RGBA, src image.Image, srcRect image.R
 var newUnmanagedEbitenImageFn = newUnmanagedEbitenImage
 
 func newUnmanagedEbitenImage(src image.Image) (*ebiten.Image, error) {
-	var img *ebiten.Image
-	var recovered any
-	func() {
-		defer func() {
-			recovered = recover()
-		}()
-		img = ebiten.NewImageFromImageWithOptions(src, &ebiten.NewImageFromImageOptions{Unmanaged: true})
-	}()
-	if recovered != nil {
-		return nil, fmt.Errorf("creating tiled ebiten image: %v", recovered)
-	}
-	return img, nil
-}
-
-func (m *DefaultImageManager) preferredMaxDimension() int {
-	if cfg := int(m.maxImageDimension.Load()); cfg > 0 {
-		return cfg
-	}
-	if size, ok := queryEbitenMaxImageSize(); ok && size > 0 {
-		return size
-	}
-	return defaultMaxImageDimension
-}
-
-func queryEbitenMaxImageSize() (int, bool) {
-	// Current Ebiten stable releases do not expose the texture limit.
-	// Return false so that callers fall back to configuration-driven limits.
-	return 0, false
+	return newEbitenImage(src, true)
 }

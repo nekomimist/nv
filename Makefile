@@ -144,7 +144,7 @@ test:
 .PHONY: test-pure
 test-pure:
 	@echo "Running pure tests..."
-	GOCACHE=/tmp/nv-go-build-cache go test ./navlogic ./internal/collection ./internal/viewer
+	GOCACHE=/tmp/nv-go-build-cache go test ./navlogic ./internal/collection ./internal/viewer ./internal/textureplan
 
 .PHONY: test-jxl-large
 test-jxl-large:
