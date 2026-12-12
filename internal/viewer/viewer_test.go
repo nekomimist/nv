@@ -120,7 +120,7 @@ func TestArchiveSpread(t *testing.T) {
 			pixels := l.cache.entries[i].page.Pixels
 			req.Index++
 			l.Request(req)
-			if nextResult(t, l, ready).Left.Pixels != pixels {
+			if nextResult(t, l, ready).First.Pixels != pixels {
 				t.Fatal("foreground did not reuse the predicted pixels")
 			}
 		})
@@ -129,14 +129,14 @@ func TestArchiveSpread(t *testing.T) {
 	ready := make(chan struct{}, 2)
 	l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultOptions())
 	defer l.Close()
-	l.Request(Request{Book: true, RTL: true})
+	l.Request(Request{Book: true})
 	r := nextResult(t, l, ready)
-	if r.Left.Source.X != 10 || r.Right.Source.X != 9 {
+	if r.First.Source.X != 9 || r.Second.Source.X != 10 {
 		t.Fatalf("wrong page order: %+v", r)
 	}
 	l.Request(Request{Index: 1, Book: true})
 	r = nextResult(t, l, ready)
-	if r.Left.Source.X != 10 || r.Right.Pixels != nil {
+	if r.First.Source.X != 10 || r.Second.Pixels != nil {
 		t.Fatal("last page must stand alone")
 	}
 }
@@ -145,15 +145,25 @@ type testSurface struct {
 	size     image.Point
 	ready    chan struct{}
 	uploads  int
+	slots    [2]*image.RGBA
+	swaps    int
 	drawn    Placement
 	rotation int
 }
 
-func (s *testSurface) Wake()                             { s.ready <- struct{}{} }
-func (s *testSurface) Title(string)                      {}
-func (s *testSurface) Size() image.Point                 { return s.size }
-func (s *testSurface) Clear()                            { s.uploads = 0 }
-func (s *testSurface) Upload(_ int, _ *image.RGBA) error { s.uploads++; return nil }
+func (s *testSurface) Wake()             { s.ready <- struct{}{} }
+func (s *testSurface) Title(string)      {}
+func (s *testSurface) Size() image.Point { return s.size }
+func (s *testSurface) Clear(slot int)    { s.slots[slot] = nil }
+func (s *testSurface) Swap() {
+	s.swaps++
+	s.slots[0], s.slots[1] = s.slots[1], s.slots[0]
+}
+func (s *testSurface) Upload(slot int, p *image.RGBA) error {
+	s.uploads++
+	s.slots[slot] = p
+	return nil
+}
 func (s *testSurface) Draw(p Placement, rotation int, _, _, _ image.Point) error {
 	s.drawn, s.rotation = p, rotation
 	return nil
@@ -194,10 +204,34 @@ func TestSessionNavigationAndRotation(t *testing.T) {
 	}
 	s.ToggleBook()
 	receive(0, 2)
-	s.Move(1)
-	receive(2, 1)
-	s.Move(-1)
+	pair := surface.slots
+	s.ToggleDirection()
+	if s.loading || surface.uploads != 2 || surface.swaps != 1 || surface.slots[0] != pair[1] || surface.slots[1] != pair[0] {
+		t.Fatal("direction change must swap the uploaded pages immediately")
+	}
+	s.ToggleBook()
 	receive(0, 2)
+	if surface.slots[0] != pair[0] || surface.slots[1] != nil {
+		t.Fatal("leaving an RTL spread must keep the first page only")
+	}
+	s.ToggleBook()
+	s.ToggleDirection()
+	receive(0, 3)
+	if surface.slots != pair {
+		t.Fatal("direction change while loading was lost")
+	}
+	s.Reload()
+	receive(0, 5)
+	if surface.slots[0] == pair[0] || surface.slots[1] == pair[1] {
+		t.Fatal("reload retained stale bitmaps")
+	}
+	s.Move(1)
+	receive(2, 6)
+	if surface.slots[1] != nil {
+		t.Fatal("previous right page still resident")
+	}
+	s.Move(-1)
+	receive(0, 8)
 }
 
 func TestForegroundLimitAlsoAppliesToPreload(t *testing.T) {
@@ -231,12 +265,12 @@ func TestForegroundLimitAlsoAppliesToPreload(t *testing.T) {
 		req.Index = 1
 		l.Request(req)
 		<-ready
-		if result := l.Take(); result == nil || result.Err == nil || result.Left.Pixels != nil {
+		if result := l.Take(); result == nil || result.Err == nil || result.First.Pixels != nil {
 			t.Fatalf("unexpected result %+v", result)
 		}
 		req.Index = 0
 		l.Request(req)
-		if nextResult(t, l, ready).Left.Pixels != first.Left.Pixels {
+		if nextResult(t, l, ready).First.Pixels != first.First.Pixels {
 			t.Fatal("lost usable cache entry")
 		}
 	})

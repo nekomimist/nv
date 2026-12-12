@@ -104,7 +104,7 @@ func TestLoaderCacheInvalidation(t *testing.T) {
 			defer l.Close()
 			load := func(reload bool) *image.RGBA {
 				l.Request(Request{Reload: reload})
-				return nextResult(t, l, ready).Left.Pixels
+				return nextResult(t, l, ready).First.Pixels
 			}
 			first := load(false)
 			if (first == load(false)) != (tc.budget >= 4) {

@@ -36,13 +36,34 @@ func TestDirect2D(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.Clear()
+	w.Swap()
+	w.Clear(0)
+	w.Clear(1)
 	strip := image.NewRGBA(image.Rect(0, 0, 32769, 8))
 	if err := w.Upload(0, strip); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Draw(viewer.Placement{Scale: 0.02}, 0, strip.Rect.Size(), strip.Rect.Size(), image.Point{}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestUploadValidatesPixelStorage(t *testing.T) {
+	w := &window{} // Malformed input must never reach native code.
+	valid := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	for _, tc := range []struct {
+		slot int
+		src  *image.RGBA
+	}{
+		{-1, valid}, {2, valid}, {0, nil}, {0, &image.RGBA{}},
+		{0, &image.RGBA{Rect: valid.Rect, Stride: 8}},
+		{0, &image.RGBA{Rect: valid.Rect, Stride: 4, Pix: valid.Pix}},
+		{0, &image.RGBA{Rect: valid.Rect, Stride: 9, Pix: valid.Pix}},
+		{0, &image.RGBA{Rect: valid.Rect, Stride: -8, Pix: valid.Pix}},
+	} {
+		if err := w.Upload(tc.slot, tc.src); err == nil {
+			t.Errorf("accepted slot %d, image %v", tc.slot, tc.src)
+		}
 	}
 }
 
@@ -82,8 +103,8 @@ func TestWindowWakeAndUpload(t *testing.T) {
 	}
 	s := viewer.NewSession(w, []collection.ImagePath{{Path: path}, {Path: path}}, 0)
 	defer s.Close()
-	for _, want := range []int{1, 3} {
-		if want == 3 {
+	for _, want := range []int{1, 2} {
+		if want == 2 {
 			s.ToggleBook()
 		}
 		for w.uploaded < want {
@@ -98,6 +119,10 @@ func TestWindowWakeAndUpload(t *testing.T) {
 		s.ActualSize()
 		s.Drag(4, -3)
 		s.Fit()
+	}
+	s.ToggleDirection()
+	if w.uploaded != 2 {
+		t.Fatalf("direction change caused upload %d", w.uploaded)
 	}
 }
 

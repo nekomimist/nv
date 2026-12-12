@@ -14,13 +14,15 @@ import (
 var ErrSurfaceLost = errors.New("graphics surface lost")
 
 // Surface owns the window and its textures. Wake may run on the worker;
-// every other method runs on the frontend's UI thread. Upload must copy
-// or retain the pixels before returning.
+// every other method runs on the frontend's UI thread. Upload replaces
+// one slot and must copy or retain the pixels before returning. Swap
+// exchanges the two slots, including their associated drawing resources.
 type Surface interface {
 	Wake()
 	Size() image.Point
 	Title(string)
-	Clear()
+	Clear(slot int)
+	Swap()
 	Upload(slot int, src *image.RGBA) error
 	Draw(Placement, int, image.Point, image.Point, image.Point) error
 }
@@ -36,6 +38,7 @@ type Session struct {
 	book, rtl, loading   bool
 	zoom, panX, panY     float64
 	left, right          image.Point
+	revisions            [2]uint64
 	resolution           float64
 	recovering, backward bool
 	previous             map[int]int
@@ -99,9 +102,16 @@ func (a *Session) ToggleBook() {
 
 func (a *Session) ToggleDirection() {
 	a.rtl = !a.rtl
-	if a.book {
-		a.request()
+	if a.book && a.right.X != 0 {
+		a.swap()
+		a.Redraw()
 	}
+}
+
+func (a *Session) swap() {
+	a.window.Swap()
+	a.left, a.right = a.right, a.left
+	a.revisions[0], a.revisions[1] = a.revisions[1], a.revisions[0]
 }
 
 func (a *Session) First() { a.goTo(0) }
@@ -136,7 +146,40 @@ func (a *Session) load(reload bool) {
 	a.loading = true
 	a.window.Title("Loading…  " + a.label())
 	a.hint = a.target(a.window.Size())
-	a.loader.Request(Request{Index: a.index, Book: a.book, RTL: a.rtl, Hint: a.hint, Reload: reload})
+	a.loader.Request(Request{Index: a.index, Book: a.book, Hint: a.hint, Reload: reload})
+}
+
+func (a *Session) clear() {
+	a.window.Clear(0)
+	a.window.Clear(1)
+	a.left, a.right = image.Point{}, image.Point{}
+	a.revisions = [2]uint64{}
+}
+
+func (a *Session) upload(left, right Page) error {
+	// A reversed spread, or switching between one and two pages, can
+	// leave a matching bitmap on the opposite side.
+	if left.revision != 0 && left.revision == a.revisions[1] ||
+		right.revision != 0 && right.revision == a.revisions[0] {
+		a.swap()
+	}
+	for slot, page := range [2]Page{left, right} {
+		if page.Pixels == nil {
+			if a.revisions[slot] != 0 {
+				a.window.Clear(slot)
+				a.revisions[slot] = 0
+			}
+			continue
+		}
+		if page.revision != 0 && a.revisions[slot] == page.revision {
+			continue
+		}
+		if err := a.window.Upload(slot, page.Pixels); err != nil {
+			return err
+		}
+		a.revisions[slot] = page.revision
+	}
+	return nil
 }
 
 func (a *Session) Receive() {
@@ -145,22 +188,22 @@ func (a *Session) Receive() {
 		return
 	}
 	a.loading = false
-	a.window.Clear()
-	a.left, a.right = image.Point{}, image.Point{}
-	a.resolution = 1
+	// The direction may have changed while the worker was decoding.
+	left, right := r.First, r.Second
+	if a.rtl && right.Pixels != nil {
+		left, right = right, left
+	}
 	err := r.Err
 	if err == nil {
-		err = a.window.Upload(0, r.Left.Pixels)
-		if err == nil && r.Right.Pixels != nil {
-			err = a.window.Upload(1, r.Right.Pixels)
-		}
+		err = a.upload(left, right)
 	}
 	if err != nil {
-		a.window.Clear()
+		a.clear()
 		a.window.Title(fmt.Sprintf("NV — %s", err))
 	} else {
-		a.left, a.right = r.Left.Source, r.Right.Source
-		for _, p := range []Page{r.Left, r.Right} {
+		a.left, a.right = left.Source, right.Source
+		a.resolution = 1
+		for _, p := range []Page{left, right} {
 			if p.Pixels != nil {
 				b := p.Pixels.Bounds().Size()
 				a.resolution = min(a.resolution, float64(b.X)/float64(p.Source.X), float64(b.Y)/float64(p.Source.Y))
@@ -239,6 +282,7 @@ func (a *Session) Redraw() {
 	size := a.canvas()
 	if err := a.window.Draw(p, a.rotation, size, a.left, a.right); err != nil {
 		if errors.Is(err, ErrSurfaceLost) && !a.recovering {
+			a.clear()
 			a.recovering = true
 			a.request()
 			return

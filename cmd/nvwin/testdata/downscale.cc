@@ -174,9 +174,11 @@ static int check_alignment(fixture &scene, int rotation, int zoomDivisor) {
         for (int y = 0; y < heights[i]; y++)
             for (int x = 0; x < widths[i]; x++)
                 pixels[y * widths[i] + x] = 0xff000000 | (0x10101 * shade(i, x, y));
-        CHECK(scene.upload(i, reinterpret_cast<const uint8_t *>(pixels.data()), widths[i], heights[i],
+        CHECK(scene.upload(1 - i, reinterpret_cast<const uint8_t *>(pixels.data()), widths[i], heights[i],
                            widths[i] * 4));
     }
+    // Change reading direction without uploading either image again.
+    nv_swap_pages(scene.w);
     readback surface;
     if (surface.open(scene.target(), D2D1::SizeU(160, 160)))
         return 1;

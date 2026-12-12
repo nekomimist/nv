@@ -64,9 +64,10 @@ func (w *window) setFastScale(enabled bool) {
 	}
 }
 
-func (w *window) close() { C.nv_close(w.ptr) }
-func (w *window) Wake()  { C.nv_wake(w.ptr) }
-func (w *window) Clear() { C.nv_clear(w.ptr) }
+func (w *window) close()         { C.nv_close(w.ptr) }
+func (w *window) Wake()          { C.nv_wake(w.ptr) }
+func (w *window) Clear(slot int) { C.nv_clear_slot(w.ptr, C.int(slot)) }
+func (w *window) Swap()          { C.nv_swap_pages(w.ptr) }
 func (w *window) Size() image.Point {
 	var x, y C.int
 	C.nv_size(w.ptr, &x, &y)
@@ -75,8 +76,13 @@ func (w *window) Size() image.Point {
 
 // CreateBitmap copies the pixels synchronously. The window owns only the resulting bitmap.
 func (w *window) Upload(slot int, src *image.RGBA) error {
+	if src == nil {
+		return fmt.Errorf("nil bitmap for slot %d", slot)
+	}
 	size := src.Bounds().Size()
-	if slot < 0 || slot > 1 || size.X <= 0 || size.Y <= 0 || size.Y > 1<<30 || src.Stride > 1<<31-1 {
+	if slot < 0 || slot > 1 || size.X <= 0 || size.Y <= 0 || size.Y > 1<<30 ||
+		src.Stride > 1<<31-1 || size.X > src.Stride/4 ||
+		int64(size.Y-1)*int64(src.Stride)+int64(size.X*4) > int64(len(src.Pix)) {
 		return fmt.Errorf("invalid bitmap slot %d or dimensions %v", slot, size)
 	}
 	hr := C.nv_upload(w.ptr, C.int(slot), (*C.uint8_t)(&src.Pix[0]), C.int(size.X), C.int(size.Y), C.int(src.Stride))

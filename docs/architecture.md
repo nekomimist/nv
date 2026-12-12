@@ -85,6 +85,10 @@ budget. Strided sources retain the existing separate conversion path.
 Direct2D copies pixels synchronously
 with the supplied stride. Oversized bitmaps use overlapping views of that
 same buffer. The window keeps only Direct2D resources after upload.
+The worker returns pages in reading order. The session assigns them to
+left and right slots using the current direction. An immutable revision per
+decode lets it reuse a slot across book-mode changes without retaining the
+Go pixels. Reversing a spread swaps the two resources on the UI thread.
 
 The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
 index belongs to a fixed collection. File size and modification time identify

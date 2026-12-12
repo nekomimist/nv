@@ -28,7 +28,7 @@ func BenchmarkRevisit(b *testing.B) {
 				loader.Request(Request{Index: i, Hint: imgdecode.Hint{MaxWidth: 1280, MaxHeight: 960}})
 				<-ready
 				result := loader.Take()
-				if result == nil || result.Err != nil || result.Index != i || result.Left.Pixels == nil {
+				if result == nil || result.Err != nil || result.Index != i || result.First.Pixels == nil {
 					b.Fatalf("page %d: %+v", i, result)
 				}
 			}

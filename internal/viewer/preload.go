@@ -140,7 +140,7 @@ func (l *Loader) preloadPage(req *ticket, index, keep int, decode preloadFunc) {
 	}
 	l.mu.Lock()
 	if job.owner != nil && job.owner == l.current && p.Pixels != nil && p.bytes() <= limit {
-		l.cache.put(index, version, p)
+		l.storePage(index, version, &p)
 	}
 	l.flight = nil
 	l.changed.Broadcast()

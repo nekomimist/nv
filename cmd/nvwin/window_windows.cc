@@ -277,6 +277,13 @@ void nv_clear(nv_window *w) {
         page.clear();
 }
 
+void nv_clear_slot(nv_window *w, int slot) {
+    if (slot == 0 || slot == 1)
+        w->pages[slot].clear();
+}
+
+void nv_swap_pages(nv_window *w) { std::swap(w->pages[0], w->pages[1]); }
+
 void nv_close(nv_window *w) {
     nv_clear(w);
     release(w->target);
@@ -367,6 +374,8 @@ static HRESULT upload_pixels(ID2D1RenderTarget *target, page &page, const uint8_
 }
 
 uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride) {
+    if (slot < 0 || slot > 1 || !pixels || width <= 0 || height <= 0 || width > stride / 4)
+        return E_INVALIDARG;
     HRESULT hr = ensure_target(w);
     if (FAILED(hr))
         return hr;

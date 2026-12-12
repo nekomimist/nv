@@ -92,7 +92,7 @@ func TestPreloadPromotion(t *testing.T) {
 				}
 				// Unrelated navigation must complete while the old job is blocked.
 				result := nextResult(t, l, ready)
-				if result.Index != r.Index || (result.Left.Pixels == f.Pixels) != (mode == "promote") {
+				if result.Index != r.Index || (result.First.Pixels == f.Pixels) != (mode == "promote") {
 					t.Fatalf("wrong result %+v", result)
 				}
 				release()
@@ -148,7 +148,7 @@ func TestPreloadPlan(t *testing.T) {
 				}
 				l.Request(req)
 				r := nextResult(t, l, ready)
-				l.preload(tc.backward, r.Right.Pixels != nil)
+				l.preload(tc.backward, r.Second.Pixels != nil)
 				synctest.Wait()
 				if !slices.Equal(predicted, tc.want) || len(ready) != 0 || l.cache.used > tc.budget || l.cache.find(tc.index) < 0 {
 					t.Fatalf("got %v, expected %v, bytes %d", predicted, tc.want, l.cache.used)

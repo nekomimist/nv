@@ -12,21 +12,22 @@ import (
 
 // Request describes a single page or a potential spread in reading order.
 type Request struct {
-	Index     int
-	Book, RTL bool
-	Hint      imgdecode.Hint
-	Reload    bool
+	Index  int
+	Book   bool
+	Hint   imgdecode.Hint
+	Reload bool
 }
 
 type Page struct {
-	Pixels *image.RGBA
-	Source image.Point
+	Pixels   *image.RGBA
+	Source   image.Point
+	revision uint64
 }
 
 type Result struct {
 	Request
-	Left, Right Page
-	Err         error
+	First, Second Page
+	Err           error
 }
 
 // The pointer identifies a presentation. The generation also survives
@@ -45,12 +46,13 @@ type Loader struct {
 	workers sync.WaitGroup
 
 	// Protect descriptors only. I/O, decoding and callbacks run unlocked.
-	mu      sync.Mutex
-	changed sync.Cond
-	cache   pageCache
-	current *ticket
-	result  *Result
-	flight  *preloadJob
+	mu       sync.Mutex
+	changed  sync.Cond
+	cache    pageCache
+	revision uint64
+	current  *ticket
+	result   *Result
+	flight   *preloadJob
 }
 
 func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
@@ -192,10 +194,19 @@ func (l *Loader) read(req *ticket, index int, decode decodeFunc) (Page, error) {
 	p := f.page()
 	l.mu.Lock()
 	if l.current == req {
-		l.cache.put(index, version, p)
+		l.storePage(index, version, &p)
 	}
 	l.mu.Unlock()
 	return p, nil
+}
+
+// Caller holds mu. A revision identifies immutable pixels for the lifetime
+// of this loader, including across reloads and changes of decode resolution.
+// The UI can remember it without retaining the pixel buffer.
+func (l *Loader) storePage(index int, version fileVersion, p *Page) {
+	l.revision++
+	p.revision = l.revision
+	l.cache.put(index, version, *p)
 }
 
 func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
@@ -210,7 +221,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 		r.Err = err
 		return r
 	}
-	r.Left = first
+	r.First = first
 	if !req.Book || req.Index+1 >= count {
 		return r
 	}
@@ -221,10 +232,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	a := navlogic.PageMetrics{Width: first.Source.X, Height: first.Source.Y}
 	b := navlogic.PageMetrics{Width: next.Source.X, Height: next.Source.Y}
 	if navlogic.ShouldUseBookMode(a, b, 1.5, nil) {
-		r.Right = next
-		if req.RTL {
-			r.Left, r.Right = r.Right, r.Left
-		}
+		r.Second = next
 	}
 	return r
 }
