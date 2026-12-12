@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package launch
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 
 func TestPureIPCStaleSocket(t *testing.T) {
 	endpoint := localEndpoint(t)
-	path, err := unixSingleInstanceSocketPath(endpoint)
+	path, err := socketPath(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestPureIPCStaleSocket(t *testing.T) {
 	if err := stale.Close(); err != nil {
 		t.Fatal(err)
 	}
-	listener, err := listenSingleInstance(endpoint)
+	listener, err := listen(endpoint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestPureIPCStaleSocket(t *testing.T) {
 	if err := os.WriteFile(path, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if l, err := listenSingleInstance(endpoint); !errors.Is(err, syscall.EADDRINUSE) {
+	if l, err := listen(endpoint); !errors.Is(err, syscall.EADDRINUSE) {
 		if l != nil {
 			l.Close()
 		}

@@ -1,6 +1,6 @@
 //go:build windows
 
-package main
+package launch
 
 import (
 	"errors"
@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type windowsSingleInstanceListener struct {
+type pipeListener struct {
 	name    string
 	accept  sync.Mutex // one owner of ConnectNamedPipe and its OVERLAPPED
 	mu      sync.Mutex // protects pending, closed and the start of a connect
@@ -20,13 +20,13 @@ type windowsSingleInstanceListener struct {
 	closed  bool
 }
 
-func listenSingleInstance(endpoint string) (singleInstanceListener, error) {
-	listener := &windowsSingleInstanceListener{name: windowsPipeName(endpoint)}
+func listen(endpoint string) (listener, error) {
+	listener := &pipeListener{name: pipeName(endpoint)}
 
 	handle, err := listener.newPipe(true)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_PIPE_BUSY) {
-			return nil, errSingleInstanceEndpointInUse
+			return nil, errEndpointInUse
 		}
 		return nil, err
 	}
@@ -35,9 +35,9 @@ func listenSingleInstance(endpoint string) (singleInstanceListener, error) {
 	return listener, nil
 }
 
-func dialSingleInstance(endpoint string, timeout time.Duration) (singleInstanceConn, error) {
-	pipeName := windowsPipeName(endpoint)
-	path, err := windows.UTF16PtrFromString(pipeName)
+func dial(endpoint string, timeout time.Duration) (connection, error) {
+	name := pipeName(endpoint)
+	path, err := windows.UTF16PtrFromString(name)
 	if err != nil {
 		return nil, err
 	}
@@ -50,11 +50,12 @@ func dialSingleInstance(endpoint string, timeout time.Duration) (singleInstanceC
 			0,
 			nil,
 			windows.OPEN_EXISTING,
-			windows.FILE_FLAG_OVERLAPPED,
+			// Forwarding paths only requires identification by the peer.
+			windows.FILE_FLAG_OVERLAPPED|windows.SECURITY_SQOS_PRESENT|windows.SECURITY_IDENTIFICATION,
 			0,
 		)
 		if err == nil {
-			return os.NewFile(uintptr(handle), pipeName), nil
+			return os.NewFile(uintptr(handle), name), nil
 		}
 
 		if !errors.Is(err, windows.ERROR_PIPE_BUSY) {
@@ -69,11 +70,11 @@ func dialSingleInstance(endpoint string, timeout time.Duration) (singleInstanceC
 	}
 }
 
-func isSingleInstanceListenerClosed(err error) bool {
+func isListenerClosed(err error) bool {
 	return errors.Is(err, os.ErrClosed)
 }
 
-func (l *windowsSingleInstanceListener) Accept() (singleInstanceConn, error) {
+func (l *pipeListener) Accept() (connection, error) {
 	l.accept.Lock()
 	defer l.accept.Unlock()
 
@@ -123,7 +124,7 @@ func (l *windowsSingleInstanceListener) Accept() (singleInstanceConn, error) {
 	return os.NewFile(uintptr(handle), l.name), nil
 }
 
-func (l *windowsSingleInstanceListener) Close() error {
+func (l *pipeListener) Close() error {
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -143,7 +144,7 @@ func (l *windowsSingleInstanceListener) Close() error {
 	return errors.Join(err, windows.CloseHandle(handle))
 }
 
-func (l *windowsSingleInstanceListener) newPipe(firstInstance bool) (windows.Handle, error) {
+func (l *pipeListener) newPipe(firstInstance bool) (windows.Handle, error) {
 	name, err := windows.UTF16PtrFromString(l.name)
 	if err != nil {
 		return 0, err
@@ -166,6 +167,6 @@ func (l *windowsSingleInstanceListener) newPipe(firstInstance bool) (windows.Han
 	)
 }
 
-func windowsPipeName(endpoint string) string {
+func pipeName(endpoint string) string {
 	return `\\.\pipe\` + endpoint
 }

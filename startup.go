@@ -205,7 +205,7 @@ func main() {
 	if err != nil {
 		fatalKV("single_instance", "init_failed", "config_path", opts.configPath, "error", err)
 	}
-	isPrimary, err := instanceManager.AcquireOrForward(opts.args, instanceBridge)
+	isPrimary, err := instanceManager.AcquireOrForward(opts.args, instanceBridge.prepareRequest)
 	if err != nil {
 		fatalKV("single_instance", "acquire_failed", "config_path", opts.configPath, "error", err)
 	}

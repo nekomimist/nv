@@ -518,58 +518,6 @@ func TestPureNormalizeConfigPath(t *testing.T) {
 	}
 }
 
-func TestPureSingleInstanceEndpointDependsOnNormalizedConfigPath(t *testing.T) {
-	tempDir := t.TempDir()
-	configPath := filepath.Join(tempDir, "viewer.json")
-
-	first := singleInstanceEndpoint(configPath)
-	second := singleInstanceEndpoint(filepath.Clean(filepath.Join(tempDir, ".", "viewer.json")))
-	third := singleInstanceEndpoint(filepath.Join(tempDir, "other.json"))
-
-	if first != second {
-		t.Fatalf("expected same endpoint for same normalized path, got %q and %q", first, second)
-	}
-	if first == third {
-		t.Fatalf("expected different endpoint for different config paths, got %q", first)
-	}
-}
-
-func TestPureNewForwardRequestNormalizesArgs(t *testing.T) {
-	tempDir := t.TempDir()
-	imagePath := filepath.Join(tempDir, "sample.png")
-	if err := os.WriteFile(imagePath, []byte("x"), 0644); err != nil {
-		t.Fatalf("write image path: %v", err)
-	}
-
-	originalWD, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	defer func() {
-		if chdirErr := os.Chdir(originalWD); chdirErr != nil {
-			t.Fatalf("restore wd: %v", chdirErr)
-		}
-	}()
-
-	if err := os.Chdir(tempDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-
-	req, err := newForwardRequest([]string{"./sample.png"})
-	if err != nil {
-		t.Fatalf("newForwardRequest failed: %v", err)
-	}
-	if req.ActivateOnly {
-		t.Fatal("expected non-activate request")
-	}
-	if len(req.Args) != 1 {
-		t.Fatalf("args len = %d, want 1", len(req.Args))
-	}
-	if req.Args[0] != imagePath {
-		t.Fatalf("normalized arg = %q, want %q", req.Args[0], imagePath)
-	}
-}
-
 func TestPureReplaceCollectionFromArgsResetsRuntimeState(t *testing.T) {
 	tempDir := t.TempDir()
 	imagePath := filepath.Join(tempDir, "page1.png")

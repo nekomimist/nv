@@ -47,6 +47,8 @@ The root Go package contains the Ebiten application. Its `Game` type in
   - Enumeration and natural sorting of files, directories and archive entries
   - Shared ZIP/RAR/7z read abstraction (`archiveHandle`)
   - Bounded archive-handle cache owned by the async load worker
+- `internal/launch/`
+  - Local process ownership, path forwarding and acknowledgement
 - `internal/viewer/`
   - Shared file and archive decoding, device-pixel placement and pan limits
   - Event-driven session and latest-request loader for the Win32 preview
@@ -270,8 +272,10 @@ finished with its state, and closes any active exchange. On Unix the socket
 listener owns removal on close. A second process only tries to reclaim a
 refused socket after checking its identity.
 
-The exchange uses JSON directly on the connection. Dialing, reading the
-request and writing a message each have a 3-second timeout. After dialing,
+The exchange uses JSON directly on the connection. The shared
+`internal/launch` reader limits each request and response to 8 MiB.
+Dialing, reading the request and writing a message each have a 3-second
+timeout. After dialing,
 the forwarding process allows 30 seconds for the exchange including file
 enumeration. A new client includes the expiration time. The primary checks
 it before enumeration and again before queuing the result. Old clients can
