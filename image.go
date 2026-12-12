@@ -641,6 +641,8 @@ func (m *DefaultImageManager) SetMaxImageDimension(limit int) {
 // so a request that arrives while this goroutine was blocked isn't stuck
 // behind a still-empty refineRequests wakeup).
 func (m *DefaultImageManager) asyncLoadWorker() {
+	endBatch := imgdecode.BeginBatch()
+	defer endBatch()
 	defer m.archiveCache.CloseAll()
 	for {
 		select {

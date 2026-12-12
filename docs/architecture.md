@@ -222,6 +222,13 @@ With native decode enabled:
   fetched by `make windows-deps` with the matching `WINDOWS_ARCH`; see
   `THIRD_PARTY_NOTICES.md` for their licence terms) for PNG and WebP, and
   the Windows Imaging Component (WIC) for JPEG and as the PNG fallback.
+- Each image worker in the regular viewer and the foreground worker in the
+  preview hold a COM multithreaded apartment reference during their lifetime.
+  Individual WIC decodes lock their OS thread, open a single frame, resolve
+  the display hint and copy directly into Go-owned RGBA. The input stays
+  pinned until the WIC memory stream closes. No COM frame survives a decode.
+  Inputs or outputs outside WIC's 32-bit buffer range are rejected before
+  the destination allocation, including on the fallback path.
 - Windows x64 uses MinGW-w64 GCC; ARM64 uses Zig's C/C++ cross-compiler
   targeting `aarch64-windows-gnu`. The decode implementation is shared.
 - JPEG and WebP always try native decode first in native builds.
@@ -235,8 +242,7 @@ With native decode enabled:
 - WebP decodes through a shared libwebp path
   (`internal/imgdecode/native_webp.go`) on both platforms; Windows does not
   use WIC for WebP, so there is no dependency on an installed WIC WebP
-  codec. Any native decode failure falls back to the pure-Go decoder, same
-  as any other unsupported format.
+  codec. Ordinary codec failures fall back to the registered Go decoder.
 - JPEG XL uses the registered pure-Go decoder in every build and never enters
   the native dispatch path.
 - `internal/imgdecode/native_linux.go` and `native_windows.go` keep only

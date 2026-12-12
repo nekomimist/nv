@@ -67,6 +67,8 @@ func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFu
 	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *ticket, 1)}
 	l.changed.L = &l.mu
 	l.workers.Go(func() {
+		endBatch := imgdecode.BeginBatch()
+		defer endBatch()
 		defer closeCache()
 		var generation uint64
 		for req := range l.pending {

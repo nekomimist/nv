@@ -19,6 +19,7 @@ import (
 )
 
 var errNativeUnavailable = errors.New("native decoder unavailable")
+var errImageTooLarge = errors.New("image exceeds decoder limits")
 
 const nativePNGMinPixels = 1_000_000
 
@@ -173,6 +174,10 @@ func DecodeBytesScaled(data []byte, origin string, hint Hint) (image.Image, Info
 	img, info, err := decodeNative(data, origin, hint)
 	if err == nil {
 		return img, info, nil
+	}
+	// A fallback could allocate the entire source after a size rejection.
+	if errors.Is(err, errImageTooLarge) {
+		return nil, Info{}, err
 	}
 	nativeErr := err
 
