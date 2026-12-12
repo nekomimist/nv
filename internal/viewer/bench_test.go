@@ -22,7 +22,7 @@ func BenchmarkRevisit(b *testing.B) {
 		b.Run(kind, func(b *testing.B) {
 			paths := benchmarkPair(b, kind)
 			ready := make(chan struct{}, 1)
-			loader := NewLoader(paths, func() { ready <- struct{}{} }, DefaultCacheBytes)
+			loader := NewLoader(paths, func() { ready <- struct{}{} }, DefaultOptions())
 			defer loader.Close()
 			turn := func(i int) {
 				loader.Request(Request{Index: i, Hint: imgdecode.Hint{MaxWidth: 1280, MaxHeight: 960}})

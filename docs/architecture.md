@@ -99,6 +99,14 @@ can take over a prediction in progress. A jump, reload or change of resolution
 releases that wait. Speculative completion never posts a window message.
 Neither worker holds the shared lock across file reads, codecs or UI callbacks.
 
+The preview checks the encoded length of ordinary files and the unpacked
+length of ZIP, 7z and RAR entries before allocating. Unknown-size entries
+use a bounded stream. The decode limit applies to the actual resolution
+in RGBA bytes. Registered decoders must pass a full-size header check before
+fallback. These checks do not account for codec scratch space, high bit
+depth intermediates, archive dictionaries, multiple frames or the GPU.
+The regular viewer keeps its existing per-file size policy.
+
 Run `make test-pure` to exercise the portable packages. On Windows with the
 native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
 for hidden-window tests. Add `-bench BenchmarkDirect2DUpload -benchmem` to
@@ -231,7 +239,8 @@ With native decode enabled:
   the destination allocation, including on the fallback path.
 - Windows x64 uses MinGW-w64 GCC; ARM64 uses Zig's C/C++ cross-compiler
   targeting `aarch64-windows-gnu`. The decode implementation is shared.
-- JPEG and WebP always try native decode first in native builds.
+- File signatures select native codecs independently of the file name.
+  JPEG and WebP always try native decode first in native builds.
 - PNG only tries native decode for images of at least 1 megapixel; smaller
   PNG files stay on the standard decoder to avoid native setup overhead.
 - The native PNG fast path accepts 8-bit grayscale or RGB, each with or

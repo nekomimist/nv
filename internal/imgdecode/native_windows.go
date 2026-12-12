@@ -24,7 +24,6 @@ import (
 	"image"
 	"math"
 	"runtime"
-	"strings"
 	"unsafe"
 )
 
@@ -35,31 +34,6 @@ import (
 func BeginBatch() func() {
 	cookie := C.nv_wic_begin_batch()
 	return func() { C.nv_wic_end_batch(cookie) }
-}
-
-func decodeNative(data []byte, origin string, hint Hint) (image.Image, Info, error) {
-	if len(data) == 0 {
-		return nil, Info{}, errNativeUnavailable
-	}
-
-	switch lowerOrigin := strings.ToLower(origin); {
-	case isPNGData(data) || strings.HasSuffix(lowerOrigin, ".png"):
-		return decodeNativePNG(data)
-	case isJPEGData(data) || strings.HasSuffix(lowerOrigin, ".jpg") || strings.HasSuffix(lowerOrigin, ".jpeg"):
-		return decodeNativeJPEG(data, hint)
-	case isWebPData(data) || strings.HasSuffix(lowerOrigin, ".webp"):
-		// libwebp (native_webp.go), not WIC: measured substantially faster
-		// (191ms vs 532ms on a 4784x6278 fixture) and, unlike the WIC WebP
-		// codec, always present -- no dependency on an optional Windows
-		// component. There is no WIC WebP fallback here; on any libwebp
-		// failure DecodeBytesScaled's existing outer fallback to
-		// golang.org/x/image/webp already provides the same graceful
-		// degradation WIC would have, without the complexity of trying two
-		// native paths.
-		return decodeNativeWebP(data, hint)
-	default:
-		return nil, Info{}, errNativeUnavailable
-	}
 }
 
 func nativeEnabled() bool {
@@ -127,6 +101,9 @@ func decodeNativeWIC(data []byte, hint Hint) (image.Image, Info, error) {
 	w, h := sw, sh
 	if frame.jpeg != 0 {
 		w, h = wicJPEGSize(sw, sh, hint)
+	}
+	if err := hint.checkRGBA(w, h); err != nil {
+		return nil, Info{}, err
 	}
 	// CopyPixels takes a UINT for the entire output buffer.
 	if uint64(w)*uint64(h) > math.MaxUint32/4 {

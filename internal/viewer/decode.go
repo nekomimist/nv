@@ -19,19 +19,23 @@ type Frame struct {
 // Decode uses a worker-local archive cache. File I/O is included in Decode
 // for ordinary files, while archive extraction is measured separately.
 func Decode(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint) (Frame, error) {
+	return decodePage(cache, path, hint, 0)
+}
+
+func decodePage(cache *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, inputLimit int64) (Frame, error) {
 	var f Frame
 	var err error
 	start := time.Now()
-	if path.ArchivePath == "" {
+	if path.ArchivePath == "" && inputLimit == 0 {
 		f.Pixels, f.Info, err = imgdecode.DecodeFileScaled(path.Path, hint)
 	} else {
-		data, readErr := cache.ReadEntry(path.ArchivePath, path.EntryPath)
+		data, readErr := cache.ReadImage(path, inputLimit)
 		f.Read = time.Since(start)
 		if readErr != nil {
-			return f, readErr
+			return f, fmt.Errorf("reading %s: %w", path.Path, readErr)
 		}
 		start = time.Now()
-		f.Pixels, f.Info, err = imgdecode.DecodeBytesScaled(data, path.EntryPath, hint)
+		f.Pixels, f.Info, err = imgdecode.DecodeBytesScaled(data, path.Path, hint)
 	}
 	f.Decode = time.Since(start)
 	if err != nil {

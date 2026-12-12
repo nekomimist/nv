@@ -149,6 +149,15 @@ It considers JPEG, PNG and WebP files on disk and in ZIP archives, up to
 cache space. Use `-preload=false` to skip this work. Disabling the cache
 also disables preloading. Other formats and archives load on demand.
 
+Two independent limits apply to foreground loads in the preview. Both are
+per page. Set either flag to zero to remove that specific limit for trusted
+files. These limits do not bound total process memory.
+
+| Flag | Default | Applies to |
+|---|---:|---|
+| `-max-input-mib` | 256 | An image file or one extracted archive entry |
+| `-max-image-mib` | 1024 | Decoded width × height × 4, after supported JPEG or WebP reduction |
+
 This preview uses fixed controls and a separate event loop. It does not read or
 write the regular viewer's settings. Help, settings, single-instance forwarding
 and learned spread rules remain in the regular viewer.

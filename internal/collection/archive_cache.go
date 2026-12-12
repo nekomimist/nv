@@ -53,42 +53,31 @@ func NewArchiveCache() *ArchiveCache {
 	return &ArchiveCache{lru: l}
 }
 
-// ReadEntry returns the decompressed bytes of entryName inside the
-// archive at archivePath, reusing a cached handle when possible.
+// ReadEntry retains the unrestricted entry API for the regular viewer.
 func (c *ArchiveCache) ReadEntry(archivePath, entryName string) ([]byte, error) {
-	info, err := os.Stat(archivePath)
-	if err != nil {
-		return nil, err
-	}
-
-	cached, err := c.handleFor(archivePath, info)
-	if err != nil {
-		return nil, err
-	}
-
-	data, err := cached.handle.ReadEntry(entryName)
-	if errors.Is(err, errArchivePositionPassed) {
-		// rar only: the requested entry lies before the reader's current
-		// position and can't be re-read sequentially. Reopen fresh and
-		// retry exactly once.
-		c.lru.Remove(archivePath)
-		cached, err = c.open(archivePath, info)
-		if err != nil {
-			return nil, err
-		}
-		data, err = cached.handle.ReadEntry(entryName)
-	}
-	return data, err
+	return c.ReadImage(ImagePath{ArchivePath: archivePath, EntryPath: entryName}, 0)
 }
 
-// ReadAhead reads an ordinary file or random-access ZIP entry for optional
-// preloading. Reject large inputs before allocating and verify the actual
-// length at EOF. A solid archive may require walking all previous entries.
-// Leave those reads to the foreground worker and its sequential cursor.
+// ReadAhead skips archives that could require a full sequential scan.
+// A ZIP entry must fit both before and after decompression.
 func (c *ArchiveCache) ReadAhead(path ImagePath, limit int64) ([]byte, error) {
-	if limit <= 0 || limit > maxPreallocate {
+	if limit <= 0 {
 		return nil, fmt.Errorf("invalid read-ahead limit %d", limit)
 	}
+	if path.ArchivePath != "" && !strings.EqualFold(filepath.Ext(path.ArchivePath), ".zip") {
+		return nil, errors.New("archive ineligible for read-ahead")
+	}
+	return c.readImage(path, limit, true)
+}
+
+// ReadImage reads the encoded image, bounding the unpacked size of a
+// single archive entry independently of the size of the entire archive.
+// Zero means no explicit limit. Each worker owns a separate cache.
+func (c *ArchiveCache) ReadImage(path ImagePath, limit int64) ([]byte, error) {
+	return c.readImage(path, limit, false)
+}
+
+func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byte, error) {
 	if path.ArchivePath == "" {
 		f, err := os.Open(path.Path)
 		if err != nil {
@@ -99,13 +88,15 @@ func (c *ArchiveCache) ReadAhead(path ImagePath, limit int64) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
-			return nil, errors.New("file ineligible for read-ahead")
+		if !info.Mode().IsRegular() || info.Size() < 0 {
+			return nil, fmt.Errorf("%s is not a regular file", path.Path)
 		}
-		return readSizedEntry(f, uint64(info.Size()))
-	}
-	if !strings.EqualFold(filepath.Ext(path.ArchivePath), ".zip") {
-		return nil, errors.New("archive ineligible for read-ahead")
+		size := uint64(info.Size())
+		if err := checkInputSize(size, limit); err != nil {
+			return nil, err
+		}
+		// Filesystem size comes from the open file, unlike archive metadata.
+		return readExact(f, size)
 	}
 	info, err := os.Stat(path.ArchivePath)
 	if err != nil {
@@ -115,15 +106,25 @@ func (c *ArchiveCache) ReadAhead(path ImagePath, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	h, ok := cached.handle.(*zipArchiveHandle)
-	if !ok {
-		return nil, errors.New("archive does not support random reads")
+	if ahead {
+		h, ok := cached.handle.(*zipArchiveHandle)
+		if !ok {
+			return nil, errors.New("archive does not support random reads")
+		}
+		if entry := h.files[path.EntryPath]; entry == nil || entry.CompressedSize64 > uint64(limit) {
+			return nil, errors.New("entry ineligible for read-ahead")
+		}
 	}
-	entry := h.files[path.EntryPath]
-	if entry == nil || entry.UncompressedSize64 > uint64(limit) || entry.CompressedSize64 > uint64(limit) {
-		return nil, errors.New("entry ineligible for read-ahead")
+	data, err := cached.handle.ReadEntry(path.EntryPath, limit)
+	if errors.Is(err, errArchivePositionPassed) {
+		c.lru.Remove(path.ArchivePath)
+		cached, err = c.open(path.ArchivePath, info)
+		if err != nil {
+			return nil, err
+		}
+		data, err = cached.handle.ReadEntry(path.EntryPath, limit)
 	}
-	return h.ReadEntry(path.EntryPath)
+	return data, err
 }
 
 // handleFor returns a cached handle for archivePath, transparently

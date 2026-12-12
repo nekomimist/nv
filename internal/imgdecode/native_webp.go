@@ -105,6 +105,9 @@ func decodeNativeWebP(data []byte, hint Hint) (image.Image, Info, error) {
 
 	outWidth, outHeight := ContainTarget(int(srcWidth), int(srcHeight), hint)
 
+	if err := hint.checkRGBA(outWidth, outHeight); err != nil {
+		return nil, Info{}, err
+	}
 	buf, stride, err := newRGBABuffer(outWidth, outHeight)
 	if err != nil {
 		return nil, Info{}, err

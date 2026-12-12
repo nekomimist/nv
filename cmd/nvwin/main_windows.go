@@ -24,24 +24,37 @@ func main() {
 	}
 }
 
-func run(args []string) error {
+func parseOptions(args []string) (viewer.Options, []string, error) {
 	options := viewer.DefaultOptions()
 	flags := flag.NewFlagSet("nv-win32", flag.ContinueOnError)
 	var usage strings.Builder
 	flags.SetOutput(&usage)
-	cacheMiB := flags.Int64("cache-mib", options.CacheBytes>>20, "memory for decoded pages in MiB")
+	cache := flags.Int64("cache-mib", options.CacheBytes>>20, "memory for decoded pages in MiB")
+	input := flags.Int64("max-input-mib", options.MaxInputBytes>>20, "maximum file or extracted entry size in MiB")
+	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
 	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
-			return fmt.Errorf("%s", usage.String())
+			return options, nil, fmt.Errorf("%s", usage.String())
 		}
+		return options, nil, err
+	}
+	for _, mib := range []int64{*cache, *input, *pixels} {
+		if mib < 0 || mib > math.MaxInt64>>20 {
+			return options, nil, fmt.Errorf("invalid memory limit: %d MiB", mib)
+		}
+	}
+	options.CacheBytes = *cache << 20
+	options.MaxInputBytes = *input << 20
+	options.MaxRGBABytes = *pixels << 20
+	return options, flags.Args(), nil
+}
+
+func run(args []string) error {
+	options, args, err := parseOptions(args)
+	if err != nil {
 		return err
 	}
-	if *cacheMiB < 0 || *cacheMiB > math.MaxInt64>>20 {
-		return fmt.Errorf("invalid cache budget: %d MiB", *cacheMiB)
-	}
-	options.CacheBytes = *cacheMiB << 20
-	args = flags.Args()
 	var skipped error
 	paths, err := collection.Collect(args, collection.NaturalOrder, func(path string, err error) { skipped = fmt.Errorf("%s: %w", path, err) })
 	if err != nil {

@@ -8,6 +8,27 @@ import (
 	"math"
 )
 
+func decodeNative(data []byte, hint Hint) (image.Image, Info, error) {
+	switch {
+	case isJPEGData(data):
+		return decodeNativeJPEG(data, hint)
+	case isWebPData(data):
+		return decodeNativeWebP(data, hint)
+	case isPNGData(data):
+		w, h, ok := pngDimensions(data)
+		if !ok {
+			return nil, Info{}, errNativeUnavailable
+		}
+		if err := hint.checkRGBA(w, h); err != nil {
+			return nil, Info{}, err
+		}
+		if int64(w)*int64(h) >= nativePNGMinPixels {
+			return decodeNativePNG(data)
+		}
+	}
+	return nil, Info{}, errNativeUnavailable
+}
+
 // newRGBABuffer allocates a tightly packed 4-bytes-per-pixel buffer for the
 // given dimensions, guarding against invalid sizes and overflow in
 // stride*height before allocating. Shared by every native decode path

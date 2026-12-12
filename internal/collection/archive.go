@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,8 +37,8 @@ var errArchivePositionPassed = errors.New("archive: entry position already passe
 type archiveHandle interface {
 	// Entries returns the archive's entries in physical/on-disk order.
 	Entries() []archiveEntry
-	// ReadEntry returns the decompressed bytes of the named entry.
-	ReadEntry(name string) ([]byte, error)
+	// ReadEntry returns the decompressed entry. A positive limit caps its size.
+	ReadEntry(name string, limit int64) ([]byte, error)
 	Close() error
 }
 
@@ -101,12 +102,15 @@ func newZipArchiveHandle(archivePath string) (archiveHandle, error) {
 
 func (h *zipArchiveHandle) Entries() []archiveEntry { return h.entries }
 
-func (h *zipArchiveHandle) ReadEntry(name string) ([]byte, error) {
+func (h *zipArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
 	f, ok := h.files[name]
 	if !ok {
 		return nil, fmt.Errorf("entry %s not found in %s", name, h.archivePath)
 	}
 
+	if err := checkInputSize(f.UncompressedSize64, limit); err != nil {
+		return nil, err
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
@@ -155,12 +159,15 @@ func newSevenZipArchiveHandle(archivePath string) (archiveHandle, error) {
 
 func (h *sevenZipArchiveHandle) Entries() []archiveEntry { return h.entries }
 
-func (h *sevenZipArchiveHandle) ReadEntry(name string) ([]byte, error) {
+func (h *sevenZipArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
 	f, ok := h.files[name]
 	if !ok {
 		return nil, fmt.Errorf("entry %s not found in %s", name, h.archivePath)
 	}
 
+	if err := checkInputSize(f.UncompressedSize, limit); err != nil {
+		return nil, err
+	}
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
@@ -245,7 +252,7 @@ func (h *rarArchiveHandle) Entries() []archiveEntry {
 	return h.entries
 }
 
-func (h *rarArchiveHandle) ReadEntry(name string) ([]byte, error) {
+func (h *rarArchiveHandle) ReadEntry(name string, limit int64) ([]byte, error) {
 	if p, ok := h.index[name]; ok && p <= h.pos {
 		return nil, errArchivePositionPassed
 	}
@@ -263,12 +270,16 @@ func (h *rarArchiveHandle) ReadEntry(name string) ([]byte, error) {
 			continue
 		}
 
-		data, err := io.ReadAll(h.r)
-		if err != nil {
+		// Even a rejected or corrupt entry has advanced the cursor.
+		h.pos = h.index[name]
+		if header.UnKnownSize || header.UnPackedSize < 0 {
+			return readStream(h.r, limit)
+		}
+		size := uint64(header.UnPackedSize)
+		if err := checkInputSize(size, limit); err != nil {
 			return nil, err
 		}
-		h.pos = h.index[name]
-		return data, nil
+		return readSizedEntry(h.r, size)
 	}
 }
 
@@ -279,12 +290,54 @@ func (h *rarArchiveHandle) Close() error {
 
 const maxPreallocate = 64 << 20
 
+var ErrInputTooLarge = errors.New("encoded image exceeds input limit")
+
+func checkInputSize(size uint64, limit int64) error {
+	if limit > 0 && size > uint64(limit) {
+		return fmt.Errorf("%w: %d bytes (limit %d)", ErrInputTooLarge, size, limit)
+	}
+	return nil
+}
+
+// Unknown-size RAR entries need a streaming bound. Read one extra byte
+// to distinguish a valid exact fit from an input truncated by the limit.
+func readStream(r io.Reader, limit int64) ([]byte, error) {
+	if limit > 0 && limit < math.MaxInt64 {
+		r = io.LimitReader(r, limit+1)
+	}
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkInputSize(uint64(len(b)), limit); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
 // readSizedEntry avoids ReadAll's final copy on typical images. Limit
 // speculative allocation from untrusted metadata. Oversized entries keep
 // the streaming growth behavior of the original reader.
 func readSizedEntry(r io.Reader, size uint64) ([]byte, error) {
 	if size > maxPreallocate {
-		return io.ReadAll(r)
+		if size > math.MaxInt {
+			return nil, ErrInputTooLarge
+		}
+		data, err := readStream(r, int64(size))
+		if err != nil {
+			return nil, err
+		}
+		if uint64(len(data)) != size {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return data, nil
+	}
+	return readExact(r, size)
+}
+
+func readExact(r io.Reader, size uint64) ([]byte, error) {
+	if size > math.MaxInt {
+		return nil, ErrInputTooLarge
 	}
 	buf := make([]byte, int(size))
 	// ReadFull can suppress an error returned alongside the final bytes.

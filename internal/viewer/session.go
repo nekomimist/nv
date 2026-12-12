@@ -43,11 +43,18 @@ type Session struct {
 }
 
 type Options struct {
-	CacheBytes int64
-	Preload    bool
+	CacheBytes    int64
+	Preload       bool
+	MaxInputBytes int64
+	MaxRGBABytes  int64
 }
 
-func DefaultOptions() Options { return Options{CacheBytes: DefaultCacheBytes, Preload: true} }
+func DefaultOptions() Options {
+	return Options{
+		CacheBytes: DefaultCacheBytes, Preload: true,
+		MaxInputBytes: 256 << 20, MaxRGBABytes: 1024 << 20,
+	}
+}
 
 func NewSession(surface Surface, paths []collection.ImagePath, index int) *Session {
 	return NewSessionWithOptions(surface, paths, index, DefaultOptions())
@@ -58,11 +65,8 @@ func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index 
 		window:   surface,
 		paths:    paths,
 		index:    index,
-		loader:   NewLoader(paths, surface.Wake, options.CacheBytes),
+		loader:   NewLoader(paths, surface.Wake, options),
 		previous: make(map[int]int),
-	}
-	if options.Preload && options.CacheBytes > 0 && len(paths) > 1 {
-		a.loader.enablePreload()
 	}
 	a.request()
 	return a

@@ -3,6 +3,7 @@ package viewer
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -105,9 +106,8 @@ func TestArchiveSpread(t *testing.T) {
 	t.Run("reuse predicted ZIP pixels", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			ready := make(chan struct{}, 2)
-			l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultCacheBytes)
+			l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultOptions())
 			defer l.Close()
-			l.enablePreload()
 			req := Request{Hint: imgdecode.Hint{MaxWidth: 50, MaxHeight: 50}}
 			l.Request(req)
 			nextResult(t, l, ready)
@@ -127,7 +127,7 @@ func TestArchiveSpread(t *testing.T) {
 	})
 
 	ready := make(chan struct{}, 2)
-	l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultCacheBytes)
+	l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultOptions())
 	defer l.Close()
 	l.Request(Request{Book: true, RTL: true})
 	r := nextResult(t, l, ready)
@@ -198,4 +198,46 @@ func TestSessionNavigationAndRotation(t *testing.T) {
 	receive(2, 1)
 	s.Move(-1)
 	receive(0, 2)
+}
+
+func TestForegroundLimitAlsoAppliesToPreload(t *testing.T) {
+	dir := t.TempDir()
+	var paths []collection.ImagePath
+	for _, n := range []int{1, 32} {
+		var data bytes.Buffer
+		if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, n, n))); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, fmt.Sprintf("p%d.png", n))
+		if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, collection.ImagePath{Path: path})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan struct{}, 1)
+		options := DefaultOptions()
+		options.MaxRGBABytes = 4
+		l := NewLoader(paths, func() { ready <- struct{}{} }, options)
+		defer l.Close()
+		req := Request{Hint: imgdecode.Hint{MaxWidth: 64, MaxHeight: 64}}
+		l.Request(req)
+		first := nextResult(t, l, ready)
+		l.preload(false, false)
+		synctest.Wait()
+		if l.cache.find(1) >= 0 {
+			t.Fatal("preload bypassed image limit")
+		}
+		req.Index = 1
+		l.Request(req)
+		<-ready
+		if result := l.Take(); result == nil || result.Err == nil || result.Left.Pixels != nil {
+			t.Fatalf("unexpected result %+v", result)
+		}
+		req.Index = 0
+		l.Request(req)
+		if nextResult(t, l, ready).Left.Pixels != first.Left.Pixels {
+			t.Fatal("lost usable cache entry")
+		}
+	})
 }

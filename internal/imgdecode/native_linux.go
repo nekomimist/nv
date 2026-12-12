@@ -312,29 +312,8 @@ import (
 	"fmt"
 	"image"
 	"runtime"
-	"strings"
 	"unsafe"
 )
-
-func decodeNative(data []byte, origin string, hint Hint) (image.Image, Info, error) {
-	if len(data) == 0 {
-		return nil, Info{}, errNativeUnavailable
-	}
-
-	switch lowerOrigin := strings.ToLower(origin); {
-	case isPNGData(data) || strings.HasSuffix(lowerOrigin, ".png"):
-		// PNG has no DCT-style scaled decode in libpng or the libdeflate
-		// fast path, so the hint is ignored here and Info always reports
-		// Reduced == false.
-		return decodeNativePNG(data)
-	case isJPEGData(data) || strings.HasSuffix(lowerOrigin, ".jpg") || strings.HasSuffix(lowerOrigin, ".jpeg"):
-		return decodeNativeJPEG(data, hint)
-	case isWebPData(data) || strings.HasSuffix(lowerOrigin, ".webp"):
-		return decodeNativeWebP(data, hint)
-	default:
-		return nil, Info{}, errNativeUnavailable
-	}
-}
 
 func nativeEnabled() bool {
 	return true
@@ -406,6 +385,9 @@ func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
 	var outWidth, outHeight C.int
 	C.nv_jpeg_pick_scale(srcWidth, srcHeight, C.int(targetW), C.int(targetH), &outWidth, &outHeight)
 
+	if err := hint.checkRGBA(int(outWidth), int(outHeight)); err != nil {
+		return nil, Info{}, err
+	}
 	buf, stride, err := newRGBABuffer(int(outWidth), int(outHeight))
 	if err != nil {
 		return nil, Info{}, err

@@ -2,10 +2,12 @@ package imgdecode
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -322,4 +324,34 @@ func encodeTestJXL(t *testing.T, src image.Image) []byte {
 		t.Fatalf("JPEG XL encode: %v", err)
 	}
 	return buf.Bytes()
+}
+
+func TestPixelLimit(t *testing.T) {
+	const n = 32
+	limit := int64(n * n * 4)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"small.png", encodeTestPNG(t, n, n)},
+		{"small.jxl", encodeTestJXL(t, image.NewNRGBA(image.Rect(0, 0, n, n)))},
+		{"small.jpg", mustEncodeJPEG(t, "small", n, n).data},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := DecodeBytesScaled(tc.data, tc.name, Hint{MaxRGBABytes: limit - 1}); !errors.Is(err, errImageTooLarge) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if _, _, err := DecodeBytesScaled(tc.data, tc.name, Hint{MaxRGBABytes: limit}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if _, _, err := DecodeBytesScaled(encodeTestPNG(t, 1024, 1024), "huge.jpg", Hint{MaxWidth: 1, MaxHeight: 1, MaxRGBABytes: limit}); !errors.Is(err, errImageTooLarge) {
+		t.Fatalf("PNG ignored the limit: %v", err)
+	}
+	for _, size := range []image.Point{{0, 1}, {1, -1}, {math.MaxInt, math.MaxInt}} {
+		if err := (Hint{MaxRGBABytes: limit}).checkRGBA(size.X, size.Y); !errors.Is(err, errImageTooLarge) {
+			t.Fatal(size, err)
+		}
+	}
 }

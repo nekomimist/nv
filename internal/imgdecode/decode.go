@@ -9,9 +9,8 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"os"
-	"path/filepath"
-	"strings"
 
 	_ "github.com/gen2brain/jxl"
 	_ "golang.org/x/image/bmp"
@@ -28,6 +27,21 @@ const nativePNGMinPixels = 1_000_000
 type Hint struct {
 	MaxWidth  int
 	MaxHeight int
+	// MaxRGBABytes is a hard per-image limit on the pixel count expressed
+	// as packed RGBA. It applies to the actual decode size, including a
+	// registered decoder's full-size fallback. Zero disables the limit.
+	MaxRGBABytes int64
+}
+
+func (hint Hint) checkRGBA(w, h int) error {
+	limit := hint.MaxRGBABytes
+	if limit <= 0 {
+		limit = math.MaxInt
+	}
+	if w <= 0 || h <= 0 || int64(h) > limit/4/int64(w) {
+		return fmt.Errorf("%w: %dx%d RGBA (limit %d bytes)", errImageTooLarge, w, h, limit)
+	}
+	return nil
 }
 
 // Info describes what a scaled decode actually produced.
@@ -129,7 +143,7 @@ func DecodeFile(path string) (image.Image, error) {
 // request a reduced-resolution decode where the underlying decoder supports
 // it. Callers that do not need Info can use DecodeFile instead.
 func DecodeFileScaled(path string, hint Hint) (image.Image, Info, error) {
-	if !nativeEnabled() {
+	if !nativeEnabled() && hint.MaxRGBABytes <= 0 {
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, Info{}, err
@@ -160,28 +174,28 @@ func DecodeBytes(data []byte, origin string) (image.Image, error) {
 // reduced-resolution decode where the underlying decoder supports it (JPEG
 // and WebP via the native decoder only). Every other path -- PNG, JPEG XL,
 // other non-JPEG/WebP formats, and the registered Go decoders in general --
-// ignores hint and decodes at full resolution, reporting Info.Reduced ==
-// false. Callers that do not need Info can use DecodeBytes instead.
+// requires full resolution and reports Info.Reduced == false. The output
+// limit still applies. Callers that do not need Info can use DecodeBytes.
 func DecodeBytesScaled(data []byte, origin string, hint Hint) (image.Image, Info, error) {
-	if !shouldTryNative(data, origin) {
-		img, err := decodeRegistered(data)
-		if err != nil {
-			return nil, Info{}, err
-		}
-		return img, infoFromImage(img), nil
-	}
-
-	img, info, err := decodeNative(data, origin, hint)
-	if err == nil {
+	// The signature chooses the decoder. An archive member may have a
+	// misleading extension, and normalizing a long path can allocate.
+	img, info, nativeErr := decodeNative(data, hint)
+	if nativeErr == nil {
 		return img, info, nil
 	}
-	// A fallback could allocate the entire source after a size rejection.
-	if errors.Is(err, errImageTooLarge) {
-		return nil, Info{}, err
+	if errors.Is(nativeErr, errImageTooLarge) {
+		return nil, Info{}, nativeErr
 	}
-	nativeErr := err
-
-	img, err = decodeRegistered(data)
+	if hint.MaxRGBABytes > 0 {
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, Info{}, fmt.Errorf("reading dimensions for %s: %w", origin, err)
+		}
+		if err := hint.checkRGBA(cfg.Width, cfg.Height); err != nil {
+			return nil, Info{}, err
+		}
+	}
+	img, err := decodeRegistered(data)
 	if err != nil {
 		if nativeErr != errNativeUnavailable {
 			return nil, Info{}, fmt.Errorf("native decode failed: %v; Go decode failed: %w", nativeErr, err)
@@ -197,32 +211,6 @@ func infoFromImage(img image.Image) Info {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
 	return Info{Width: w, Height: h, SourceWidth: w, SourceHeight: h, Reduced: false}
-}
-
-func shouldTryNative(data []byte, origin string) bool {
-	if !nativeEnabled() {
-		return false
-	}
-	if isJPEGData(data) || hasJPEGExt(origin) {
-		return true
-	}
-	if isWebPData(data) || hasWebPExt(origin) {
-		// Unlike PNG, WebP has no small-image threshold: the pure-Go
-		// golang.org/x/image/webp fallback is dramatically slower than the
-		// native decoder at every size (measured ~582ms / ~51.6 MPix/s for
-		// a 30MP image, versus low milliseconds natively), so there is no
-		// image small enough for the registered Go path to be worth preferring.
-		return true
-	}
-	if !isPNGData(data) && !hasPNGExt(origin) {
-		return false
-	}
-
-	width, height, ok := pngDimensions(data)
-	if !ok {
-		return true
-	}
-	return int64(width)*int64(height) >= nativePNGMinPixels
 }
 
 func decodeRegistered(data []byte) (image.Image, error) {
@@ -266,19 +254,4 @@ func isWebPData(data []byte) bool {
 	return len(data) >= 12 &&
 		data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F' &&
 		data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P'
-}
-
-func hasPNGExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	return ext == ".png"
-}
-
-func hasJPEGExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	return ext == ".jpg" || ext == ".jpeg"
-}
-
-func hasWebPExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	return ext == ".webp"
 }

@@ -25,11 +25,19 @@ type preloadJob struct {
 
 type preloadFunc func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error)
 
-func (l *Loader) enablePreload() {
+func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
+	inputLimit := int64(maxPreloadInput)
+	if options.MaxInputBytes > 0 {
+		inputLimit = min(inputLimit, options.MaxInputBytes)
+	}
 	l.startPreload(func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error) {
 		path := l.paths[index]
-		data, err := archives.ReadAhead(path, maxPreloadInput)
+		if options.MaxRGBABytes > 0 {
+			limit = min(limit, options.MaxRGBABytes)
+		}
+		hint.MaxRGBABytes = limit
+		data, err := archives.ReadAhead(path, inputLimit)
 		if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit) {
 			return Frame{}, err
 		}

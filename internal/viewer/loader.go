@@ -54,11 +54,16 @@ type Loader struct {
 	flight  *preloadJob
 }
 
-func NewLoader(paths []collection.ImagePath, wake func(), cacheBytes int64) *Loader {
+func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
 	archives := collection.NewArchiveCache()
-	return startLoader(paths, cacheBytes, func(index int, hint imgdecode.Hint) (Frame, error) {
-		return Decode(archives, paths[index], hint)
+	l := startLoader(paths, options.CacheBytes, func(index int, hint imgdecode.Hint) (Frame, error) {
+		hint.MaxRGBABytes = options.MaxRGBABytes
+		return decodePage(archives, paths[index], hint, options.MaxInputBytes)
 	}, wake, archives.CloseAll)
+	if options.Preload && options.CacheBytes > 0 && len(paths) > 1 {
+		l.enablePreload(options)
+	}
+	return l
 }
 
 type decodeFunc func(int, imgdecode.Hint) (Frame, error)

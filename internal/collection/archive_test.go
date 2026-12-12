@@ -119,7 +119,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 				}
 				sawFile = true
 
-				data, err := readHandle.ReadEntry(entry.Name)
+				data, err := readHandle.ReadEntry(entry.Name, 0)
 				if err != nil {
 					t.Fatalf("ReadEntry(%q): %v", entry.Name, err)
 				}
@@ -131,7 +131,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("openArchiveHandle (compare): %v", err)
 				}
-				want, err := compareHandle.ReadEntry(entry.Name)
+				want, err := compareHandle.ReadEntry(entry.Name, 0)
 				if err != nil {
 					compareHandle.Close()
 					t.Fatalf("compare ReadEntry(%q): %v", entry.Name, err)
@@ -178,11 +178,11 @@ func TestPureArchiveHandleOutOfOrder(t *testing.T) {
 			}
 			defer handle.Close()
 
-			if _, err := handle.ReadEntry(later); err != nil {
+			if _, err := handle.ReadEntry(later, 0); err != nil {
 				t.Fatalf("ReadEntry(later=%q): %v", later, err)
 			}
 
-			_, err = handle.ReadEntry(earlier)
+			_, err = handle.ReadEntry(earlier, 0)
 			if tc.expectRarErr {
 				if !errors.Is(err, errArchivePositionPassed) {
 					t.Fatalf("ReadEntry(earlier=%q) after later: got err=%v, want errArchivePositionPassed", earlier, err)
@@ -260,7 +260,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 			return nil, err
 		}
 		defer h.Close()
-		return h.ReadEntry(originalEntry)
+		return h.ReadEntry(originalEntry, 0)
 	})()
 	if err != nil {
 		t.Fatalf("reading ground truth from %s: %v", original, err)
@@ -285,7 +285,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 			return nil, err
 		}
 		defer h.Close()
-		return h.ReadEntry(replacementEntry)
+		return h.ReadEntry(replacementEntry, 0)
 	})()
 	if err != nil {
 		t.Fatalf("reading ground truth from %s: %v", replacement, err)
@@ -405,5 +405,51 @@ func TestReadAhead(t *testing.T) {
 		if _, err := c.ReadAhead(path, 10); err == nil {
 			t.Fatal("read an invalid entry")
 		}
+	}
+}
+
+func TestInputLimit(t *testing.T) {
+	r := bytes.NewBufferString("abcdefgh")
+	if _, err := readStream(r, 3); !errors.Is(err, ErrInputTooLarge) || r.Len() != 4 {
+		t.Fatalf("stream exceeded limit plus sentinel, remaining %d, err %v", r.Len(), err)
+	}
+	if data, err := readStream(r, 4); err != nil || string(data) != "efgh" {
+		t.Fatalf("exact boundary: %q %v", data, err)
+	}
+	if err := checkInputSize(^uint64(0), 1<<20); !errors.Is(err, ErrInputTooLarge) {
+		t.Fatal("large unsigned header bypassed the signed limit")
+	}
+	f := filepath.Join(t.TempDir(), "image")
+	if err := os.WriteFile(f, []byte("file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewArchiveCache()
+	defer c.CloseAll()
+	if _, err := c.ReadImage(ImagePath{Path: f}, 3); !errors.Is(err, ErrInputTooLarge) {
+		t.Fatal(err)
+	}
+	if data, err := c.ReadImage(ImagePath{Path: f}, 4); err != nil || string(data) != "file" {
+		t.Fatal(data, err)
+	}
+}
+
+func TestArchiveLimitAndRetry(t *testing.T) {
+	for _, name := range []string{"test_archive.zip", "test_archive.7z", "test11.rar"} {
+		t.Run(name, func(t *testing.T) {
+			file := requireFixture(t, filepath.Join("..", "..", "test_images", name))
+			path := ImagePath{ArchivePath: file, EntryPath: firstFileEntryName(t, file)}
+			c := NewArchiveCache()
+			defer c.CloseAll()
+			if _, err := c.ReadImage(path, 1); !errors.Is(err, ErrInputTooLarge) {
+				t.Fatal(err)
+			}
+			got, err := c.ReadImage(path, 0)
+			if err != nil || len(got) == 0 {
+				t.Fatalf("retry failed: %v", err)
+			}
+			if exact, err := c.ReadImage(path, int64(len(got))); err != nil || !bytes.Equal(got, exact) {
+				t.Fatalf("exact boundary failed: %v", err)
+			}
+		})
 	}
 }
