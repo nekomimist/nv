@@ -150,8 +150,10 @@ pixels after rotation and centering. At 61% to just below 100% a single
 bitmap is filtered horizontally and vertically with two Direct2D convolution
 effects before cubic interpolation. All kernels cancel a one-pixel alternating
 signal. Below two thirds, nine samples also attenuate two cycles per five
-pixels. At higher ratios seven samples suffice. The sharpest kernel, used
-from 80%, preserves contrast at a four-pixel period.
+pixels. Higher ratios use seven samples, except for images decoded at
+original resolution displayed from 90% to just below 100%. Their eleven
+samples retain more detail at 2.5 pixels per cycle. Reduced decodes keep
+the stronger rejection to avoid emphasizing aliasing from the codec.
 The effect graph is reused until the kernel or page changes.
 
 Fast mode (`A` or `-fast-scale`), tiled images and targets without the effects
@@ -179,8 +181,9 @@ x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \
 The Windows-only package `cmd/nvwin/testdata/scaling` feeds synthetic JPEG
 waves and two-color dot screens through the native decoder, the production
 draw function and the same readback fixture. Build it explicitly with
-`go test -c -tags native_decode ./cmd/nvwin/testdata/scaling` using the
-Windows toolchain. Run the binary with `-warp` for software rendering.
+`go test -a -c -tags native_decode ./cmd/nvwin/testdata/scaling` using the
+Windows toolchain. A forced rebuild picks up changes to C++ sources included
+from the parent directories. Run the binary with `-warp` for software rendering.
 `-test.v` prints individual measurements. To compare process peaks, run
 `-test.run TestPeak -div 2` with and without `-fast-jpeg` in fresh processes.
 The test also accepts divisors 1, 4 and 8.

@@ -29,16 +29,32 @@ template <class T> static void release(T *&p) {
 }
 
 // Separable low-pass filter for modest reductions. The symmetric kernels
-// preserve DC and cancel the alternating one-pixel signal. The sharpest
-// one has unit gain at a four-pixel period. Direct2D's cubic sampler then
+// preserve DC and cancel the alternating one-pixel signal. The two sharpest
+// have unit gain at a four-pixel period. Direct2D's cubic sampler then
 // interpolates the filtered samples at the requested fractional positions.
-enum class kernel { soft, mild, crisp };
-static HRESULT make_axis(ID2D1DeviceContext *context, bool horizontal, kernel kind, ID2D1Effect **axis) {
-    constexpr float soft[9] = {2, -2, -6, 18, 40, 18, -6, -2, 2};
-    constexpr float mild[7] = {1, -6, 15, 44, 15, -6, 1};
-    constexpr float crisp[7] = {2, -8, 14, 48, 14, -8, 2};
-    const float *weights = kind == kernel::crisp ? crisp : (kind == kernel::mild ? mild : soft);
-    const UINT32 taps = kind == kernel::soft ? 9 : 7;
+struct kernel {
+    UINT32 taps;
+    float weights[11];
+};
+
+static const kernel &filter_for(float ratio, bool reduced) {
+    static constexpr kernel soft{9, {2, -2, -6, 18, 40, 18, -6, -2, 2}};
+    static constexpr kernel mild{7, {1, -6, 15, 44, 15, -6, 1}};
+    static constexpr kernel crisp{7, {2, -8, 14, 48, 14, -8, 2}};
+    static constexpr kernel fine{11, {3, -5, 6, -8, 7, 58, 7, -8, 6, -5, 3}};
+    // Near original size the 2.5-pixel detail is in band. A prior codec
+    // reduction can fold higher frequencies into the same band, so keep
+    // the stronger rejection on those pages.
+    if (!reduced && ratio >= 0.9f)
+        return fine;
+    if (ratio >= 0.8f)
+        return crisp;
+    return ratio >= 2.f / 3.f ? mild : soft;
+}
+
+static HRESULT make_axis(ID2D1DeviceContext *context, bool horizontal, const kernel &filter,
+                         ID2D1Effect **axis) {
+    const auto taps = filter.taps;
     HRESULT hr = context->CreateEffect(CLSID_D2D1ConvolveMatrix, axis);
     if (FAILED(hr))
         return hr;
@@ -48,7 +64,7 @@ static HRESULT make_axis(ID2D1DeviceContext *context, bool horizontal, kernel ki
         hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_Y, horizontal ? 1u : taps);
     if (SUCCEEDED(hr))
         hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_MATRIX,
-                              reinterpret_cast<const BYTE *>(weights), taps * sizeof(float));
+                              reinterpret_cast<const BYTE *>(filter.weights), taps * sizeof(float));
     if (SUCCEEDED(hr))
         hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_DIVISOR, 64.f);
     if (SUCCEEDED(hr))
@@ -63,14 +79,14 @@ struct page {
     size_t count{};
     D2D1_SIZE_U decoded{};
     ID2D1Effect *filtered{};
-    kernel kind{};
+    const kernel *kind{};
     bool unavailable{}, fast{};
 
-    bool prepare_filter(ID2D1DeviceContext *context, float ratio) {
+    bool prepare_filter(ID2D1DeviceContext *context, float ratio, bool reduced) {
         if (fast || unavailable)
             return false;
-        const auto want = ratio >= 0.8f ? kernel::crisp : (ratio >= 2.f / 3.f ? kernel::mild : kernel::soft);
-        if (filtered && kind == want)
+        const auto &want = filter_for(ratio, reduced);
+        if (filtered && kind == &want)
             return true;
         release(filtered);
         ID2D1Effect *horizontal = nullptr;
@@ -80,7 +96,7 @@ struct page {
         if (SUCCEEDED(hr)) {
             horizontal->SetInput(0, tiles[0].bitmap);
             filtered->SetInputEffect(0, horizontal);
-            kind = want;
+            kind = &want;
         } else {
             release(filtered);
             unavailable = true;
@@ -119,9 +135,10 @@ struct page {
         if (ratio < 1.f)
             target->QueryInterface(IID_PPV_ARGS(&context));
 
-        // The kernels need up to four neighbors. Keep the built-in path on
+        // The kernels need up to five neighbors. Keep the built-in path on
         // tiled images with one-pixel gutters, and on older targets.
-        if (context && count == 1 && ratio >= 0.61f && prepare_filter(context, ratio)) {
+        const bool reduced = width != decoded.width || height != decoded.height;
+        if (context && count == 1 && ratio >= 0.61f && prepare_filter(context, ratio, reduced)) {
             context->DrawImage(filtered, D2D1_INTERPOLATION_MODE_CUBIC);
         } else {
             const auto filter = ratio < 0.77f ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC

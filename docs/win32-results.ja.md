@@ -113,6 +113,8 @@ Windows x64、2048²、要求 1280×960、2 枚の交互表示。測定範囲は
 
 **Win32 版**は 61% 以上、等倍未満の単一ビットマップに Direct2D の畳み込みを縦横に適用し、キュービック補間で描画する。約 2/3 倍を境に 9 点と 7 点を使い分ける。例えば 5 画素に 2 周期の模様を幅 674 に縮小したときの干渉は、旧フィルターの約 18.3 から 2.06 階調に低下した。奇数・偶数の寸法が混在する見開きは各ページを別々に画素に合わせた。原寸と 1/2 デコードの 4 方向の回転で不一致は 0 画素だった。
 
+その後、Win32 版で原寸デコードの 90% 以上、等倍未満に限り 11 点のフィルターを使うようにした。幅 1019 で 5 画素に 2 周期の細部を残すテストは RMSE 54.04 → 29.81、白黒縞は 0.50 → 0.71 となった。デコード時に縮小した画像には上表の方式を維持した。JPEG の網点では干渉まで強める場合があったためである。
+
 **残る妥協**もある。通常版で 5 画素に 2 周期の模様を幅 1019 に縮めると、表現可能な細部まで弱まった（元の正弦波からの RMSE 57.86）。幅 381 では同じ模様がミップマップ後にも残った（一様な灰色からの RMSE 19.11）。Win32 版でも幅 624 の白黒縞は 3.72 階調残った。分割画像やエフェクト非対応機器では組み込みフィルターに戻る。合成画像の結果だけでは、漫画の線、印刷網点、写真の粒状感のどれをどこまで残すべきかは決められない。
 
 #### 負荷
@@ -261,7 +263,7 @@ for mode in regular unmanaged auto d2d; do
 done
 go test -tags 'native_decode sampling' -c -o /tmp/nv-sampling.exe .
 EBITENGINE_GRAPHICS_LIBRARY=directx /tmp/nv-sampling.exe -readback -time-sampling
-go test -tags native_decode -c -o /tmp/nv-scaling.exe ./cmd/nvwin/testdata/scaling
+go test -a -tags native_decode -c -o /tmp/nv-scaling.exe ./cmd/nvwin/testdata/scaling
 /tmp/nv-scaling.exe -test.v
 /tmp/nv-scaling.exe -test.v -warp
 ```
