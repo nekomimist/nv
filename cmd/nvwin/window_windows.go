@@ -120,9 +120,8 @@ func (w *window) Swap() {
 }
 
 func (w *window) Size() image.Point {
-	var x, y C.int
-	C.nv_size(w.ptr, &x, &y)
-	return image.Pt(int(x), int(y))
+	size := C.nv_size(w.ptr)
+	return image.Pt(int(size.width), int(size.height))
 }
 
 const recreateTarget = 0x8899000c // D2DERR_RECREATE_TARGET

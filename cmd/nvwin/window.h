@@ -9,6 +9,9 @@ enum { NV_PAGE, NV_HELP, NV_ERROR };
 typedef struct {
     int kind, x, y, delta;
 } nv_event;
+typedef struct {
+    int width, height;
+} nv_extent;
 nv_window *nv_open(int hidden);
 void nv_close(nv_window *w);
 void nv_title(nv_window *w, const uint16_t *text);
@@ -21,7 +24,7 @@ void nv_dismiss_panel(nv_window *w);
 nv_event nv_next(nv_window *w);
 uint32_t nv_drop_query(nv_window *w, uint32_t index, uint16_t *text, uint32_t capacity);
 void nv_drop_finish(nv_window *w);
-void nv_size(nv_window *w, int *width, int *height);
+nv_extent nv_size(nv_window *w);
 void nv_clear(nv_window *w);
 void nv_clear_slot(nv_window *w, int slot);
 void nv_swap_pages(nv_window *w);

@@ -28,6 +28,22 @@ func TestWheelFactor(t *testing.T) {
 	}
 }
 
+func BenchmarkClientSize(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w, err := openWindow(true)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.close()
+	b.ReportAllocs()
+	for b.Loop() {
+		if size := w.Size(); size.X <= 0 || size.Y <= 0 {
+			b.Fatalf("unexpected client size %v", size)
+		}
+	}
+}
+
 func TestDirect2D(t *testing.T) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()

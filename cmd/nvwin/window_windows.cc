@@ -400,17 +400,15 @@ nv_event nv_next(nv_window *w) {
     }
 }
 
-void nv_size(nv_window *w, int *width, int *height) {
+nv_extent nv_size(nv_window *w) {
     RECT r{};
     GetClientRect(w->hwnd, &r);
-    *width = r.right;
-    *height = r.bottom;
+    return {int(r.right), int(r.bottom)};
 }
 
 static HRESULT ensure_target(nv_window *w) {
-    int width, height;
-    nv_size(w, &width, &height);
-    auto size = D2D1::SizeU(width > 0 ? width : 1, height > 0 ? height : 1);
+    auto client = nv_size(w);
+    auto size = D2D1::SizeU(std::max(1, client.width), std::max(1, client.height));
     if (!w->target) {
         auto props = D2D1::RenderTargetProperties();
         props.dpiX = props.dpiY = 96;
