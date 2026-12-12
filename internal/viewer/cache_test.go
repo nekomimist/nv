@@ -4,11 +4,49 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
+
+func TestSpreadDoesNotEvictItsNeighborBeforeUse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		slots   int64
+		warm    []int
+		request Request
+		miss    int
+	}{
+		{"only neighbor fits", 1, []int{1}, Request{Index: 0, Book: true}, 0},
+		{"forward", 3, []int{3, 0, 1}, Request{Index: 2, Book: true}, 2},
+		{"backward", 3, []int{0, 2, 3}, Request{Index: 1, Book: true, pair: pairBackward}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready := make(chan struct{}, 1)
+			var decoded []int
+			l := startLoader(preloadPaths(t), 16*tc.slots, func(i int, _ imgdecode.Hint) (Frame, error) {
+				decoded = append(decoded, i)
+				return syntheticPage(), nil
+			}, func() { ready <- struct{}{} }, func() {})
+			defer l.Close()
+			for _, i := range tc.warm {
+				l.Request(Request{Index: i})
+				nextResult(t, l, ready)
+			}
+			decoded = nil
+			l.Request(tc.request)
+			r := nextResult(t, l, ready)
+			if r.Second.Pixels == nil || r.First.revision == 0 || r.Second.revision == 0 || !slices.Equal(decoded, []int{tc.miss}) {
+				t.Fatalf("decoded %v, want only %d, revisions %d and %d", decoded, tc.miss, r.First.revision, r.Second.revision)
+			}
+			if l.cache.used > 16*tc.slots {
+				t.Fatal("cache exceeded its budget")
+			}
+		})
+	}
+}
 
 func TestCacheEvictsByCapacityAndRecency(t *testing.T) {
 	p := Page{Pixels: image.NewRGBA(image.Rect(0, 0, 2, 2)), Source: image.Pt(2, 2)}

@@ -189,43 +189,53 @@ func (l *Loader) active(req *ticket) bool {
 	return l.current == req
 }
 
-func (l *Loader) read(req *ticket, index int, decode decodeFunc) (Page, error) {
-	var version fileVersion
-	if l.cache.budget > 0 {
-		var err error
-		version, err = versionOf(l.paths[index])
-		if err != nil {
-			return Page{}, err
-		}
-		l.mu.Lock()
-		for l.current == req && l.flight != nil && l.flight.owner == req && l.flight.index == index {
-			if l.flight.version != version {
-				l.flight.owner = nil
-				break
-			}
-			l.changed.Wait()
-		}
-		if l.current != req {
-			l.mu.Unlock()
-			return Page{}, nil
-		}
-		p, hit := l.cache.get(index, version, req.Hint)
-		l.mu.Unlock()
-		if hit {
-			return p, nil
-		}
+// lookup borrows an immutable page or records the version to decode.
+// A prediction adopted by the current request is allowed to finish first.
+func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
+	item := cachedPage{index: index}
+	if l.cache.budget <= 0 {
+		return item, nil
 	}
-	f, err := decode(index, req.Hint)
-	if err != nil || !l.active(req) {
-		return Page{}, err
+	version, err := versionOf(l.paths[index])
+	if err != nil {
+		return item, err
 	}
-	p := f.page()
+	item.version = version
 	l.mu.Lock()
-	if l.current == req {
-		l.storePage(index, version, &p)
+	defer l.mu.Unlock()
+	for l.current == req && l.flight != nil && l.flight.owner == req && l.flight.index == index {
+		if l.flight.version != version {
+			l.flight.owner = nil
+			break
+		}
+		l.changed.Wait()
 	}
-	l.mu.Unlock()
-	return p, nil
+	if l.current == req {
+		item.page, _ = l.cache.get(index, version, req.Hint)
+	}
+	return item, nil
+}
+
+func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc) error {
+	if item.page.Pixels != nil || !l.active(req) {
+		return nil
+	}
+	f, err := decode(item.index, req.Hint)
+	if err == nil && l.active(req) {
+		item.page = f.page()
+	}
+	return err
+}
+
+func (l *Loader) remember(req *ticket, item *cachedPage) {
+	if item.page.Pixels == nil || item.page.revision != 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.current == req {
+		l.storePage(item.index, item.version, &item.page)
+	}
 }
 
 // Caller holds mu. A revision identifies immutable pixels for the lifetime
@@ -244,25 +254,38 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 		r.Err = fmt.Errorf("page %d out of range", req.Index)
 		return r
 	}
-	first, err := l.read(req, req.Index, decode)
+	first, err := l.lookup(req, req.Index)
+	if err == nil {
+		err = l.fill(req, &first, decode)
+	}
 	if err != nil || !l.active(req) {
 		r.Err = err
 		return r
 	}
-	r.First = first
+
+	// Borrow the partner before inserting the first page, which could
+	// evict it. Release unrelated LRU entries before decoding a second
+	// miss so both new pages don't sit outside the budget at once.
 	neighbor := req.neighbor()
-	if neighbor < 0 || neighbor >= count {
+	wantPair := neighbor >= 0 && neighbor < count
+	var next cachedPage
+	if wantPair {
+		next, r.SecondErr = l.lookup(req, neighbor)
+	}
+	l.remember(req, &first)
+	r.First = first.page
+	if !wantPair || r.SecondErr != nil {
 		return r
 	}
-	next, err := l.read(req, neighbor, decode)
-	if err != nil || !l.active(req) {
-		r.SecondErr = err
+	r.SecondErr = l.fill(req, &next, decode)
+	if r.SecondErr != nil || next.page.Pixels == nil {
 		return r
 	}
-	a := navlogic.PageMetrics{Width: first.Source.X, Height: first.Source.Y}
-	b := navlogic.PageMetrics{Width: next.Source.X, Height: next.Source.Y}
+	l.remember(req, &next)
+	a := navlogic.PageMetrics{Width: r.First.Source.X, Height: r.First.Source.Y}
+	b := navlogic.PageMetrics{Width: next.page.Source.X, Height: next.page.Source.Y}
 	if navlogic.ShouldUseBookMode(a, b, 1.5, nil) {
-		r.Second = next
+		r.Second = next.page
 		if req.pair == pairBackward {
 			r.First, r.Second = r.Second, r.First
 		}

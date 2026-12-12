@@ -101,8 +101,10 @@ The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
 index belongs to a fixed collection. File size and modification time identify
 the backing file or archive. F5 drops the cache and reopens archives even
 when those fields match. A higher resolution can satisfy a smaller request.
-The reverse requires another decode. The budget charges the capacity of
-the retained pixel slice, with a separate count limit for small images.
+The reverse requires another decode. When opening a spread, the worker
+looks up its partner before caching the required page. It can then reuse
+the partner even if inserting the first page evicts it. The budget charges
+the capacity of the pixel slice, with a separate count limit for small images.
 Temporary buffers, uncached results and Direct2D resources are additional.
 
 After a fit-mode presentation, the session can schedule one view in the
@@ -127,7 +129,9 @@ native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
 for hidden-window tests. Add `-bench BenchmarkDirect2DUpload -benchmem` to
 measure CPU-side bitmap creation, excluding GPU completion and presentation.
 `BenchmarkWindowRevisit` includes the worker handoff and EndDraw on a hidden
-window. `BenchmarkRevisit` in `internal/viewer` stops before upload.
+window. `BenchmarkRevisit` and `BenchmarkSpreadCache` in `internal/viewer`
+stop before upload. The latter varies the cache budget across two spreads
+with 30 MiB of RGBA per page.
 
 `testdata/viewperf` measures both applications on an interactive Windows
 desktop. Pass the two EXEs via `-regular` and `-preview`. The test copies

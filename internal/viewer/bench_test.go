@@ -9,11 +9,61 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
+
+// Each 2560x3072 grayscale PNG takes 30 MiB after conversion to RGBA.
+// Read two adjacent spreads repeatedly in both directions. With preloading
+// off, the cost of re-decoding pages falls entirely inside the timing.
+func BenchmarkSpreadCache(b *testing.B) {
+	dir := b.TempDir()
+	img := image.NewGray(image.Rect(0, 0, 2560, 3072))
+	var data bytes.Buffer
+	if err := png.Encode(&data, img); err != nil {
+		b.Fatal(err)
+	}
+	paths := make([]collection.ImagePath, 4)
+	for i := range paths {
+		paths[i].Path = filepath.Join(dir, strconv.Itoa(i)+".png")
+		if err := os.WriteFile(paths[i].Path, data.Bytes(), 0600); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for _, mib := range []int64{32, 64, 96, 128} {
+		b.Run(strconv.FormatInt(mib, 10)+"MiB", func(b *testing.B) {
+			ready := make(chan struct{}, 1)
+			options := DefaultOptions()
+			options.Preload = false
+			options.CacheBytes = mib << 20
+			l := NewLoader(paths, func() { ready <- struct{}{} }, options)
+			defer l.Close()
+			turn := func(i int) {
+				req := Request{Index: i, Book: true, Hint: imgdecode.Hint{MaxWidth: 1280, MaxHeight: 960}}
+				if i == 1 {
+					req.pair = pairBackward
+				}
+				l.Request(req)
+				<-ready
+				r := l.Take()
+				if r == nil || r.Err != nil || r.SecondErr != nil || r.First.Pixels == nil || r.Second.Pixels == nil {
+					b.Fatalf("spread at %d: %+v", i, r)
+				}
+			}
+			turn(0)
+			turn(2)
+			i := 1
+			b.ReportAllocs()
+			for b.Loop() {
+				turn(i)
+				i = 3 - i
+			}
+		})
+	}
+}
 
 // BenchmarkRevisit measures a warm back-and-forth turn. Include file or
 // archive I/O and worker handoff but exclude the window and GPU upload.
