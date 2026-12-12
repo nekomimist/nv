@@ -27,24 +27,41 @@ var (
 	preload  = flag.Bool("preload", true, "enable preloading in both viewers")
 	trials   = flag.Int("trials", 1, "trials per viewer, alternating launch order")
 	idle     = flag.Duration("idle", 3*time.Second, "interval to sample process CPU time")
-	turns    = flag.Int("turns", 4, "round trips after the initial presentation")
+	gap      = flag.Duration("gap", 120*time.Millisecond, "delay after each visible page change")
+	pages    = flag.Int("pages", 2, "distinct pages in the archive (2-64)")
+	turns    = flag.Int("turns", 4, "round trips through the archive after the initial presentation")
 )
 
-var patches = [...]color.RGBA{{20, 215, 40, 255}, {215, 30, 170, 255}}
+// Keep the original two-page benchmark unchanged. Every further page
+// gets its own marker, so a skipped page cannot pass as a fast turn.
+func marker(i int) color.RGBA {
+	switch i {
+	case 0:
+		return color.RGBA{20, 215, 40, 255}
+	case 1:
+		return color.RGBA{215, 30, 170, 255}
+	}
+	channel := func(n int) byte { return byte(24 + 54*(n&3)) }
+	return color.RGBA{channel(i), channel(i >> 2), channel(i >> 4), 255}
+}
 
 func writeArchive(t *testing.T, dest string) {
 	const size = 2048
-	var data bytes.Buffer
-	z := zip.NewWriter(&data)
+	file, err := os.Create(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	z := zip.NewWriter(file)
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	for y := range size {
 		for x := range size {
 			img.SetRGBA(x, y, color.RGBA{byte(x + y), byte(x/3 - y), byte(x ^ y), 255})
 		}
 	}
-	for i, patch := range patches {
-		draw.Draw(img, image.Rect(900, 900, 1148, 1148), image.NewUniform(patch), image.Point{}, draw.Src)
-		entry, err := z.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%d.jpg", i), Method: zip.Store})
+	for i := range *pages {
+		draw.Draw(img, image.Rect(900, 900, 1148, 1148), image.NewUniform(marker(i)), image.Point{}, draw.Src)
+		entry, err := z.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%02d.jpg", i), Method: zip.Store})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,9 +70,6 @@ func writeArchive(t *testing.T, dest string) {
 		}
 	}
 	if err := z.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dest, data.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -74,7 +88,8 @@ func trial(t *testing.T, dir, archive, app string, win32 bool) {
 			t.Fatal(err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second+*idle+time.Duration(*turns)*2*time.Second)
+	steps := *turns * (*pages - 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second+*idle+time.Duration(steps)*2*(time.Second+*gap))
 	defer cancel()
 	cmd := exec.CommandContext(ctx, app, args...)
 	cmd.Dir = dir
@@ -95,17 +110,26 @@ func trial(t *testing.T, dir, archive, app string, win32 bool) {
 			t.Log(log.String())
 		}
 	}()
-	first := child.timing(t, start, patches[0], 0)
+	first := child.timing(t, start, marker(0), 0)
 	time.Sleep(600 * time.Millisecond)
 	before := child.sample(t)
 	time.Sleep(*idle)
 	after := child.sample(t)
-	var next, back []float64
-	for range *turns {
-		next = append(next, child.timing(t, time.Now(), patches[1], 0x20))
-		time.Sleep(120 * time.Millisecond)
-		back = append(back, child.timing(t, time.Now(), patches[0], previous))
-		time.Sleep(120 * time.Millisecond)
+	next, back := make([]float64, 0, steps), make([]float64, 0, steps)
+	for n := range *turns {
+		for i := 1; i < *pages; i++ {
+			next = append(next, child.timing(t, time.Now(), marker(i), 0x20))
+			time.Sleep(*gap)
+		}
+		if *pages > 2 && n == 0 {
+			turn := child.sample(t)
+			fmt.Printf("%s page %d working %.2f MiB private %.2f MiB peak %.2f MiB\n",
+				filepath.Base(app), *pages, turn.working_mib, turn.private_mib, turn.peak_mib)
+		}
+		for i := *pages - 2; i >= 0; i-- {
+			back = append(back, child.timing(t, time.Now(), marker(i), previous))
+			time.Sleep(*gap)
+		}
 	}
 	end := child.sample(t)
 	fmt.Printf("%s client %dx%d dpi %d first %.2f ms idle %.0f ms CPU %.2f ms cycles %.2f M working %.2f MiB private %.2f MiB peak %.2f MiB next %.2f back %.2f ms\n",
@@ -120,8 +144,8 @@ func TestWindowTiming(t *testing.T) {
 	if *regular == "" && *preview == "" {
 		t.Skip("specify -regular or -preview")
 	}
-	if *trials < 1 || *turns < 0 || *idle < 0 || *logicalW <= 0 || *logicalH <= 0 {
-		t.Fatal("invalid trial count, turns, duration or window size")
+	if *trials < 1 || *turns < 0 || *pages < 2 || *pages > 64 || *idle < 0 || *gap < 0 || *logicalW <= 0 || *logicalH <= 0 {
+		t.Fatal("invalid trial count, turns, page count, duration or window size")
 	}
 	prepare(t)
 	dir := t.TempDir()

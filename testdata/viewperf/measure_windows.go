@@ -129,6 +129,7 @@ func monitor(pid int) *child {
 func (c *child) close() { C.close_window(&c.info) }
 func (c *child) timing(t *testing.T, start time.Time, patch color.RGBA, key int) float64 {
 	t.Helper()
+	covered := c.info.covered
 	if key != 0 {
 		C.key(&c.info, C.UINT(key), 1)
 		defer C.key(&c.info, C.UINT(key), 0)
@@ -136,6 +137,9 @@ func (c *child) timing(t *testing.T, start time.Time, patch color.RGBA, key int)
 	for time.Since(start) < 6*time.Second {
 		if C.matches(&c.info, C.int(patch.R), C.int(patch.G), C.int(patch.B)) != 0 {
 			return float64(time.Since(start)) / float64(time.Millisecond)
+		}
+		if key != 0 && c.info.covered != covered {
+			t.Fatal("child center obscured during page turn, discarding this trial")
 		}
 		time.Sleep(2 * time.Millisecond)
 	}

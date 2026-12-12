@@ -129,6 +129,14 @@ measure CPU-side bitmap creation, excluding GPU completion and presentation.
 `BenchmarkWindowRevisit` includes the worker handoff and EndDraw on a hidden
 window. `BenchmarkRevisit` in `internal/viewer` stops before upload.
 
+`testdata/viewperf` measures both applications on an interactive Windows
+desktop. Pass the two EXEs via `-regular` and `-preview`. The test copies
+each to a temporary directory with a synthetic ZIP. It checks the center
+pixel of its child window after launch and on every page change. Keep the
+center visible. Use `-pages 31 -turns 1` for 30 forward turns and 30 back,
+or the default two pages for warm revisits. The measurement includes message
+dispatch, composition and sampling. It does not measure display scanout.
+
 ### Direct2D downscaling
 
 The preview chooses the sampling filter per page using the ratio of displayed
