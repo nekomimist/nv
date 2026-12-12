@@ -64,7 +64,7 @@ win32: windows-deps
 windows-arm64:
 	$(MAKE) windows WINDOWS_ARCH=arm64
 
-# Fetch and cross-build libdeflate + libwebp as static mingw-w64 libraries
+# Fetch and cross-build libdeflate, libwebp and libjxl for mingw-w64
 # for Windows builds (PNG fast path and WebP decode). Existing installations
 # are reused; x64 GCC and ARM64 Zig libraries have separate install prefixes.
 .PHONY: windows-deps
@@ -222,7 +222,7 @@ help:
 	@echo "  make distclean - Clean everything including generated files"
 	@echo ""
 	@echo "  make deps      - Install build dependencies"
-	@echo "  make windows-deps - Fetch/build libdeflate+libwebp (WINDOWS_ARCH=amd64 or arm64)"
+	@echo "  make windows-deps - Build libdeflate, libwebp and libjxl (WINDOWS_ARCH=amd64 or arm64)"
 	@echo "  make test      - Run tests with native decode enabled"
 	@echo "  make test-pure - Run strict pure/headless-safe tests"
 	@echo "  make test-jxl-large - Full-decode the optional large JPEG XL fixture"

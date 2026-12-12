@@ -1,0 +1,66 @@
+//go:build windows && cgo && native_decode
+
+package imgdecode
+
+/*
+#cgo amd64 CXXFLAGS: -I${SRCDIR}/../../third_party/mingw/include
+#cgo arm64 CXXFLAGS: -I${SRCDIR}/../../third_party/zig-arm64/include
+#cgo amd64 LDFLAGS: -L${SRCDIR}/../../third_party/mingw/lib
+#cgo arm64 LDFLAGS: -L${SRCDIR}/../../third_party/zig-arm64/lib
+#cgo LDFLAGS: -ljxl_dec -ljxl_threads -lhwy
+#include "jxldecode.h"
+*/
+import "C"
+
+import (
+	"fmt"
+	"image"
+	"runtime"
+)
+
+func decodeJXL(data []byte, hint Hint) (image.Image, Info, error) {
+	var pin runtime.Pinner
+	pin.Pin(&data[0])
+	defer pin.Unpin()
+	frame := C.nv_jxl_open((*C.uint8_t)(&data[0]), C.size_t(len(data)))
+	if frame.source == nil {
+		return nil, Info{}, fmt.Errorf("reading JPEG XL header")
+	}
+	defer C.nv_jxl_close(frame.source)
+	w, h := int(frame.width), int(frame.height)
+	// Preserve the level 5 canvas bounds of the Go decoder.
+	if w > 1<<18 || h > 1<<18 || int64(w)*int64(h) > 1<<28 {
+		return nil, Info{}, fmt.Errorf("%w: JPEG XL canvas %dx%d", errImageTooLarge, w, h)
+	}
+	if err := hint.checkRGBA(w, h); err != nil {
+		return nil, Info{}, err
+	}
+
+	rect := image.Rect(0, 0, w, h)
+	var img image.Image
+	var pixels []byte
+	switch {
+	case frame.gray != 0 && frame.deep != 0:
+		im := image.NewGray16(rect)
+		img, pixels = im, im.Pix
+	case frame.gray != 0:
+		im := image.NewGray(rect)
+		img, pixels = im, im.Pix
+	case frame.deep != 0:
+		im := image.NewNRGBA64(rect)
+		img, pixels = im, im.Pix
+	case frame.alpha != 0:
+		im := image.NewNRGBA(rect)
+		img, pixels = im, im.Pix
+	default:
+		// Alpha is 255, so the buffer is ready for display.
+		im := image.NewRGBA(rect)
+		img, pixels = im, im.Pix
+	}
+	pin.Pin(&pixels[0])
+	threads := min(16, runtime.GOMAXPROCS(0), max(1, w*h/(512*512)))
+	if C.nv_jxl_copy(frame.source, C.size_t(threads), (*C.uint8_t)(&pixels[0]), C.size_t(len(pixels))) == 0 {
+		return nil, Info{}, fmt.Errorf("decoding JPEG XL frame %dx%d", w, h)
+	}
+	return img, infoFromImage(img), nil
+}

@@ -199,7 +199,7 @@ Application builds require CGO and the following decode dependencies:
 - Windows ARM64 cross-build from Linux/WSL: Zig (`zig` on `PATH`, tested with Nix-installed Zig 0.16.0), `rsrc`, and `cmake`. Override `WINDOWS_ZIG` to use a specific Zig executable.
 
 Windows application builds automatically run `make windows-deps` for their architecture.
-It fetches and cross-builds static libdeflate/libwebp libraries into
+It fetches and cross-builds static libdeflate, libwebp and libjxl libraries into
 `third_party/mingw` for x64 and `third_party/zig-arm64` for ARM64, reusing
 existing installations. ARM64 uses `zig cc` / `zig c++` with
 `-target aarch64-windows-gnu`; `make windows WINDOWS_ARCH=arm64` is equivalent
@@ -212,9 +212,16 @@ subsystem and DLL imports checked. Native decoder, loader and software
 Direct2D rendering tests have run on a Windows ARM64 PC. Interactive window
 behavior and GPU performance on ARM64 still need verification.
 
-JPEG XL is decoded by the pure-Go `github.com/gen2brain/jxl` decoder in every build. It currently decodes at full resolution because the decoder does not expose reduced-resolution output; very large JXL files can therefore use substantial transient memory before NV tiles the decoded image for display.
+On Windows, both applications use the same statically linked libjxl decoder.
+There is no separate JPEG XL codec to install on the target PC. The first
+build downloads checksum-pinned sources and needs a C++17 compiler with
+thread support. Run `make windows-deps` for the target architecture before
+invoking `go` directly on an existing checkout. Other builds use the Go
+decoder from `github.com/gen2brain/jxl`. Both decoders stop at the first
+displayed frame. Very large JPEG XL files can require significant working
+memory, particularly with the Go decoder.
 
-The Makefile enables the `native_decode` build tag and CGO for every application build. JPEG and WebP use the native decoder by default; PNG uses the native decoder only for images at least 1 megapixel, because small PNG files are often faster with Go's standard decoder. PNG additionally tries a libdeflate-backed fast path before falling back to libpng (Linux) or WIC (Windows) for the PNG shapes it doesn't cover (16-bit, palette, interlaced, or `tRNS`-bearing). WebP decodes through libwebp on both platforms (WIC is not used for WebP on Windows); on any native decode failure, a registered Go decoder serves as the fallback, like any other unsupported format. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed dependencies' licence terms.
+The Makefile enables the `native_decode` build tag and CGO for every application build. JPEG and WebP use the native decoder by default. PNG uses the native decoder only for images of at least 1 megapixel, because small PNG files are often faster with Go's standard decoder. PNG tries a libdeflate-backed fast path before falling back to libpng (Linux) or WIC (Windows) for the PNG shapes it doesn't cover (16-bit, palette, interlaced, or `tRNS`-bearing). WebP decodes through libwebp on both platforms. JPEG, PNG and WebP have Go fallbacks. JPEG XL uses a single decoder per build to avoid a second large allocation after a failure. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed dependencies' licence terms.
 
 `make test`, `make test-gui`, `make vet`, and `make lint` also enable native
 decode. Untagged Go commands still select the Go decoders for testing and

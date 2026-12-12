@@ -12,7 +12,6 @@ import (
 	"math"
 	"os"
 
-	_ "github.com/gen2brain/jxl"
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
 )
@@ -182,6 +181,11 @@ func DecodeBytes(data []byte, origin string) (image.Image, error) {
 func DecodeBytesScaled(data []byte, origin string, hint Hint) (image.Image, Info, error) {
 	// The signature chooses the decoder. An archive member may have a
 	// misleading extension, and normalizing a long path can allocate.
+	if isJXLData(data) {
+		// Pick one JPEG XL decoder per build. A failed large decode must
+		// not cause another attempt with a second full-frame working set.
+		return decodeJXL(data, hint)
+	}
 	img, info, nativeErr := decodeNative(data, hint)
 	if nativeErr == nil {
 		return img, info, nil
@@ -248,6 +252,12 @@ func pngDimensions(data []byte) (int, int, bool) {
 
 func isJPEGData(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8
+}
+
+func isJXLData(data []byte) bool {
+	const container = "\x00\x00\x00\x0cJXL \x0d\x0a\x87\x0a"
+	return len(data) >= 2 && data[0] == 0xff && data[1] == 0x0a ||
+		len(data) >= len(container) && string(data[:len(container)]) == container
 }
 
 // isWebPData reports whether data starts with a RIFF/WEBP container header:

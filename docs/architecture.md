@@ -376,16 +376,23 @@ With native decode enabled:
   (`internal/imgdecode/native_webp.go`) on both platforms; Windows does not
   use WIC for WebP, so there is no dependency on an installed WIC WebP
   codec. Ordinary codec failures fall back to the registered Go decoder.
-- JPEG XL uses the registered pure-Go decoder in every build and never enters
-  the native dispatch path.
+- JPEG XL uses libjxl in both Windows applications. The Windows build
+  links only the decoder, resizable thread runner and Highway. Go pins
+  input and destination storage until the decoder is destroyed. After
+  reading the oriented dimensions, NV checks the canvas limit and selects
+  the output format. The runner uses at most 16 threads and respects
+  `GOMAXPROCS`. Linux and untagged builds use the Go decoder, including
+  its frame-area check for intermediate layers. Both paths stop at the
+  first displayed frame. A failed JPEG XL decode is final.
 - `internal/imgdecode/native_linux.go` and `native_windows.go` keep only
   what is genuinely platform-specific (libpng/TurboJPEG dispatch on Linux,
   WIC dispatch on Windows); `native_common.go` holds the small Go-only
   helpers (buffer allocation, `*image.RGBA` wrapping) both platforms share.
 
-Native decoders write into a caller-supplied Go buffer and return
-premultiplied `*image.RGBA`, which is the only shape Ebitengine can upload
-without allocating and converting a second full-size copy.
+Native decoders write into a caller-supplied Go buffer. Opaque 8-bit RGB
+JPEG XL images and the native JPEG, PNG and WebP paths return
+premultiplied `*image.RGBA`. Other JPEG XL images preserve grayscale,
+straight alpha and 16-bit samples for conversion at the display boundary.
 
 This is the most explicit interface boundary in the repo.
 
