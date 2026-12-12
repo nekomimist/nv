@@ -83,10 +83,10 @@ func TestPlace(t *testing.T) {
 		full       bool
 		want       Placement
 	}{
-		{"fit", image.Pt(2000, 1000), 0, 0, 0, false, Placement{0.5, 0, 150}},
-		{"actual pixels", image.Pt(500, 400), 0, 0, 0, false, Placement{1, 250, 200}},
-		{"fullscreen", image.Pt(500, 400), 0, 0, 0, true, Placement{2, 0, 0}},
-		{"clamp", image.Pt(800, 500), 2, 900, -900, false, Placement{2, 0, -200}},
+		{"fit", image.Pt(2000, 1000), 0, 0, 0, false, Placement{Scale: 0.5, Y: 150}},
+		{"actual pixels", image.Pt(500, 400), 0, 0, 0, false, Placement{Scale: 1, X: 250, Y: 200}},
+		{"fullscreen", image.Pt(500, 400), 0, 0, 0, true, Placement{Scale: 2}},
+		{"clamp", image.Pt(800, 500), 2, 900, -900, false, Placement{Scale: 2, Y: -200}},
 		{"empty", image.Point{}, 0, 0, 0, false, Placement{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

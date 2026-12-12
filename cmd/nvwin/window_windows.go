@@ -178,7 +178,8 @@ func (w *window) Draw(p viewer.Placement, rotation int, canvas, left, right imag
 			}
 		}
 	}
-	hr := C.nv_draw(w.ptr, C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation), C.int(canvas.X), C.int(canvas.Y), C.int(left.X), C.int(left.Y), C.int(right.X), C.int(right.Y))
+	hr := C.nv_draw(w.ptr, C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation),
+		C.int(canvas.X), C.int(canvas.Y), C.int(left.X), C.int(left.Y), C.int(right.X), C.int(right.Y), C.int(p.Flip))
 	if hr == recreateTarget {
 		return viewer.ErrSurfaceLost
 	}

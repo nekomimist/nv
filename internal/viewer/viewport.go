@@ -24,11 +24,23 @@ func RotatedSize(size image.Point, degrees int) image.Point {
 	return size
 }
 
-// Placement is measured in device pixels after rotation.
-type Placement struct{ Scale, X, Y float64 }
+// Flip reflects the whole canvas in its original axes before rotation.
+type Flip uint8
+
+const (
+	FlipHorizontal Flip = 1 << iota
+	FlipVertical
+)
+
+// Placement gives the scale and the top-left corner of the resulting
+// canvas in device pixels after reflection and rotation.
+type Placement struct {
+	Scale, X, Y float64
+	Flip        Flip
+}
 
 // VisiblePixels maps the client rectangle back through the quarter turn,
-// the spread layout and the decoder's per-axis scale. The result is
+// reflection, spread layout and decoder's per-axis scale. The result is
 // relative to the first decoded pixel and excludes any filter margin.
 func (p Placement) VisiblePixels(screen image.Point, rotation int, canvas, page, decoded image.Point, right bool) image.Rectangle {
 	if screen.X <= 0 || screen.Y <= 0 || page.X <= 0 || page.Y <= 0 ||
@@ -45,6 +57,12 @@ func (p Placement) VisiblePixels(screen image.Point, rotation int, canvas, page,
 		x0, x1, y0, y1 = w-x1, w-x0, h-y1, h-y0
 	case 270:
 		x0, x1, y0, y1 = w-y1, w-y0, x0, x1
+	}
+	if p.Flip&FlipHorizontal != 0 {
+		x0, x1 = w-x1, w-x0
+	}
+	if p.Flip&FlipVertical != 0 {
+		y0, y1 = h-y1, h-y0
 	}
 	x, y := 0.0, float64(canvas.Y-page.Y)/2
 	if right {
@@ -75,5 +93,5 @@ func Place(screen, canvas image.Point, zoom, panX, panY float64, allowUpscale bo
 		}
 		return max(space, min(0, space/2+pan))
 	}
-	return Placement{zoom, offset(screen.X, canvas.X, panX), offset(screen.Y, canvas.Y, panY)}
+	return Placement{Scale: zoom, X: offset(screen.X, canvas.X, panX), Y: offset(screen.Y, canvas.Y, panY)}
 }

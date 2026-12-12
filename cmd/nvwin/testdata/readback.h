@@ -73,7 +73,7 @@ struct fixture {
 
     HRESULT draw_square(int n) {
         if (!warp)
-            return nv_draw(w, 0, 0, 0.9f, 0, n, n, n, n, 0, 0);
+            return nv_draw(w, 0, 0, 0.9f, 0, n, n, n, n, 0, 0, 0);
         warp->BeginDraw();
         draw_content(w, warp, 0, 0, 0.9f, 0, n, n, n, n, 0, 0);
         return warp->EndDraw();

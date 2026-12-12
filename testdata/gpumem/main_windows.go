@@ -116,7 +116,7 @@ func (p *probe) direct2D() error {
 			return fmt.Errorf("upload failed 0x%08x", uint32(hr))
 		}
 		for range 12 {
-			if hr := C.nv_draw(w, 0, 0, 1, 0, x, y, x, y, 0, 0); hr != 0 {
+			if hr := C.nv_draw(w, 0, 0, 1, 0, x, y, x, y, 0, 0, 0); hr != 0 {
 				return fmt.Errorf("draw failed 0x%08x", uint32(hr))
 			}
 		}

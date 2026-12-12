@@ -145,6 +145,12 @@ decode lets it reuse a slot across book-mode changes without retaining the
 extra pixel buffers in the session. Reversing a spread swaps both the
 textures and any retained source references on the UI thread.
 
+`Placement.Flip` reflects the entire canvas about its center before the
+quarter turn. Both axes refer to the unrotated spread. This changes only
+the transform, so it preserves reading order and reuses resident bitmaps.
+For a partial upload, `VisiblePixels` undoes rotation and reflection before
+applying the slot offset. A newly exposed region may need another upload.
+
 For pages of at least 128 MiB of decoded RGBA, the Windows surface can
 retain the immutable pixels in Go until a complete upload, replacement
 or clear. In this case `Upload` accepts the buffer and `Draw` transfers

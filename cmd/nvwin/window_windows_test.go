@@ -150,6 +150,17 @@ func TestWindowWakeAndUpload(t *testing.T) {
 		s.Drag(4, -3)
 		s.Fit()
 	}
+	for _, tc := range []struct {
+		key   int
+		label string
+	}{
+		{'H', "[Flip H]  "}, {'V', "[Flip H+V]  "},
+		{'H', "[Flip V]  "}, {'V', ""},
+	} {
+		if !w.key(s, tc.key, false, false) || w.uploaded != 2 || w.title != "NV  [1/2]  "+tc.label+path {
+			t.Fatalf("flip %c: title %q, uploads %d", tc.key, w.title, w.uploaded)
+		}
+	}
 	s.ToggleDirection()
 	if w.uploaded != 2 {
 		t.Fatalf("direction change caused upload %d", w.uploaded)

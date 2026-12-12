@@ -46,7 +46,7 @@ extern "C" size_t measure_peak() {
 extern "C" int measure_region(fixture *scene, const uint8_t *input, int w, int h, int pitch,
                               int l, int t, int r, int b, int slot, float x, float y, float scale,
                               int rotation, int cw, int ch, int pw, int ph, uint8_t *out, int sw, int sh,
-                              int fast) {
+                              int fast, int flips) {
     nv_clear(scene->w);
     nv_fast_scale(scene->w, fast);
     if (!scene->warp)
@@ -58,7 +58,7 @@ extern "C" int measure_region(fixture *scene, const uint8_t *input, int w, int h
     auto rt = surface.target;
     rt->BeginDraw();
     draw_content(scene->w, rt, x, y, scale, rotation, cw, ch,
-                 slot ? 0 : pw, slot ? 0 : ph, slot ? pw : 0, slot ? ph : 0);
+                 slot ? 0 : pw, slot ? 0 : ph, slot ? pw : 0, slot ? ph : 0, flips);
     CHECK(rt->EndDraw());
     if (surface.capture())
         return 1;

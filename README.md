@@ -64,6 +64,8 @@ resources use additional memory.
 - `Shift+B` - Toggle reading direction (LTR ↔ RTL)
 - `J` - Mark current image(s) as already-joined spreads for this session
 - `H` - Flip horizontally
+- `V` - Flip vertically
+- `L` / `R` - Rotate left / right
 - `Enter` - Toggle fullscreen
 
 ### Zoom and Pan
@@ -141,7 +143,7 @@ siblings in natural order. Multiple inputs keep their supplied order.
 The preview builds the listing in the background. A new drop supersedes
 any unfinished listing. An empty or unreadable listing leaves the previous
 book open and reports the error in the title. A new book keeps the book
-mode and reading direction and resets zoom, rotation and learned ratios.
+mode and reading direction and resets zoom, rotation, flips and learned ratios.
 
 To reuse a preview window, start it with `-single-instance` and include
 the flag on subsequent launches, for example
@@ -162,6 +164,7 @@ Launches without the flag still open independent windows.
 | 0 / 1 | Fit / actual size |
 | Left drag | Pan |
 | L / R | Rotate left / right |
+| H / V | Flip horizontally / vertically |
 | F11 or Enter | Toggle fullscreen |
 | B / T or Shift+B | Toggle book mode / reading direction |
 | J | Treat the visible pages as already joined spreads for this session |
@@ -175,6 +178,10 @@ the selected page starts the spread in the current reading direction.
 The controls and page dialogs leave the main window responsive. Opening
 another collection dismisses them. In fullscreen, errors normally shown
 in the title also appear in a dialog when no other dialog is open.
+
+Flips apply to the whole spread before rotation. They keep the reading
+direction, zoom and pan unchanged. The title shows the active flips.
+Press the same key again to undo a flip.
 
 The preview suppresses fine moiré during downscaling. Press `A` to compare
 with the lighter Direct2D filters, or start with `-fast-scale`. The title

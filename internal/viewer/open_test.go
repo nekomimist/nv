@@ -116,6 +116,7 @@ func TestSessionOpen(t *testing.T) {
 		a.ToggleDirection()
 		a.MarkSpread()
 		a.Rotate()
+		a.Flip(FlipHorizontal)
 		previous := w.slots[0]
 		a.Open([]string{empty})
 		if n, total := a.PageNumbers(); n != 0 || total != 0 {
@@ -126,7 +127,7 @@ func TestSessionOpen(t *testing.T) {
 		if n, total := a.PageNumbers(); n != 2 || total != 2 {
 			t.Fatalf("failed open left page selection at %d/%d", n, total)
 		}
-		if !strings.Contains(w.title, "no supported images") || !a.showingCurrent() || w.slots[0] != previous {
+		if !strings.Contains(w.title, "no supported images") || !a.showingCurrent() || w.slots[0] != previous || a.flip != FlipHorizontal {
 			t.Fatalf("failed open disrupted previous page, title %q", w.title)
 		}
 		a.Open([]string{first, second})
@@ -135,7 +136,8 @@ func TestSessionOpen(t *testing.T) {
 			t.Fatal("old page counted toward the new view or disappeared too early")
 		}
 		receiveView(t, a, w)
-		if a.index != 0 || a.rotation != 0 || a.learned != nil || !a.rtl || !a.book || a.left.X != 15 || a.right.X != 13 {
+		if a.index != 0 || a.rotation != 0 || a.flip != 0 || w.drawn.Flip != 0 || a.learned != nil ||
+			!a.rtl || !a.book || a.left.X != 15 || a.right.X != 13 {
 			t.Fatalf("unexpected state after replacement, title %q, pages %v %v", w.title, a.left, a.right)
 		}
 	})

@@ -121,6 +121,48 @@ func receiveView(t *testing.T, a *Session, w *faultSurface) {
 	}
 }
 
+func TestFlipKeepsResidentPages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &faultSurface{}
+		a := testSession(w, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
+			return syntheticPage(), nil
+		})
+		defer a.Close()
+		receiveView(t, a, w)
+		a.ToggleDirection()
+		a.Rotate()
+		a.ZoomBy(2)
+		a.Drag(0, -3)
+		slots, original := w.slots, w.drawn
+		for _, tc := range []struct {
+			axis, want Flip
+			label      string
+		}{
+			{FlipHorizontal, FlipHorizontal, "[Flip H]"},
+			{FlipVertical, FlipHorizontal | FlipVertical, "[Flip H+V]"},
+			{FlipHorizontal, FlipVertical, "[Flip V]"},
+			{FlipVertical, 0, ""},
+		} {
+			a.Flip(tc.axis)
+			want := original
+			want.Flip = tc.want
+			if w.drawn != want || w.slots != slots || w.rotation != 90 || !a.rtl ||
+				a.index != 0 || w.uploads != 2 || a.pending != idle || !strings.Contains(w.title, tc.label) {
+				t.Fatalf("after flipping %v: %v, %d uploads, %q", tc.axis, w.drawn, w.uploads, w.title)
+			}
+		}
+		if strings.Contains(w.title, "[Flip") {
+			t.Fatalf("stale flip state: %q", w.title)
+		}
+		a.Flip(FlipVertical)
+		a.Move(1)
+		receiveView(t, a, w)
+		if w.drawn.Flip != FlipVertical || a.index != 2 {
+			t.Fatal("flip changed the page sequence or was lost on a turn")
+		}
+	})
+}
+
 func TestJumpToPage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		w := &faultSurface{}

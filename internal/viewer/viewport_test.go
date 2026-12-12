@@ -21,6 +21,12 @@ func TestVisiblePixels(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%d°: %v, want %v", tc.angle, got, tc.want)
 		}
+		flipped := p
+		flipped.Flip = FlipHorizontal | FlipVertical
+		want := image.Rectangle{Min: size.Sub(tc.want.Max), Max: size.Sub(tc.want.Min)}
+		if got := flipped.VisiblePixels(image.Pt(20, 40), tc.angle, size, size, size, false); got != want {
+			t.Errorf("reflected %d°: %v, want %v", tc.angle, got, want)
+		}
 	}
 	left, right := image.Pt(50, 127), image.Pt(101, 120)
 	canvas := CanvasSize(left, right)
@@ -34,6 +40,14 @@ func TestVisiblePixels(t *testing.T) {
 	got := p.VisiblePixels(screen, 0, canvas, right, image.Pt(51, 60), true)
 	if want := image.Rect(5, 3, 16, 10); got != want {
 		t.Errorf("right page: %v, want %v", got, want)
+	}
+	p.Flip = FlipHorizontal
+	p.X = 0
+	if got := p.VisiblePixels(screen, 0, canvas, right, image.Pt(51, 60), true); got != image.Rect(40, 3, 51, 10) {
+		t.Errorf("flipped right page: %v", got)
+	}
+	if got := p.VisiblePixels(screen, 0, canvas, left, left, false); !got.Empty() {
+		t.Errorf("flipped left page unexpectedly visible: %v", got)
 	}
 	if got := p.VisiblePixels(image.Point{}, 0, canvas, right, right, true); !got.Empty() {
 		t.Errorf("minimized: %v", got)

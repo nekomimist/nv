@@ -12,7 +12,7 @@ size_t measure_peak();
 void measure_close(void *);
 int measure_scale(void *, const uint8_t *, int decoded, int original, uint8_t *, int size);
 int measure_region(void *, const uint8_t *, int, int, int, int, int, int, int, int,
-                   float, float, float, int, int, int, int, int, uint8_t *, int, int, int);
+                   float, float, float, int, int, int, int, int, uint8_t *, int, int, int, int);
 */
 import "C"
 
@@ -67,7 +67,7 @@ func (s scene) region(t *testing.T, img *image.RGBA, r image.Rectangle, slot int
 	rc := C.measure_region(s.p, (*C.uint8_t)(&img.Pix[0]), C.int(img.Rect.Dx()), C.int(img.Rect.Dy()), C.int(img.Stride),
 		C.int(r.Min.X), C.int(r.Min.Y), C.int(r.Max.X), C.int(r.Max.Y), C.int(slot),
 		C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation), C.int(canvas.X), C.int(canvas.Y),
-		C.int(page.X), C.int(page.Y), (*C.uint8_t)(&out[0]), C.int(screen.X), C.int(screen.Y), mode)
+		C.int(page.X), C.int(page.Y), (*C.uint8_t)(&out[0]), C.int(screen.X), C.int(screen.Y), mode, C.int(p.Flip))
 	if rc != 0 {
 		t.Fatal("Direct2D region readback failed")
 	}

@@ -501,13 +501,17 @@ uint32_t nv_upload_region(nv_window *w, int slot, const uint8_t *pixels, int wid
 
 static void draw_content(nv_window *w, ID2D1RenderTarget *t, float x, float y, float scale, int rotation,
                          int width, int height, int leftWidth, int leftHeight, int rightWidth,
-                         int rightHeight) {
+                         int rightHeight, int flips = 0) {
     t->Clear(D2D1::ColorF(0x141414));
     const bool odd = rotation % 180 != 0;
-    auto transform = D2D1::Matrix3x2F::Translation(-width / 2.f, -height / 2.f) *
-                     D2D1::Matrix3x2F::Rotation(float(rotation)) * D2D1::Matrix3x2F::Scale(scale, scale) *
+    auto centered = D2D1::Matrix3x2F::Translation(-width / 2.f, -height / 2.f);
+    if (flips)
+        centered = centered * D2D1::Matrix3x2F::Scale((flips & NV_FLIP_HORIZONTAL) ? -1.f : 1.f,
+                                                    (flips & NV_FLIP_VERTICAL) ? -1.f : 1.f);
+    auto transform = centered * D2D1::Matrix3x2F::Rotation(float(rotation)) *
+                     D2D1::Matrix3x2F::Scale(scale, scale) *
                      D2D1::Matrix3x2F::Translation(x + scale * (odd ? height : width) / 2.f,
-                                                   y + scale * (odd ? width : height) / 2.f);
+                                                  y + scale * (odd ? width : height) / 2.f);
     t->SetTransform(transform);
     w->pages[0].draw(t, 0, (height - leftHeight) / 2.f, float(leftWidth), float(leftHeight), scale);
     w->pages[1].draw(t, float(width - rightWidth), (height - rightHeight) / 2.f, float(rightWidth),
@@ -515,14 +519,14 @@ static void draw_content(nv_window *w, ID2D1RenderTarget *t, float x, float y, f
 }
 
 uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
-                 int leftWidth, int leftHeight, int rightWidth, int rightHeight) {
+                 int leftWidth, int leftHeight, int rightWidth, int rightHeight, int flips) {
     HRESULT hr = ensure_target(w);
     if (SUCCEEDED(hr)) {
         auto draw = [&]() {
             auto t = w->target;
             t->BeginDraw();
             draw_content(w, t, x, y, scale, rotation, width, height, leftWidth, leftHeight, rightWidth,
-                         rightHeight);
+                         rightHeight, flips);
             return t->EndDraw();
         };
         hr = draw();

@@ -32,6 +32,8 @@ var controls = []struct {
 	{[]int{'1', 0x61}, false, "1    Actual size"},
 	{[]int{'L'}, false, "L    Rotate left"},
 	{[]int{'R'}, false, "R    Rotate right"},
+	{[]int{'H'}, false, "H    Flip horizontally"},
+	{[]int{'V'}, false, "V    Flip vertically"},
 	{[]int{'A'}, false, "A    Toggle fast downscaling"},
 	{[]int{0x74}, false, "F5    Clear the page cache and reload"},
 	{[]int{0x7a, 0x0d}, false, "F11, Enter    Fullscreen"},
@@ -101,6 +103,10 @@ func (w *window) key(a *viewer.Session, key int, shift, repeat bool) bool {
 		a.RotateLeft()
 	case 'R':
 		a.Rotate()
+	case 'H':
+		a.Flip(viewer.FlipHorizontal)
+	case 'V':
+		a.Flip(viewer.FlipVertical)
 	case 'B':
 		a.ToggleBook()
 	case 'J':

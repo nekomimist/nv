@@ -49,6 +49,7 @@ type Session struct {
 	opener              *opener
 	paths               []collection.ImagePath
 	index, rotation     int
+	flip                Flip
 	book, rtl, backward bool
 	pending             loadKind
 	displayed           int
@@ -136,6 +137,16 @@ func (a *Session) Rotate() {
 func (a *Session) RotateLeft() {
 	a.rotation = (a.rotation + 270) % 360
 	a.Fit()
+}
+
+// Flip changes the drawing transform without changing reading order,
+// zoom, or the identity of any resident page.
+func (a *Session) Flip(axis Flip) {
+	a.flip ^= axis
+	if a.showingCurrent() {
+		a.window.Title(a.label())
+	}
+	a.Redraw()
 }
 
 func (a *Session) ToggleBook() {
@@ -228,7 +239,16 @@ func (a *Session) JumpToPage(number int) {
 }
 
 func (a *Session) label() string {
-	return fmt.Sprintf("NV  [%d/%d]  %s", a.index+1, len(a.paths), a.paths[a.index].Path)
+	var flip string
+	switch a.flip {
+	case FlipHorizontal:
+		flip = "[Flip H]  "
+	case FlipVertical:
+		flip = "[Flip V]  "
+	case FlipHorizontal | FlipVertical:
+		flip = "[Flip H+V]  "
+	}
+	return fmt.Sprintf("NV  [%d/%d]  %s%s", a.index+1, len(a.paths), flip, a.paths[a.index].Path)
 }
 
 func (a *Session) target(size image.Point) viewTarget {
@@ -513,7 +533,9 @@ func (a *Session) canvas() image.Point {
 
 func (a *Session) placement(screen image.Point) Placement {
 	size := RotatedSize(a.canvas(), a.rotation)
-	return Place(screen, size, a.zoom, a.panX, a.panY, false)
+	p := Place(screen, size, a.zoom, a.panX, a.panY, false)
+	p.Flip = a.flip
+	return p
 }
 
 func (a *Session) Redraw() {

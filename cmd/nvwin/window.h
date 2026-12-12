@@ -6,6 +6,8 @@ extern "C" {
 typedef struct nv_window nv_window;
 enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP };
 enum { NV_PAGE, NV_HELP, NV_ERROR };
+// Bit values shared with viewer.Flip.
+enum { NV_FLIP_HORIZONTAL = 1, NV_FLIP_VERTICAL = 2 };
 typedef struct {
     int kind, x, y, delta;
 } nv_event;
@@ -33,7 +35,7 @@ uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int
 uint32_t nv_upload_region(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride,
                           int left, int top, int right, int bottom);
 uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
-                 int leftWidth, int leftHeight, int rightWidth, int rightHeight);
+                 int leftWidth, int leftHeight, int rightWidth, int rightHeight, int flips);
 #ifdef __cplusplus
 }
 #endif
