@@ -44,8 +44,10 @@ func TestZoomBoundsAndFallback(t *testing.T) {
 		t.Fatalf("keyboard zoom moved the center, pan = %v, %v", a.panX, a.panY)
 	}
 	a.ZoomAt(.8, image.Pt(-1, 20))
-	if a.panX != 70 || a.panY != -50 || a.zoom != 1 {
-		t.Fatal("point outside client did not zoom around center")
+	// ARM64 can fuse the multiply by 0.8 and the addition of the center.
+	// Use the same subpixel tolerance as the pointer round trip above.
+	if a.zoom != 1 || math.Abs(a.panX-70) > 1e-9 || math.Abs(a.panY+50) > 1e-9 {
+		t.Fatalf("outside client: got zoom %v, pan (%v, %v), want 1, (70, -50)", a.zoom, a.panX, a.panY)
 	}
 	for _, factor := range []float64{1, 0, -1, math.NaN()} {
 		a.ZoomBy(factor)
