@@ -290,7 +290,9 @@ func pngDimensions(data []byte) (int, int, bool) {
 	return int(width), int(height), true
 }
 
-func isJPEGData(data []byte) bool {
+// HasJPEGSignature checks the start-of-image marker. It does not validate
+// the frame header or guarantee that a decoder can read the entire image.
+func HasJPEGSignature(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0xff && data[1] == 0xd8
 }
 

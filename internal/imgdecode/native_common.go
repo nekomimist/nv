@@ -10,7 +10,7 @@ import (
 
 func decodeNative(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	switch {
-	case isJPEGData(data):
+	case HasJPEGSignature(data):
 		return decodeNativeJPEG(data, hint, accept)
 	case isWebPData(data):
 		return decodeNativeWebP(data, hint, accept)

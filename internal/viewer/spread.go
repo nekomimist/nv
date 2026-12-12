@@ -70,8 +70,15 @@ func (p *pageLoad) needsInput() bool {
 // Both compressed inputs must already be in independent buffers. Keep
 // large frames and any archive reads on the sequential path.
 func (l *Loader) canOverlap(req *ticket, a, b image.Point, first, second []byte) bool {
-	if len(first) == 0 || len(second) == 0 || len(second) > maxPreloadInput-len(first) ||
+	if len(first) == 0 || len(second) == 0 || len(first) > maxPreloadInput || len(second) > maxPreloadInput ||
 		runtime.GOMAXPROCS(0) < 2 {
+		return false
+	}
+	// JPEG decoders borrow the two staged inputs directly. PNG may
+	// also need to concatenate compressed chunks and WebP can run its
+	// own worker threads. Keep the combined limit for those pairs.
+	if len(second) > maxPreloadInput-len(first) &&
+		!(imgdecode.HasJPEGSignature(first) && imgdecode.HasJPEGSignature(second)) {
 		return false
 	}
 	for _, size := range [...]image.Point{a, b} {

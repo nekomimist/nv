@@ -25,7 +25,7 @@ func FitsPreload(data []byte, maxBytes int64, accept SourceFilter) bool {
 // are reported as zeros. The decoder still validates its own output size.
 func PreviewDimensions(data []byte) (int, int) {
 	switch {
-	case isJPEGData(data):
+	case HasJPEGSignature(data):
 		c, err := jpeg.DecodeConfig(bytes.NewReader(data))
 		if err == nil {
 			return c.Width, c.Height

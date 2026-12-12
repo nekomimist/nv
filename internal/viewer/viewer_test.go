@@ -49,7 +49,7 @@ func TestSpreadOverlapLimits(t *testing.T) {
 	req := &ticket{}
 	l := &Loader{current: req}
 	pixels := image.Pt(2048, 4096)
-	data := make([]byte, maxPreloadInput)
+	data := make([]byte, maxPreloadInput, maxPreloadInput+1)
 	half := data[:len(data)/2]
 	rest := data[len(half):]
 	if l.canOverlap(req, pixels, pixels, half, rest) != (runtime.GOMAXPROCS(0) >= 2) {
@@ -61,6 +61,13 @@ func TestSpreadOverlapLimits(t *testing.T) {
 		l.canOverlap(req, pixels, image.Pt(999, 1000), half, rest) ||
 		l.canOverlap(&ticket{}, pixels, pixels, half, rest) {
 		t.Fatal("missing input, excess work or stale request allowed")
+	}
+	jpeg := []byte{0xff, 0xd8}
+	copy(data, jpeg)
+	if l.canOverlap(req, pixels, pixels, data, jpeg) != (runtime.GOMAXPROCS(0) >= 2) ||
+		l.canOverlap(req, pixels, pixels, data[:maxPreloadInput+1], jpeg) ||
+		l.canOverlap(req, pixels, pixels, data, rest) {
+		t.Fatal("expected an independent input limit for JPEG pairs only")
 	}
 	l.flight = &preloadJob{}
 	if l.canOverlap(req, pixels, pixels, half, rest) {
