@@ -39,6 +39,12 @@ type Placement struct {
 	Flip        Flip
 }
 
+// pan returns the displacement from the centered, rotated canvas.
+func (p Placement) pan(screen, canvas image.Point) (float64, float64) {
+	return p.X - (float64(screen.X)-float64(canvas.X)*p.Scale)/2,
+		p.Y - (float64(screen.Y)-float64(canvas.Y)*p.Scale)/2
+}
+
 // VisiblePixels maps the client rectangle back through the quarter turn,
 // reflection, spread layout and decoder's per-axis scale. The result is
 // relative to the first decoded pixel and excludes any filter margin.

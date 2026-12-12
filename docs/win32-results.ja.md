@@ -390,6 +390,18 @@ UI 時間は操作中の `Upload` と `Draw` の合計で、拡大直後の仮�
 
 左右で寸法の違う合成画像について、画素ごとに移動先を求めて Direct2D の出力と照合した。4 回転角 × 反転 4 通り × 2 スロットの全 32 条件で、余白を含めて位置が一致した。部分転送と全面転送の比較も反転を加えた 320 条件で再実行し、等倍と 2 倍の差はゼロ、端数倍率の最大差は x64 実 GPU で 1、x64 と ARM64 の WARP で 2 階調だった。いずれも描画先からの読み戻しで確認した。
 
+### 動かないドラッグの描画
+
+Win32 版では全体表示のままドラッグした場合と、画像の端に突き当たったまま同じ方向に動かした場合にも描画していた。拡大画像の読み込み中は端を越えた移動量が残り、逆方向にドラッグしてもその分を戻すまで表示が動かなかった。現在は実際に表示できる範囲で移動量を確定する。ウィンドウの再描画要求には引き続き応じる。
+
+Windows x64 の非表示ウィンドウで合成 2048² PNG を開き、縦横 8 ピクセルずつのドラッグを 36 回与えた。`BenchmarkWindowDrag` を 1c1fc1c と変更後で交互に各 5 組実行し、共通処理の `Drag` から描画要求完了までを比較した。マウス入力の配信と画面への提示は測定に含まない。
+
+| 操作 | 描画回数 / 36 回 | 変更前の 1 入力あたりの時間 | 変更後 |
+|---|---:|---:|---:|
+| 全体表示 | 36 → 0 | 8.32 ms | 0.001 ms 未満 |
+| 等倍で端の外側へ移動 | 36 → 0 | 8.33 ms | 0.001 ms 未満 |
+| 等倍で中央付近を往復 | 36 → 36 | 8.32 ms | 8.32 ms |
+
 ### 見開き候補の読み飛ばし
 
 Win32 版は先に必須のページを読み、隣の画像がペアにならないと分かった時点で画素の展開を打ち切る。元の縦横比を使うため、縮小後の丸めには影響されない。単独で見開き対象外のページは隣を開かずに済む。隣の寸法が必要な場合は、入力の読み込みと書庫の展開までは行う。GIF は先頭フレームがキャンバスより小さい場合があるため、展開してから判定する。
@@ -574,6 +586,7 @@ go test -c -o /tmp/nv-launch.exe ./internal/launch
 /tmp/nv-d2d.exe -test.run '^Test(PreviewForward|WindowForward|WindowDropAndOpen)$' -test.count=5
 /tmp/nv-d2d.exe -test.bench 'Benchmark(Direct2DUpload|WindowRevisit)' -test.benchmem -test.benchtime=15x -test.count=3
 /tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkClientSize$' -test.benchmem -test.benchtime=400ms -test.count=5
+/tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkWindowDrag$' -test.benchtime=36x -test.count=5
 /tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkWindowSpread$' -test.benchtime=8x -test.count=5
 /tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkWindowSpread$/^JPEG-2304$' -test.benchtime=12x
 # ローカルの巨大 JPEG XL を等倍に切り替える。比較は毎回別プロセスで行う。

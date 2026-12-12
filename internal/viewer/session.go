@@ -118,9 +118,23 @@ func (a *Session) Close() {
 }
 
 func (a *Session) Drag(dx, dy float64) {
-	a.panX += dx
-	a.panY += dy
-	a.Redraw()
+	if a.zoom == 0 || a.left.X == 0 || dx == 0 && dy == 0 {
+		return
+	}
+	screen := a.window.Size()
+	old := a.placement(screen)
+	if old.Scale == 0 {
+		return
+	}
+	// Start from the visible position, even while a refinement is
+	// pending. Keep only the part of the drag inside the pan limits.
+	size := RotatedSize(a.canvas(), a.rotation)
+	x, y := old.pan(screen, size)
+	next := Place(screen, size, a.zoom, x+dx, y+dy, false)
+	a.panX, a.panY = next.pan(screen, size)
+	if next.X != old.X || next.Y != old.Y {
+		a.Redraw()
+	}
 }
 
 func (a *Session) ActualSize() {
@@ -579,8 +593,7 @@ func (a *Session) draw() error {
 	}
 	a.displayed = a.index
 	size = RotatedSize(size, a.rotation)
-	a.panX = p.X - (float64(screen.X)-float64(size.X)*p.Scale)/2
-	a.panY = p.Y - (float64(screen.Y)-float64(size.Y)*p.Scale)/2
+	a.panX, a.panY = p.pan(screen, size)
 	if res := a.resolution(); res > 0 && res < 1 && p.Scale > res+1e-9 && a.target(screen) != a.hint {
 		a.load(refineView)
 	}

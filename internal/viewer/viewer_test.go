@@ -313,6 +313,7 @@ type testSurface struct {
 	uploads  int
 	slots    [2]*image.RGBA
 	swaps    int
+	draws    int
 	drawn    Placement
 	rotation int
 }
@@ -332,6 +333,7 @@ func (s *testSurface) Upload(slot int, p Page) error {
 	return nil
 }
 func (s *testSurface) Draw(p Placement, rotation int, _, _, _ image.Point) error {
+	s.draws++
 	s.drawn, s.rotation = p, rotation
 	return nil
 }

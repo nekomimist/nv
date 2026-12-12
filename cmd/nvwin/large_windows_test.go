@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nv/internal/viewer"
+	"nv/testdata/testbook"
 	"nv/testdata/winmem"
 )
 
@@ -22,10 +23,10 @@ var partialUpload = flag.Bool("partial-upload", true, "use viewport uploads in T
 // needs to finish executing the submitted commands.
 type timedWindow struct {
 	*window
-	upload, draw time.Duration
-	decoded      image.Point
-	uploads      int
-	payload      int64
+	upload, draw   time.Duration
+	decoded        image.Point
+	uploads, draws int
+	payload        int64
 }
 
 func (w *timedWindow) Upload(slot int, page viewer.Page) error {
@@ -39,10 +40,55 @@ func (w *timedWindow) Upload(slot int, page viewer.Page) error {
 }
 
 func (w *timedWindow) Draw(p viewer.Placement, angle int, canvas, left, right image.Point) error {
+	w.draws++
 	start := time.Now()
 	err := w.window.Draw(p, angle, canvas, left, right)
 	w.draw += time.Since(start)
 	return err
+}
+
+// Start at a settled view. Compare dragging against a boundary with
+// alternating motion that must still draw on every input event.
+func BenchmarkWindowDrag(b *testing.B) {
+	paths, _ := testbook.SquarePages(b, "PNG", 2048, 1)
+	for _, mode := range []string{"fit", "edge", "pan"} {
+		b.Run(mode, func(b *testing.B) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			raw, err := openWindow(true)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer raw.close()
+			w := &timedWindow{window: raw}
+			s := viewer.NewSession(w, paths, 0)
+			defer s.Close()
+			if mode != "fit" {
+				s.ActualSize()
+			}
+			for strings.HasPrefix(w.title, "Loading") {
+				if !w.dispatch(s) {
+					b.Fatal("window closed")
+				}
+			}
+			if !strings.HasPrefix(w.title, "NV  [") || w.uploads == 0 {
+				b.Fatalf("opening page: %q", w.title)
+			}
+			if mode == "edge" {
+				s.Drag(2048, 2048)
+			}
+			w.draws = 0
+			step := 8.0
+			b.ReportAllocs()
+			for b.Loop() {
+				s.Drag(step, step)
+				if mode == "pan" {
+					step = -step
+				}
+			}
+			b.ReportMetric(float64(w.draws)/float64(b.N), "draws/op")
+		})
+	}
 }
 
 // Run one trial per process. No fixture data leaves the local machine.

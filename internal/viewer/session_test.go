@@ -77,6 +77,46 @@ func TestZoomBoundsAndFallback(t *testing.T) {
 	}
 }
 
+func TestDragOnlyDrawsWhenPixelsMove(t *testing.T) {
+	for _, angle := range []int{0, 90, 180, 270} {
+		w := &testSurface{size: image.Pt(800, 600)}
+		// Only the screen's X axis can pan at actual size.
+		a := &Session{window: w, left: RotatedSize(image.Pt(1200, 480), angle), rotation: angle}
+		a.Fit()
+		a.Drag(10, -10)
+		if w.draws != 1 || a.panX != 0 || a.panY != 0 {
+			t.Errorf("fit at %d°: %d draws, pan %v %v", angle, w.draws, a.panX, a.panY)
+		}
+		a.ActualSize()
+		w.draws = 0
+		a.Drag(0, 0)
+		a.Drag(0, 20)
+		a.Drag(500, 30)
+		a.Drag(40, 30)
+		if w.draws != 1 || w.drawn.X != 0 || w.drawn.Y != 60 {
+			t.Errorf("edge at %d°: %d draws, placement %+v", angle, w.draws, w.drawn)
+		}
+		// Reversing direction should move immediately, even while a
+		// refinement is pending and the previous drag overshot the edge.
+		a.pending = refineView
+		w.draws = 0
+		a.Drag(-500, -30)
+		a.Drag(-200, 0)
+		a.Drag(3, 0)
+		if w.draws != 2 || w.drawn.X != -397 || w.drawn.Y != 60 {
+			t.Errorf("pending at %d°: %d draws, placement %+v", angle, w.draws, w.drawn)
+		}
+		prev := w.drawn
+		w.size = image.Point{}
+		a.Drag(5, 8)
+		w.size = image.Pt(800, 600)
+		a.Redraw()
+		if w.draws != 3 || w.drawn != prev {
+			t.Errorf("restore at %d°: %d draws, placement %+v", angle, w.draws, w.drawn)
+		}
+	}
+}
+
 type faultSurface struct {
 	testSurface
 	title               string

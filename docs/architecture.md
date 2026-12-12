@@ -122,6 +122,11 @@ recovery preserve an existing single page. A zoom-out or resize that
 returns within the resident resolution retires a pending refinement,
 including a completed result still waiting for the next UI event.
 
+Dragging starts at the visible position, including while waiting for
+a higher resolution. The session discards motion past a page edge, so
+reversing direction takes effect immediately. Fit mode and drags that
+leave both axes unchanged skip the draw. Paint events still force one.
+
 Each loader worker owns its archive handles. The loader coalesces pending
 work and checks demand again between reading and decoding. A running
 codec can finish after navigation, but only the latest request can present
