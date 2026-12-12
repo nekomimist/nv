@@ -104,30 +104,6 @@ func validateKeyString(keyStr string) error {
 	return nil
 }
 
-// getValidMouseActionNames returns a set of valid mouse action names
-func getValidMouseActionNames() map[string]bool {
-	validMouseActions := make(map[string]bool, len(mouseActionToButton)+len(mouseWheelActionDeltas)+len(mouseDoubleClickToButton))
-	for actionName := range mouseActionToButton {
-		validMouseActions[actionName] = true
-	}
-	for actionName := range mouseWheelActionDeltas {
-		validMouseActions[actionName] = true
-	}
-	for actionName := range mouseDoubleClickToButton {
-		validMouseActions[actionName] = true
-	}
-	return validMouseActions
-}
-
-// getValidKeyNames returns a set of valid key names
-func getValidKeyNames() map[string]bool {
-	validKeys := make(map[string]bool, len(keyNameToEbitenKey))
-	for keyName := range keyNameToEbitenKey {
-		validKeys[keyName] = true
-	}
-	return validKeys
-}
-
 // validateMouseSettings validates the mouse settings configuration
 func validateMouseSettings(settings MouseSettings) MouseSettings {
 	// Validate wheel sensitivity (0.1 to 5.0)

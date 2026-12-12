@@ -775,9 +775,9 @@ func TestNavigationTraversalCoversEachPageExactlyOncePerDirection(t *testing.T) 
 			}
 
 			const (
-				randomSeed  int64 = 20260418
-				randomCases       = 1000
-				maxPages          = 40
+				randomSeed  = 20260418
+				randomCases = 1000
+				maxPages    = 40
 			)
 			rng := rand.New(rand.NewSource(randomSeed))
 
