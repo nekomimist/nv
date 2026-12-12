@@ -219,6 +219,15 @@ func (l *Loader) active(req *ticket) bool {
 	return l.current == req
 }
 
+// Caller holds mu. If the user returns to an in-flight page, let it finish
+// through the cache. Only the latest ticket can publish a result, and its
+// lookup checks the file version again before adopting the pixels.
+func (l *Loader) wantsPage(req *ticket, index int) bool {
+	current := l.current
+	return current == req || (l.cache.budget > 0 && current != nil &&
+		current.generation == req.generation && current.Index == index && current.Hint == req.Hint)
+}
+
 // lookup borrows an immutable page or records the version to decode.
 // A prediction adopted by the current request is allowed to finish first.
 func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
@@ -250,8 +259,14 @@ func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc, accept i
 	if item.page.Pixels != nil || !l.active(req) {
 		return nil
 	}
-	f, err := decode(pageRef{req, item.index}, req.Hint, accept, func() bool { return l.active(req) })
-	if err == nil && f.Pixels != nil && l.active(req) {
+	index := item.index
+	wanted := func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.wantsPage(req, index)
+	}
+	f, err := decode(pageRef{req, index}, req.Hint, accept, wanted)
+	if err == nil && f.Pixels != nil && wanted() {
 		item.page = f.page()
 	}
 	return err
@@ -263,7 +278,7 @@ func (l *Loader) remember(req *ticket, item *cachedPage) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.current == req {
+	if l.wantsPage(req, item.index) {
 		l.storePage(item.index, item.version, &item.page)
 	}
 }
@@ -288,7 +303,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	if err == nil {
 		err = l.fill(req, &first, decode, nil)
 	}
-	if err != nil || !l.active(req) {
+	if err != nil {
 		r.Err = err
 		return r
 	}
@@ -298,7 +313,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	// miss so both new pages don't sit outside the budget at once.
 	neighbor := req.neighbor()
 	a := first.page.metrics()
-	wantPair := neighbor >= 0 && neighbor < count && navlogic.CanPairPage(a)
+	wantPair := neighbor >= 0 && neighbor < count && navlogic.CanPairPage(a) && l.active(req)
 	var next cachedPage
 	if wantPair {
 		next, r.SecondErr = l.lookup(req, neighbor)

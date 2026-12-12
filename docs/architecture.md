@@ -107,9 +107,15 @@ Leaving book mode or marking a spread keeps the first page in reading
 order on the surface without fetching it again. Refinement and device
 recovery preserve an existing single page.
 
-Each loader worker owns its archive handles. The loader coalesces pending work. A running
-codec can finish after navigation, but a superseded result cannot reach
-the surface. Native RGBA pixels pass directly to the upload callback. Other
+Each loader worker owns its archive handles. The loader coalesces pending
+work and checks demand again between reading and decoding. A running
+codec can finish after navigation, but only the latest request can present
+pixels. If the user returns to the same page during a read or decode, the
+worker can retain its pixels in the LRU when the generation and decode
+hint still match. This includes a spread partner that became the required
+page. The new request verifies the file version before reuse.
+
+Native RGBA pixels pass directly to the upload callback. Other
 formats are converted on the worker. `Frame.TakeImage` consumes the frame
 once and converts dense NRGBA, NRGBA64 and RGBA64 in place for both frontends.
 The 16-bit path retains the original capacity, which counts towards the LRU
@@ -514,9 +520,11 @@ pages of a spread when the configured cache size is one.
 The regular viewer enqueues the visible pages before computing a bounded
 set of nearby indices. The worker wakes on a coalesced signal and selects
 visible misses, then visible refinements, then predictions. Moving to a new
-view trims queued reads for pages that left the screen. A running codec
-call can finish. Promoting a queued prediction issues a foreground request
-with a new ID. A running prediction can instead satisfy the foreground
+view retires queued and running foreground requests for pages that left
+the screen. The worker checks the request ID and generation after reading
+encoded input and again before converting and uploading pixels. An active
+codec or GPU call can finish. Promoting a queued prediction issues a
+foreground request with a new ID. A running prediction can instead satisfy the foreground
 request or wake the display to retry if the speculative limits are too low.
 Offscreen results do not normally trigger a redraw.
 

@@ -5,12 +5,87 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
+
+func TestReuseSupersededPage(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		target    int
+		wantFirst bool
+		wantCalls int
+	}{
+		{"return", 0, true, 1},
+		{"partner becomes primary", 1, true, 1},
+		{"file changed", 0, true, 2},
+		{"reload", 0, false, 2},
+		{"new listing", 0, false, 2},
+		{"new resolution", 0, false, 2},
+		{"disabled", 0, false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := preloadPaths(t)
+			started, resume, ready := make(chan struct{}), make(chan struct{}), make(chan struct{}, 4)
+			release := sync.OnceFunc(func() { close(resume) })
+			budget := int64(32)
+			if tc.name == "disabled" {
+				budget = 0
+			}
+			var calls int
+			var firstWanted bool
+			l := startLoader(paths, budget, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+				f := syntheticPage()
+				if ref.index == tc.target {
+					calls++
+					if calls == 1 {
+						close(started)
+						<-resume
+						firstWanted = wanted()
+					}
+					f.Pixels.(*image.RGBA).Pix[0] = byte(calls)
+				}
+				return f, nil
+			}, func() { ready <- struct{}{} }, func() {})
+			defer l.Close()
+			defer release()
+			l.Request(Request{Book: tc.target == 1})
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("decode did not start")
+			}
+			l.Request(Request{Index: 4})
+			req := Request{Index: tc.target}
+			var replace []collection.ImagePath
+			switch tc.name {
+			case "reload":
+				req.Reload = true
+			case "new listing":
+				replace = preloadPaths(t)
+			case "new resolution":
+				req.Hint.MaxWidth = 1
+			case "file changed":
+				if err := os.WriteFile(paths[tc.target].Path, []byte("new version of the file"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.request(req, replace)
+			release()
+			r := nextResult(t, l, ready)
+			if r.Index != tc.target || r.Book || r.First.Pixels == nil || len(ready) != 0 {
+				t.Fatalf("unexpected presentation: %+v", r)
+			}
+			if firstWanted != tc.wantFirst || calls != tc.wantCalls || r.First.Pixels.Pix[0] != byte(tc.wantCalls) {
+				t.Fatalf("first wanted=%v, decoded %d times, showing #%d", firstWanted, calls, r.First.Pixels.Pix[0])
+			}
+		})
+	}
+}
 
 func TestSpreadDoesNotEvictItsNeighborBeforeUse(t *testing.T) {
 	for _, tc := range []struct {
