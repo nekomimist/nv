@@ -81,7 +81,7 @@ func (l *Loader) startPreload(decode preloadFunc, closeCache func()) {
 				if index < 0 || index >= len(l.paths) || !l.active(plan.owner) {
 					break
 				}
-				l.preloadPage(plan.owner, index, plan.visible+i, decode)
+				l.preloadPage(plan, index, plan.visible+i, decode)
 			}
 		}
 	})
@@ -118,7 +118,8 @@ func (l *Loader) preload(backward, spread bool) {
 	l.plans <- plan
 }
 
-func (l *Loader) preloadPage(req *ticket, index, keep int, decode preloadFunc) {
+func (l *Loader) preloadPage(plan preloadPlan, index, keep int, decode preloadFunc) {
+	req := plan.owner
 	version, err := l.paths[index].Version()
 	if err != nil {
 		return
@@ -133,14 +134,7 @@ func (l *Loader) preloadPage(req *ticket, index, keep int, decode preloadFunc) {
 		l.mu.Unlock()
 		return
 	}
-	// The most recently used entries include the visible pages and
-	// earlier pages in this plan. Never evict them for a prediction.
-	limit := l.cache.budget
-	entries := l.cache.entries
-	for _, entry := range entries[max(0, len(entries)-keep):] {
-		limit -= entry.page.bytes()
-	}
-	limit = min(limit, int64(maxPreloadRGBA))
+	limit := min(l.cache.preloadSpace(index, plan.step, keep), int64(maxPreloadRGBA))
 	if limit < 4 {
 		l.mu.Unlock()
 		return

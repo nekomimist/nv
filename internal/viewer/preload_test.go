@@ -161,3 +161,35 @@ func TestPreloadPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestPreloadAfterRejectedCacheHit(t *testing.T) {
+	paths := preloadPaths(t)
+	synctest.Test(t, func(t *testing.T) {
+		ready := make(chan struct{}, 1)
+		l := startLoader(paths, 32, func(int, imgdecode.Hint, imgdecode.SourceFilter) (Frame, error) {
+			return syntheticPage(), nil
+		}, func() { ready <- struct{}{} }, func() {})
+		defer l.Close()
+		l.startPreload(func(i int, _ imgdecode.Hint, _ int64, _ func() bool) (Frame, error) {
+			return syntheticPage(), nil
+		}, func() {})
+		hint := imgdecode.Hint{MaxWidth: 20, MaxHeight: 20}
+		l.Request(Request{Index: 3, Hint: hint, Book: true})
+		start := nextResult(t, l, ready)
+		if start.Second.Pixels == nil {
+			t.Fatal("failed to warm both pages")
+		}
+		// Shift+Previous pairs forward while predictions proceed backward.
+		// Both pages are cached, but J now prevents this pair.
+		l.Request(Request{Index: 3, Hint: hint, Book: true, learned: []float64{1}})
+		shown := nextResult(t, l, ready)
+		if shown.Second.Pixels != nil || shown.First.Pixels != start.First.Pixels {
+			t.Fatal("expected a single visible page from cache")
+		}
+		l.preload(true, false)
+		synctest.Wait()
+		if l.cache.find(3) < 0 || l.cache.find(2) < 0 || l.cache.find(4) >= 0 {
+			t.Fatal("preload kept the rejected partner over the visible page")
+		}
+	})
+}

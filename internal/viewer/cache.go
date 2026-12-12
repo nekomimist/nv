@@ -66,9 +66,31 @@ func (c *pageCache) get(index int, version fileVersion, hint imgdecode.Hint) (Pa
 	if !item.page.satisfies(hint) {
 		return Page{}, false
 	}
+	c.touch(i)
+	return item.page, true
+}
+
+func (c *pageCache) touch(i int) {
+	if i == len(c.entries)-1 {
+		return
+	}
+	item := c.entries[i]
 	copy(c.entries[i:], c.entries[i+1:])
 	c.entries[len(c.entries)-1] = item
-	return item.page, true
+}
+
+// A prediction follows a contiguous run of visible and already predicted
+// pages in the direction of travel. Only protect the pages actually cached.
+// Probing a rejected partner can have made an unrelated entry more recent.
+func (c *pageCache) preloadSpace(index, step, keep int) int64 {
+	limit := c.budget
+	for k := keep; k > 0; k-- {
+		if i := c.find(index - k*step); i >= 0 {
+			limit -= c.entries[i].page.bytes()
+			c.touch(i)
+		}
+	}
+	return limit
 }
 
 func (c *pageCache) put(index int, version fileVersion, p Page) {

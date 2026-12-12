@@ -87,6 +87,31 @@ func TestCacheEvictsByCapacityAndRecency(t *testing.T) {
 	}
 }
 
+func TestCachePreloadSpace(t *testing.T) {
+	for _, step := range []int{-1, 1} {
+		c := pageCache{budget: 1 << 20}
+		page := func(width int) Page { return Page{Pixels: image.NewRGBA(image.Rect(0, 0, width, 1))} }
+		// Make the spread and the first prediction the three oldest entries.
+		const target = 50
+		for i := 1; i <= maxCachedPages; i++ {
+			c.put(target-i*step, fileVersion{}, page(i))
+		}
+		want := c.budget - 4*(1+2+3)
+		if got := c.preloadSpace(target, step, 3); got != want {
+			t.Fatalf("direction %d: %d bytes available, want %d", step, got, want)
+		}
+		c.put(target, fileVersion{}, page(1))
+		for i := 1; i <= 3; i++ {
+			if c.find(target-i*step) < 0 {
+				t.Fatal("page count limit evicted a protected page")
+			}
+		}
+		if c.preloadSpace(300, step, 2) != c.budget {
+			t.Fatal("reserved space for uncached pages")
+		}
+	}
+}
+
 func TestCacheResolution(t *testing.T) {
 	c := pageCache{budget: 16 << 20}
 	p := Page{Pixels: image.NewRGBA(image.Rect(0, 0, 501, 751)), Source: image.Pt(1001, 1501)}
