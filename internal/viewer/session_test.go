@@ -120,6 +120,47 @@ func receiveView(t *testing.T, a *Session, w *faultSurface) {
 	}
 }
 
+func TestJumpToPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &faultSurface{}
+		a := testSession(w, func(ref pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, _ func() bool) (Frame, error) {
+			f := syntheticPage()
+			f.Pixels.(*image.RGBA).Pix[0] = byte(ref.index + 1)
+			return f, nil
+		})
+		defer a.Close()
+		receiveView(t, a, w)
+		a.ToggleDirection()
+		a.RotateLeft()
+		a.ZoomBy(1.5)
+		a.singles = map[int]bool{1: true}
+		for _, n := range []int{-1, 0, 6, math.MaxInt} {
+			a.JumpToPage(n)
+		}
+		if n, total := a.PageNumbers(); n != 1 || total != 5 || a.pending != idle ||
+			a.rotation != 270 || a.zoom == 0 || !a.singles[1] {
+			t.Fatalf("invalid request changed the view at %d/%d", n, total)
+		}
+		a.JumpToPage(3)
+		receiveView(t, a, w)
+		if n, total := a.PageNumbers(); n != 3 || total != 5 || w.slots[0].Pix[0] != 4 ||
+			w.slots[1].Pix[0] != 3 || a.singles != nil || a.zoom != 0 || a.rotation != 270 {
+			t.Fatalf("wrong RTL spread at %d/%d", n, total)
+		}
+		a.Rotate()
+		a.JumpToPage(5)
+		receiveView(t, a, w)
+		if w.slots[0].Pix[0] != 5 || w.slots[1] != nil || a.rotation != 0 {
+			t.Fatal("last page must stand alone")
+		}
+		a.Move(-1)
+		receiveView(t, a, w)
+		if n, _ := a.PageNumbers(); n != 3 {
+			t.Fatalf("backward spread starts on page %d, want 3", n)
+		}
+	})
+}
+
 func TestMarkSpreadKeepsFirstPage(t *testing.T) {
 	for _, direction := range []string{"ltr", "rtl"} {
 		t.Run(direction, func(t *testing.T) {

@@ -126,6 +126,11 @@ func (a *Session) Rotate() {
 	a.Fit()
 }
 
+func (a *Session) RotateLeft() {
+	a.rotation = (a.rotation + 270) % 360
+	a.Fit()
+}
+
 func (a *Session) ToggleBook() {
 	a.book = !a.book
 	a.pair = pairForward
@@ -193,6 +198,26 @@ func (a *Session) swap() {
 func (a *Session) First() { a.goTo(0, pairForward) }
 
 func (a *Session) Last() { a.goTo(len(a.paths)-1, pairForward) }
+
+// PageNumbers reports the one-based navigation anchor and the length
+// of the current book. Don't start a jump while a new list is pending.
+func (a *Session) PageNumbers() (current, total int) {
+	if len(a.paths) == 0 || a.opener != nil && a.opener.cancel != nil {
+		return 0, 0
+	}
+	return a.index + 1, len(a.paths)
+}
+
+// JumpToPage starts a new reading sequence at the requested page. The
+// selected page leads the spread in either reading direction.
+func (a *Session) JumpToPage(number int) {
+	_, total := a.PageNumbers()
+	if number < 1 || number > total {
+		return
+	}
+	a.singles = nil
+	a.goTo(number-1, pairForward)
+}
 
 func (a *Session) label() string {
 	return fmt.Sprintf("NV  [%d/%d]  %s", a.index+1, len(a.paths), a.paths[a.index].Path)

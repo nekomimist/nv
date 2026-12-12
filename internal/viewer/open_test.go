@@ -95,6 +95,10 @@ func TestSessionOpen(t *testing.T) {
 		a := NewSession(w, nil, 0)
 		defer a.Close()
 		a.Open(nil)
+		if n, total := a.PageNumbers(); n != 0 || total != 0 {
+			t.Fatalf("empty session offers %d/%d", n, total)
+		}
+		a.JumpToPage(1)
 		a.Move(1)
 		a.Last()
 		a.Reload()
@@ -114,7 +118,14 @@ func TestSessionOpen(t *testing.T) {
 		a.Rotate()
 		previous := w.slots[0]
 		a.Open([]string{empty})
+		if n, total := a.PageNumbers(); n != 0 || total != 0 {
+			t.Fatalf("pending replacement offers %d/%d", n, total)
+		}
+		a.JumpToPage(1)
 		receiveView(t, a, w)
+		if n, total := a.PageNumbers(); n != 2 || total != 2 {
+			t.Fatalf("failed open left page selection at %d/%d", n, total)
+		}
 		if !strings.Contains(w.title, "no supported images") || !a.showingCurrent() || w.slots[0] != previous {
 			t.Fatalf("failed open disrupted previous page, title %q", w.title)
 		}
