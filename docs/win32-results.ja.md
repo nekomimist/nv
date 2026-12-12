@@ -7,7 +7,7 @@
 - **Windows で順に読み進める場合**は `nv-win32.exe` を試す価値がある。31 ページの合成 ZIP では、表示後 50 ms で次へ進む操作の中央値が通常版 24.34 ms、Win32 版 7.83 ms だった。画像の再利用と先読みの影響が大きい。Win32 版のワーキングセットはこの条件では大きかった。
 - **設定変更や Linux が必要な場合**は通常版を使う。Win32 版は `-single-instance` で後続の起動を転送でき、`F1` で操作一覧を開ける。両版ともページ指定は `G`、見開き学習は `J`、見開きの位置調整は `Shift` とページ移動キーで行える。
 - **モアレ**には、JPEG を小さくデコードする段階と GPU で画面に合わせる段階の両方が寄与した。Windows では両版で JPEG の縮小品質を優先した。元画像に焼き付いた縞や、すべての倍率での干渉を除去する保証はない。
-- **省メモリ**を優先する Win32 版では、まず `-cache-mib 32` を試す。今回の見開き 2 組は縮小デコード後には 32 MiB に収まった。原寸で往復するときは 120 MiB 必要なので、既定の 128 MiB が効く。指定値は保持する画素の予算であり、プロセス全体の上限ではない。
+- **省メモリ**を優先する Win32 版では、まず `-cache-mib 32` を試す。今回の見開き 2 組は表示面積に応じた縮小後には 8 MiB に収まった。予算を小さくすると先読みできる画像も減る。原寸で往復するときは 120 MiB 必要なので、既定の 128 MiB が効く。指定値は保持する画素の予算であり、プロセス全体の上限ではない。
 - **巨大な JPEG XL** では両版の共通デコーダーが効く。10944² の 1 枚を Windows x64 で読んだ際、ピークワーキングセットは旧版の 6,175 MiB から原寸で 892 MiB、1000² の枠向けで 453 MiB に減った。描画と GPU 転送はこの数字に含まない。
 
 ### 比較条件
@@ -101,6 +101,22 @@ Windows x64、2048²、要求 1280×960、2 枚の交互表示。測定範囲は
 | 128 MiB | 0.064 → 0.051 ms | 0.090 → 0.083 ms | 両方とも 1 KiB 未満 |
 
 原寸や 1/2 を超える表示サイズを要求したときは全画素が必要になる。縮小後に 1:1 へ切り替えた場合も、原寸で再デコードし、同じページの縮小版をキャッシュから外す。
+
+### 左右の表示面積に合わせたデコード
+
+757e4bc では左右を合わせた幅に隙間を加え、高い方の高さを使って見開き全体をウィンドウに収める。原寸の比率から各ページに必要な大きさを切り上げて求める。両側にウィンドウ全体の枠を割り当てていた 607c365 と比較した。通常ファイルと ZIP の JPEG、PNG、WebP が対象。小さい先頭ページや 8 MiB を超える先頭入力では、2 枚目の事前確認を省く。ページごとの手動ズームは指定倍率を使う。
+
+`BenchmarkBookFit` では 2048² の合成画像 2 枚を 1024×768 に収めた。キャッシュと先読みを無効にし、読み込み要求から 2 枚の受け取りまでを各 8 回 × 5 組測った。GPU 転送は含まない。どの行もデコード結果は 1024² × 2 枚から 512² × 2 枚になり、転送対象は **8 → 2 MiB** になった。
+
+| 入力 | x64 | ARM64 | Go 割り当て / 見開き（両機概算） |
+|---|---:|---:|---:|
+| JPEG | 80.03 → 68.52 ms | 282.97 → 253.70 ms | 8.40 → 2.83 MiB |
+| PNG | 25.38 → 25.47 ms | 132.25 → 128.90 ms | 9.55 → 3.58 MiB |
+| ZIP 内 JPEG（Store） | 78.69 → 69.09 ms | 294.69 → 259.33 ms | 8.40 → 2.83 MiB |
+
+JPEG では 2 枚分の入力を保持し、ヘッダーも先に調べる。通常ファイルの割り当て回数は両機で 20 → 24 回に増えた。PNG は元の全行を復元するため、この条件では画素量ほどの時間差はない。
+
+前節の `BenchmarkSpreadCache` を同じ 1280×960 で再測定した。1 枚 640×768、4 枚分で 7.5 MiB になった。8 MiB のキャッシュで見開き 2 組を往復すると x64 は 4.563 → 0.050 ms、ARM64 は 5.393 → 0.083 ms。32 MiB では変更前も 4 枚が収まり、両機とも前後で 0.1 ms 未満だった。いずれも 2 組を表示済みの状態から各 8 回 × 5 組、先読みなし。
 
 先読み対象は通常ファイルと ZIP の JPEG、PNG、WebP。1 枚あたり入力 8 MiB、原寸 RGBA 換算 32 MiB までに制限し、Win32 版は進行方向に次の 1 画面だけを候補にする。実行中のデコード自体は途中で止められない。表示したいページが予測と一致すれば処理を引き継ぎ、別方向の入力では待ち合わせを解除する。
 
@@ -443,6 +459,8 @@ Win32 版の `G` で Windows 標準の入力欄を開く。番号は 1 始まり
 
 x64 の非表示ウィンドウで 70,001 ページ目を指定し、Enter の送信から描画までを確認した。空欄、範囲外、数字以外の混在、32 ビットに収まらない入力も検査した。ARM64 では非表示の入力欄と操作一覧の内容を確認した。実際のキーボード配列や DPI の異なるモニターをまたぐ表示は未確認。
 
+描画時のクライアント寸法の取得は 6b3fc57 で戻り値にまとめた。`BenchmarkClientSize`（400 ms × 5 組）では Go の割り当てが両機で 8 B・1 回からゼロになった。x64 は 41.68 → 36.49 ns、ARM64 は 153.0 → 161.0 ns で、時間の改善は共通していない。
+
 ## 5. 実装の境界と追試
 
 ### 依存の向き
@@ -480,7 +498,7 @@ go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestArchive' -test.bench BenchmarkArchiveCacheRead -test.benchmem -test.benchtime=400ms -test.count=6)
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestNativeZIP' -test.bench '^Benchmark(ImageInput|ZIPPayload)$' -test.benchmem -test.benchtime=31x -test.count=5)
 /tmp/nv-pages.exe -test.run '^$' -test.bench '^BenchmarkSpreadCandidate$' -test.benchmem -test.benchtime=8x -test.count=5
-/tmp/nv-pages.exe -test.run '^TestPNG' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=5
+/tmp/nv-pages.exe -test.run '^Test(PNG|SpreadFit|FitPage)' -test.bench '^Benchmark(BookFit|SpreadCache)$' -test.benchmem -test.benchtime=8x -test.count=5
 /tmp/nv-pages.exe -test.run '^TestJXLDisplayPixels$' -test.bench '^BenchmarkJXLPage$' -test.benchmem -test.benchtime=5x -test.count=5
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkPreparePixels -test.benchmem -test.benchtime=5x -test.count=3
@@ -507,6 +525,7 @@ go test -c -o /tmp/nv-launch.exe ./internal/launch
 /tmp/nv-launch.exe -test.run '^Test(PureIPC|Inbox)' -test.count=10
 /tmp/nv-d2d.exe -test.run '^Test(PreviewForward|WindowForward|WindowDropAndOpen)$' -test.count=5
 /tmp/nv-d2d.exe -test.bench 'Benchmark(Direct2DUpload|WindowRevisit)' -test.benchmem -test.benchtime=15x -test.count=3
+/tmp/nv-d2d.exe -test.run '^$' -test.bench '^BenchmarkClientSize$' -test.benchmem -test.benchtime=400ms -test.count=5
 # ローカルの巨大 JPEG XL を等倍に切り替える。比較は毎回別プロセスで行う。
 (
   cd cmd/nvwin || exit 1

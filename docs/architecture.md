@@ -115,7 +115,9 @@ dimensions before allocating its output pixels. Rejection returns only the
 dimensions. The file read or archive extraction still takes place. A GIF
 needs the actual first frame because its canvas can be larger than that frame.
 Leaving book mode or marking a spread keeps the first page in reading
-order on the surface without fetching it again. Refinement and device
+order on the surface. It may need more detail at the new fit scale.
+The session distinguishes spread fit, single-page fit and manual zoom
+even when the numeric decode hints coincide. Refinement and device
 recovery preserve an existing single page. A zoom-out or resize that
 returns within the resident resolution retires a pending refinement,
 including a completed result still waiting for the next UI event.
@@ -173,13 +175,25 @@ the partner even if inserting the first page evicts it. The budget charges
 the capacity of the pixel slice, with a separate count limit for small images.
 Temporary buffers, uncached results and Direct2D resources are additional.
 
+For fit requests, the foreground worker can plan both page sizes together
+for JPEG, PNG and WebP files on disk or in ZIP archives. It takes dimensions
+from version-checked cache entries or probes the same bytes it will decode.
+The combined width includes the page gap. The taller page sets the height.
+Each page gets its proportional share of each axis, rounded up. The worker
+checks both cached resolutions against these targets. A small first page
+or an initial read over 8 MiB skips the second probe. If an apparently
+compatible partner fails to decode, the first page can be refined to the
+single-page target. Manual zoom already specifies per-page requirements.
+
 After a fit-mode presentation, the session can schedule one view in the
 direction of travel. One extra worker owns the latest plan and decodes at
 most one page at a time. It checks input length, file signatures and source
 dimensions before decoding. The second prediction requires an eligible
 first page and uses the same spread rules as the foreground, including
-learned ratios and known single-page boundaries. Keeping the first bitmap
-after B or J replaces the plan without a foreground read. The LRU reserves
+learned ratios and known single-page boundaries. After a spread, the
+worker estimates half the window width per page for a predicted pair.
+The foreground worker verifies the actual layout before accepting it.
+Keeping the first bitmap after B or J replaces the plan. The LRU reserves
 space by index for cached visible pages and the first prediction, even
 when a rejected neighbor was accessed more recently.
 RAR and 7z reads stay on the foreground worker. A matching request
@@ -201,9 +215,11 @@ native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
 for hidden-window tests. Add `-bench BenchmarkDirect2DUpload -benchmem` to
 measure CPU-side bitmap creation, excluding GPU completion and presentation.
 `BenchmarkWindowRevisit` includes the worker handoff and EndDraw on a hidden
-window. `BenchmarkRevisit` and `BenchmarkSpreadCache` in `internal/viewer`
-stop before upload. The latter varies the cache budget across two spreads
-with 30 MiB of full-resolution RGBA per page or 7.5 MiB per native preview.
+window. `BenchmarkRevisit`, `BenchmarkBookFit` and `BenchmarkSpreadCache`
+in `internal/viewer` stop before upload. `BenchmarkBookFit` measures both
+decoded pixel buffers on a cache miss. `BenchmarkSpreadCache` varies the
+cache budget across two spreads with 30 MiB of full-resolution RGBA per
+page or 1.875 MiB per fitted native preview.
 
 `testdata/viewperf` measures both applications on an interactive Windows
 desktop. Pass the two EXEs via `-regular` and `-preview`. The test copies
@@ -392,9 +408,11 @@ backward read. A name-only request (number zero) scans for the first
 match. This keeps duplicate names distinct through sorting, preloading
 and caching. The Win32 session indexes its immutable list directly.
 
-Each `ArchiveCache` owns one reusable input buffer up to 8 MiB. A decoder
-using `BorrowImage` or `BorrowAhead` must consume the bytes before the next
-borrow or `CloseAll`. The cache clears its reuse key before overwriting the
+Each `ArchiveCache` can retain up to 8 MiB of reusable input buffers in total.
+A decoder using `BorrowImage` or `BorrowAhead` must consume the bytes before
+the next borrow or `CloseAll`. The foreground worker can call `PreserveInput`
+to keep the first page valid through one more borrow when planning a spread.
+The cache clears its reuse key before overwriting the
 buffer, even if the read fails. An identical foreground archive request can
 reuse the last entry after checking the file version and current size limit.
 This avoids reopening a solid RAR after checking a prospective partner.

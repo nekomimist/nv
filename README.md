@@ -193,6 +193,11 @@ to disable it. The current view, decoder scratch space and in-flight images
 use additional memory. A page larger than the cache budget can still be
 displayed.
 
+In book mode, fit uses the space each page occupies in the spread. The
+preview can check both headers before decoding JPEG, PNG or WebP files
+on disk or in ZIP archives. Leaving book mode keeps the first page visible
+while a higher-resolution copy loads if needed.
+
 For decoded pages of 128 MiB or more, the preview can keep the current
 pixels in RAM and transfer only the visible area to Direct2D while zoomed
 in. This reduces GPU memory and UI stalls. The window may retain one
@@ -201,7 +206,8 @@ full decoded buffer per visible page, even with the cache disabled. Use
 retention to the cache.
 
 Each image worker can keep up to 8 MiB for encoded input, separate from
-the pixel cache. The regular viewer has one worker. The preview can use
+the pixel cache. Two pages share this input budget in book mode.
+The regular viewer has one worker. The preview can use
 two with preloading enabled. Both viewers use libdeflate to check stored
 ZIP entries and expand DEFLATE entries when the output is at least 64 KiB
 and the working buffer fits in 8 MiB. Larger entries use the standard ZIP
