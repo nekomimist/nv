@@ -1,0 +1,176 @@
+package viewer
+
+import (
+	"archive/zip"
+	"bytes"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"nv/internal/collection"
+	"nv/internal/imgdecode"
+)
+
+func TestPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		canvas     image.Point
+		zoom, x, y float64
+		full       bool
+		want       Placement
+	}{
+		{"fit", image.Pt(2000, 1000), 0, 0, 0, false, Placement{0.5, 0, 150}},
+		{"actual pixels", image.Pt(500, 400), 0, 0, 0, false, Placement{1, 250, 200}},
+		{"fullscreen", image.Pt(500, 400), 0, 0, 0, true, Placement{2, 0, 0}},
+		{"clamp", image.Pt(800, 500), 2, 900, -900, false, Placement{2, 0, -200}},
+		{"empty", image.Point{}, 0, 0, 0, false, Placement{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Place(image.Pt(1000, 800), tc.canvas, tc.zoom, tc.x, tc.y, tc.full); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func nextResult(t *testing.T, l *Loader, ready chan struct{}) *Result {
+	t.Helper()
+	select {
+	case <-ready:
+		r := l.Take()
+		if r == nil || r.Err != nil {
+			t.Fatalf("load failed: %+v", r)
+		}
+		return r
+	case <-time.After(5 * time.Second):
+		t.Fatal("no completion")
+		return nil
+	}
+}
+
+func TestLatestRequestWins(t *testing.T) {
+	started, resume, ready := make(chan struct{}), make(chan struct{}), make(chan struct{}, 4)
+	calls := make(chan int, 4)
+	l := startLoader(func(i int, _ imgdecode.Hint) (Frame, error) {
+		calls <- i
+		if i == 0 {
+			close(started)
+			<-resume
+		}
+		return Frame{Pixels: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
+	}, 5, func() { ready <- struct{}{} }, func() {})
+	l.Request(Request{Index: 0, Book: true})
+	<-started
+	l.Request(Request{Index: 2})
+	l.Request(Request{Index: 4})
+	close(resume)
+	r := nextResult(t, l, ready)
+	l.Close()
+	if r.Index != 4 || len(calls) != 2 || <-calls != 0 || <-calls != 4 || len(ready) != 0 {
+		t.Fatal("stale work was decoded or published")
+	}
+}
+
+func TestArchiveSpread(t *testing.T) {
+	var data bytes.Buffer
+	z := zip.NewWriter(&data)
+	for _, name := range []string{"10.png", "2.png"} {
+		w, err := z.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		width := 10
+		if name == "2.png" {
+			width = 9
+		}
+		if err := png.Encode(w, image.NewNRGBA(image.Rect(0, 0, width, 12))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "本.zip")
+	if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := collection.Collect([]string{path}, collection.NaturalOrder, func(_ string, e error) { t.Fatal(e) })
+	if err != nil || len(paths) != 2 || paths[0].EntryPath != "2.png" {
+		t.Fatalf("%v: %v", paths, err)
+	}
+	ready := make(chan struct{}, 2)
+	l := NewLoader(paths, func() { ready <- struct{}{} })
+	defer l.Close()
+	l.Request(Request{Book: true, RTL: true})
+	r := nextResult(t, l, ready)
+	if r.Left.Source.X != 10 || r.Right.Source.X != 9 {
+		t.Fatalf("wrong page order: %+v", r)
+	}
+	l.Request(Request{Index: 1, Book: true})
+	r = nextResult(t, l, ready)
+	if r.Left.Source.X != 10 || r.Right.Pixels != nil {
+		t.Fatal("last page must stand alone")
+	}
+}
+
+type testSurface struct {
+	size     image.Point
+	ready    chan struct{}
+	uploads  int
+	drawn    Placement
+	rotation int
+}
+
+func (s *testSurface) Wake()                             { s.ready <- struct{}{} }
+func (s *testSurface) Title(string)                      {}
+func (s *testSurface) Size() image.Point                 { return s.size }
+func (s *testSurface) Clear()                            { s.uploads = 0 }
+func (s *testSurface) Upload(_ int, _ *image.RGBA) error { s.uploads++; return nil }
+func (s *testSurface) Draw(p Placement, rotation int, _, _, _ image.Point) error {
+	s.drawn, s.rotation = p, rotation
+	return nil
+}
+
+func TestSessionNavigationAndRotation(t *testing.T) {
+	surface := &testSurface{size: image.Pt(200, 100), ready: make(chan struct{}, 8)}
+	path := filepath.Join(t.TempDir(), "page.png")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 100, 200))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	paths := []collection.ImagePath{{Path: path}, {Path: path}, {Path: path}}
+	s := NewSession(surface, paths, 0)
+	defer s.Close()
+	receive := func(index, uploads int) {
+		t.Helper()
+		select {
+		case <-surface.ready:
+			s.Receive()
+		case <-time.After(5 * time.Second):
+			t.Fatal("worker did not wake surface")
+		}
+		if s.index != index || surface.uploads != uploads {
+			t.Fatalf("index %d uploads %d", s.index, surface.uploads)
+		}
+	}
+	receive(0, 1)
+	if surface.drawn.Scale != 0.5 {
+		t.Fatal(surface.drawn)
+	}
+	s.Rotate()
+	if surface.rotation != 90 || surface.drawn.Scale != 1 {
+		t.Fatal(surface.rotation, surface.drawn)
+	}
+	s.ToggleBook()
+	receive(0, 2)
+	s.Move(1)
+	receive(2, 1)
+	s.Move(-1)
+	receive(0, 2)
+}

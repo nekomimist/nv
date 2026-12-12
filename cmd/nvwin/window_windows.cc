@@ -1,0 +1,292 @@
+//go:build windows && cgo && native_decode
+
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <windowsx.h>
+#include <d2d1.h>
+#include <new>
+#include <algorithm>
+#include "window.h"
+
+constexpr UINT notify = WM_APP + 1;
+struct tile {
+    ID2D1Bitmap *bitmap{};
+    D2D1_RECT_F source{};
+    D2D1_RECT_F fraction{};
+    ~tile() {
+        if (bitmap)
+            bitmap->Release();
+    }
+};
+
+struct page {
+    tile *tiles{};
+    size_t count{};
+    void clear() {
+        delete[] tiles;
+        tiles = nullptr;
+        count = 0;
+    }
+    void draw(ID2D1RenderTarget *target, float x, float y, float width, float height) const {
+        for (size_t i = 0; i < count; ++i) {
+            const auto &t = tiles[i];
+            const auto &r = t.fraction;
+            auto dest = D2D1::RectF(x + r.left * width, y + r.top * height, x + r.right * width,
+                                    y + r.bottom * height);
+            target->DrawBitmap(t.bitmap, &dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &t.source);
+        }
+    }
+};
+
+struct nv_window {
+    HWND hwnd{};
+    ID2D1Factory *factory{};
+    ID2D1HwndRenderTarget *target{};
+    page pages[2]{};
+    POINT drag{};
+    WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
+};
+
+template <class T> static void release(T *&p) {
+    if (p)
+        p->Release();
+    p = nullptr;
+}
+
+static void toggle_fullscreen(nv_window *w) {
+    HWND hwnd = w->hwnd;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    if (style & WS_OVERLAPPEDWINDOW) {
+        MONITORINFO m{sizeof(MONITORINFO)};
+        if (!GetWindowPlacement(hwnd, &w->placement) ||
+            !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &m))
+            return;
+        RECT r = m.rcMonitor;
+        SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_FRAMECHANGED);
+    } else {
+        SetWindowLongW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(hwnd, &w->placement);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER);
+    }
+}
+
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_NCCREATE) {
+        auto w = static_cast<nv_window *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
+        w->hwnd = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(w));
+    }
+    auto w = reinterpret_cast<nv_window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!w)
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    switch (msg) {
+    case WM_EXITSIZEMOVE:
+    case WM_EXITMENULOOP:
+        // A modal system loop may have consumed a completion notification.
+        PostMessageW(hwnd, notify, NV_READY, 0);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_CLOSE:
+        PostMessageW(hwnd, notify, NV_QUIT, 0);
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(hwnd, &ps);
+        EndPaint(hwnd, &ps);
+        PostMessageW(hwnd, notify, NV_REDRAW, 0);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED)
+            InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_DPICHANGED: {
+        RECT r = *reinterpret_cast<RECT *>(lp);
+        SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    case WM_KEYDOWN:
+        if (wp == VK_F11) {
+            if (!(lp & (1L << 30)))
+                toggle_fullscreen(w);
+        } else
+            PostMessageW(hwnd, notify, NV_KEY, wp);
+        return 0;
+    case WM_MOUSEWHEEL:
+        PostMessageW(hwnd, notify, NV_WHEEL, GET_WHEEL_DELTA_WPARAM(wp));
+        return 0;
+    case WM_LBUTTONDOWN:
+        SetCapture(hwnd);
+        w->drag = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        return 0;
+    case WM_LBUTTONUP:
+        if (GetCapture() == hwnd)
+            ReleaseCapture();
+        return 0;
+    case WM_MOUSEMOVE:
+        if (GetCapture() == hwnd) {
+            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            PostMessageW(hwnd, notify, NV_DRAG, MAKELPARAM(p.x - w->drag.x, p.y - w->drag.y));
+            w->drag = p;
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+nv_window *nv_open(int hidden) {
+    // A dedicated UI thread uses physical client pixels throughout.
+    auto setDPI = reinterpret_cast<HANDLE(WINAPI *)(HANDLE)>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+    if (setDPI)
+        setDPI(reinterpret_cast<HANDLE>(-4));
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpfnWndProc = window_proc;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.lpszClassName = L"NV.Direct2D";
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+        return nullptr;
+    auto w = new (std::nothrow) nv_window{};
+    if (!w)
+        return nullptr;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &w->factory)) ||
+        !CreateWindowExW(0, wc.lpszClassName, L"NV", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                         1100, 800, nullptr, nullptr, wc.hInstance, w)) {
+        nv_close(w);
+        return nullptr;
+    }
+    if (!hidden)
+        ShowWindow(w->hwnd, SW_SHOW);
+    return w;
+}
+
+void nv_clear(nv_window *w) {
+    for (auto &page : w->pages)
+        page.clear();
+}
+
+void nv_close(nv_window *w) {
+    nv_clear(w);
+    release(w->target);
+    release(w->factory);
+    if (w->hwnd)
+        DestroyWindow(w->hwnd);
+    delete w;
+}
+
+void nv_title(nv_window *w, const uint16_t *text) {
+    SetWindowTextW(w->hwnd, reinterpret_cast<const wchar_t *>(text));
+}
+
+void nv_error(const uint16_t *text) {
+    MessageBoxW(nullptr, reinterpret_cast<const wchar_t *>(text), L"NV", MB_ICONERROR);
+}
+
+void nv_wake(nv_window *w) { PostMessageW(w->hwnd, notify, NV_READY, 0); }
+
+nv_event nv_next(nv_window *w) {
+    MSG m;
+    while (GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.hwnd == w->hwnd && m.message == notify)
+            return {int(m.wParam), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam)};
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    return {NV_QUIT, 0, 0};
+}
+
+void nv_size(nv_window *w, int *width, int *height) {
+    RECT r{};
+    GetClientRect(w->hwnd, &r);
+    *width = r.right;
+    *height = r.bottom;
+}
+
+static HRESULT ensure_target(nv_window *w) {
+    int width, height;
+    nv_size(w, &width, &height);
+    auto size = D2D1::SizeU(width > 0 ? width : 1, height > 0 ? height : 1);
+    if (!w->target) {
+        auto props = D2D1::RenderTargetProperties();
+        props.dpiX = props.dpiY = 96;
+        return w->factory->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(w->hwnd, size),
+                                                  &w->target);
+    }
+    auto old = w->target->GetPixelSize();
+    if (old.width == size.width && old.height == size.height)
+        return S_OK;
+    return w->target->Resize(size);
+}
+
+uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride) {
+    HRESULT hr = ensure_target(w);
+    if (FAILED(hr))
+        return hr;
+    auto &page = w->pages[slot];
+    page.clear();
+    const int limit = int(w->target->GetMaximumBitmapSize());
+    if (limit <= 2 || width <= 0 || height <= 0)
+        return E_INVALIDARG;
+    // Keep ordinary images in one bitmap. Split oversized images into
+    // overlapping source views, preserving the original byte pitch.
+    const int step = (width <= limit && height <= limit) ? limit : std::min(limit - 2, 4094);
+    const size_t count = size_t(1 + (width - 1) / step) * (1 + (height - 1) / step);
+    page.tiles = new (std::nothrow) tile[count];
+    if (!page.tiles)
+        return E_OUTOFMEMORY;
+    auto props = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    for (int y = 0; y < height; y += step) {
+        for (int x = 0; x < width; x += step) {
+            int x1 = std::min(width, x + step), y1 = std::min(height, y + step);
+            int left = std::max(x - 1, 0), top = std::max(y - 1, 0);
+            int right = std::min(x1 + 1, width), bottom = std::min(y1 + 1, height);
+            auto &t = page.tiles[page.count++];
+            auto base = pixels + size_t(top) * stride + size_t(left) * 4;
+            hr = w->target->CreateBitmap(D2D1::SizeU(right - left, bottom - top), base, stride, props,
+                                         &t.bitmap);
+            if (FAILED(hr)) {
+                page.clear();
+                return hr;
+            }
+            t.source = D2D1::RectF(float(x - left), float(y - top), float(x1 - left), float(y1 - top));
+            t.fraction =
+                D2D1::RectF(float(x) / width, float(y) / height, float(x1) / width, float(y1) / height);
+        }
+    }
+    return S_OK;
+}
+
+uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
+                 int leftWidth, int leftHeight, int rightWidth, int rightHeight) {
+    HRESULT hr = ensure_target(w);
+    if (SUCCEEDED(hr)) {
+        auto t = w->target;
+        t->BeginDraw();
+        t->Clear(D2D1::ColorF(0x141414));
+        const bool odd = rotation % 180 != 0;
+        auto transform = D2D1::Matrix3x2F::Translation(-width / 2.f, -height / 2.f) *
+                         D2D1::Matrix3x2F::Rotation(float(rotation)) *
+                         D2D1::Matrix3x2F::Scale(scale, scale) *
+                         D2D1::Matrix3x2F::Translation(x + scale * (odd ? height : width) / 2.f,
+                                                       y + scale * (odd ? width : height) / 2.f);
+        t->SetTransform(transform);
+        w->pages[0].draw(t, 0, (height - leftHeight) / 2.f, float(leftWidth), float(leftHeight));
+        w->pages[1].draw(t, float(width - rightWidth), (height - rightHeight) / 2.f, float(rightWidth),
+                         float(rightHeight));
+        hr = t->EndDraw();
+    }
+    if (hr == D2DERR_RECREATE_TARGET) {
+        nv_clear(w);
+        release(w->target);
+    }
+    return hr;
+}

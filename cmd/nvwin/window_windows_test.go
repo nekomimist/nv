@@ -1,0 +1,128 @@
+//go:build windows && cgo && native_decode
+
+package main
+
+import (
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"nv/internal/collection"
+	"nv/internal/viewer"
+)
+
+func TestDirect2D(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w, err := openWindow(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.close()
+	src := image.NewRGBA(image.Rect(0, 0, 257, 127))
+	for i := 3; i < len(src.Pix); i += 4 {
+		src.Pix[i] = 255
+	}
+	for i := 0; i < 2; i++ {
+		if err := w.Upload(i, src); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range []int{0, 90, 180, 270} {
+		if err := w.Draw(viewer.Placement{Scale: 1}, r, image.Pt(524, 127), src.Rect.Size(), src.Rect.Size()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Clear()
+	strip := image.NewRGBA(image.Rect(0, 0, 32769, 8))
+	if err := w.Upload(0, strip); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Draw(viewer.Placement{Scale: 0.02}, 0, strip.Rect.Size(), strip.Rect.Size(), image.Point{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Observe the real window through the portable session boundary.
+type testWindow struct {
+	*window
+	uploaded int
+	failure  error
+}
+
+func (w *testWindow) Upload(slot int, src *image.RGBA) error {
+	w.uploaded++
+	w.failure = w.window.Upload(slot, src)
+	return w.failure
+}
+
+func TestWindowWakeAndUpload(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	raw, err := openWindow(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.close()
+	w := &testWindow{window: raw}
+	path := filepath.Join(t.TempDir(), "画像.png")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = png.Encode(f, image.NewRGBA(image.Rect(0, 0, 17, 23)))
+	if closeErr := f.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := viewer.NewSession(w, []collection.ImagePath{{Path: path}, {Path: path}}, 0)
+	defer s.Close()
+	for _, want := range []int{1, 3} {
+		if want == 3 {
+			s.ToggleBook()
+		}
+		for w.uploaded < want {
+			if !w.dispatch(s) {
+				t.Fatal("window closed")
+			}
+			if w.failure != nil {
+				t.Fatal(w.failure)
+			}
+		}
+		s.Rotate()
+		s.ActualSize()
+		s.Drag(4, -3)
+		s.Fit()
+	}
+}
+
+// BenchmarkDirect2DUpload measures the synchronous CreateBitmap path only.
+// Driver submission, presentation and GPU completion are separate costs.
+func BenchmarkDirect2DUpload(b *testing.B) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	w, err := openWindow(true)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.close()
+	src := image.NewRGBA(image.Rect(0, 0, 4096, 4096))
+	for i := 3; i < len(src.Pix); i += 4 {
+		src.Pix[i] = 255
+	}
+	if err := w.Upload(0, src); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(len(src.Pix)))
+	for b.Loop() {
+		if err := w.Upload(0, src); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

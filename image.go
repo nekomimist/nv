@@ -6,25 +6,21 @@ import (
 	"image"
 	"image/color"
 	imagedraw "image/draw"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"nv/internal/collection"
 	"nv/internal/imgdecode"
+	"nv/internal/viewer"
 
 	"github.com/hajimehoshi/ebiten/v2"
 	lru "github.com/hashicorp/golang-lru/v2"
 )
 
-type ImagePath struct {
-	Path        string // Local file path or archive:entry format
-	ArchivePath string // Empty for regular files, path to archive for entries
-	EntryPath   string // Empty for regular files, path within archive for entries
-}
+type ImagePath = collection.ImagePath
 
 // NavigationDirection represents the direction of navigation
 type NavigationDirection int
@@ -515,8 +511,8 @@ type DefaultImageManager struct {
 	loadingPlaceholder DisplayImage
 	asyncRefresh       atomic.Bool
 	// archiveCache is owned exclusively by asyncLoadWorker; see the
-	// ownership note on archiveHandleCache.
-	archiveCache *archiveHandleCache
+	// ownership note on collection.ArchiveCache.
+	archiveCache *collection.ArchiveCache
 }
 
 type loadRequest struct {
@@ -617,7 +613,7 @@ func newDefaultImageManager(cacheSize, preloadCount int) *DefaultImageManager {
 		loadCtx:            loadCtx,
 		loadCancel:         loadCancel,
 		loadingPlaceholder: createLoadingPlaceholder(),
-		archiveCache:       newArchiveHandleCache(),
+		archiveCache:       collection.NewArchiveCache(),
 	}
 	cache, err := lru.NewWithEvict(cacheSize, manager.onEvict)
 	if err != nil {
@@ -645,7 +641,7 @@ func (m *DefaultImageManager) SetMaxImageDimension(limit int) {
 // so a request that arrives while this goroutine was blocked isn't stuck
 // behind a still-empty refineRequests wakeup).
 func (m *DefaultImageManager) asyncLoadWorker() {
-	defer m.archiveCache.closeAll()
+	defer m.archiveCache.CloseAll()
 	for {
 		select {
 		case <-m.loadCtx.Done():
@@ -695,7 +691,7 @@ func (m *DefaultImageManager) processLoadRequest(req loadRequest) {
 		return
 	}
 	if req.generation != m.workerGeneration {
-		m.archiveCache.closeAll()
+		m.archiveCache.CloseAll()
 		m.workerGeneration = req.generation
 	}
 	img, timings, err := m.loadImage(req.path, req.hint)
@@ -1139,52 +1135,15 @@ func (m *DefaultImageManager) getPath(idx int) (ImagePath, bool) {
 
 // Image loading functions
 
-func (m *DefaultImageManager) loadImageFromBytes(data []byte, path string, hint imgdecode.Hint) (DisplayImage, loadTimings, error) {
-	var timings loadTimings
-
-	decodeStart := time.Now()
-	decoded, info, err := imgdecode.DecodeBytesScaled(data, path, hint)
-	timings.decode = time.Since(decodeStart)
+func (m *DefaultImageManager) loadImage(path ImagePath, hint imgdecode.Hint) (DisplayImage, loadTimings, error) {
+	frame, err := viewer.Decode(m.archiveCache, path, hint)
+	timings := loadTimings{read: frame.Read, decode: frame.Decode}
 	if err != nil {
-		return nil, timings, fmt.Errorf("decoding %s: %v", path, err)
+		return nil, timings, err
 	}
-
-	uploadStart := time.Now()
-	img, err := m.createEbitenImageFromDecoded(decoded, path, info)
-	timings.upload = time.Since(uploadStart)
-	return img, timings, err
-}
-
-// loadImage decodes imagePath to hint -- the exact box loadRequest.hint
-// carried from enqueue time (see its doc comment for the tierFull/tierBudget
-// split).
-func (m *DefaultImageManager) loadImage(imagePath ImagePath, hint imgdecode.Hint) (DisplayImage, loadTimings, error) {
-	if imagePath.ArchivePath == "" {
-		// imgdecode.DecodeFileScaled does its own os.ReadFile internally,
-		// so read time isn't separable from decode time on this path;
-		// read_ms stays zero here (see loadTimings doc comment).
-		decodeStart := time.Now()
-		decoded, info, err := imgdecode.DecodeFileScaled(imagePath.Path, hint)
-		timings := loadTimings{decode: time.Since(decodeStart)}
-		if err != nil {
-			return nil, timings, fmt.Errorf("decoding %s: %v", imagePath.Path, err)
-		}
-
-		uploadStart := time.Now()
-		img, err := m.createEbitenImageFromDecoded(decoded, imagePath.Path, info)
-		timings.upload = time.Since(uploadStart)
-		return img, timings, err
-	}
-
-	readStart := time.Now()
-	data, err := m.archiveCache.readEntry(imagePath.ArchivePath, imagePath.EntryPath)
-	readDur := time.Since(readStart)
-	if err != nil {
-		return nil, loadTimings{read: readDur}, err
-	}
-
-	img, timings, err := m.loadImageFromBytes(data, imagePath.EntryPath, hint)
-	timings.read = readDur
+	start := time.Now()
+	img, err := m.createEbitenImageFromDecoded(frame.Pixels, path.Path, frame.Info)
+	timings.upload = time.Since(start)
 	return img, timings, err
 }
 
@@ -1407,133 +1366,4 @@ func queryEbitenMaxImageSize() (int, bool) {
 	// Current Ebiten stable releases do not expose the texture limit.
 	// Return false so that callers fall back to configuration-driven limits.
 	return 0, false
-}
-
-// File collection functions
-
-// Enumeration uses a short-lived handle independent of the decode worker.
-func appendArchiveImages(images []ImagePath, archivePath string) []ImagePath {
-	handle, err := openArchiveHandle(archivePath)
-	if err != nil {
-		warnKV("collection", "archive_skipped", "path", archivePath, "error", err)
-		return images
-	}
-	defer handle.Close()
-
-	start := len(images)
-	for _, entry := range handle.Entries() {
-		if !entry.IsDir && isSupportedExt(entry.Name) {
-			images = append(images, ImagePath{
-				Path:        archivePath + ":" + entry.Name,
-				ArchivePath: archivePath,
-				EntryPath:   entry.Name,
-			})
-		}
-	}
-	debugKV("collection", "archive_processed", "archive_path", archivePath, "entries", len(images)-start)
-	return images
-}
-
-// collectImagesFromSameDirectory collects image files from the same directory as the given file
-// Does not include archives or subdirectories - only image files in the same directory
-func collectImagesFromSameDirectory(filePath string, sortMethod int) ([]ImagePath, error) {
-	// Get the directory of the file
-	dir := filepath.Dir(filePath)
-
-	// Read directory contents
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read directory %s: %v", dir, err)
-	}
-
-	var images []ImagePath
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue // Skip directories
-		}
-
-		fullPath := filepath.Join(dir, entry.Name())
-
-		// Only collect image files, not archives
-		if isSupportedExt(fullPath) {
-			images = append(images, ImagePath{
-				Path:        fullPath,
-				ArchivePath: "",
-				EntryPath:   "",
-			})
-		}
-	}
-
-	// Sort the images
-	GetSortStrategy(sortMethod).SortInPlace(images)
-	debugKV("collection", "collect_same_directory_complete",
-		"file_path", filePath,
-		"directory", dir,
-		"sort_method", sortMethod,
-		"paths_count", len(images),
-	)
-	return images, nil
-}
-
-func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
-	var list []ImagePath
-	strategy := GetSortStrategy(sortMethod)
-	for _, p := range args {
-		info, err := os.Stat(p)
-		if err != nil {
-			return nil, err
-		}
-		if info.IsDir() {
-			start := len(list)
-			archiveCount := 0
-			err := filepath.Walk(p, func(path string, fi os.FileInfo, err error) error {
-				if err != nil {
-					return err
-				}
-				if fi.IsDir() {
-					return nil
-				}
-				if isSupportedExt(path) {
-					list = append(list, ImagePath{
-						Path:        path,
-						ArchivePath: "",
-						EntryPath:   "",
-					})
-				} else if isArchiveExt(path) {
-					archiveCount++
-					list = appendArchiveImages(list, path)
-				}
-				return nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			strategy.SortInPlace(list[start:])
-			debugKV("collection", "collect_directory_complete",
-				"path", p,
-				"sort_method", sortMethod,
-				"paths_count", len(list)-start,
-				"archives_seen", archiveCount,
-			)
-		} else {
-			if isSupportedExt(p) {
-				list = append(list, ImagePath{
-					Path:        p,
-					ArchivePath: "",
-					EntryPath:   "",
-				})
-			} else if isArchiveExt(p) {
-				start := len(list)
-				list = appendArchiveImages(list, p)
-				strategy.SortInPlace(list[start:])
-			}
-		}
-	}
-
-	debugKV("collection", "collect_complete",
-		"args_count", len(args),
-		"sort_method", sortMethod,
-		"paths_count", len(list),
-	)
-	return list, nil
 }

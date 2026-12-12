@@ -1,4 +1,4 @@
-package main
+package collection
 
 import (
 	"archive/zip"
@@ -24,7 +24,7 @@ type archiveEntry struct {
 // errArchivePositionPassed is returned by a forward-only archiveHandle
 // (currently only the rar implementation) when the requested entry lies
 // at or before the last entry whose data was already consumed. Callers
-// (archiveHandleCache) should close the handle, reopen the archive, and
+// (ArchiveCache) should close the handle, reopen the archive, and
 // retry once.
 var errArchivePositionPassed = errors.New("archive: entry position already passed")
 
@@ -43,7 +43,7 @@ type archiveHandle interface {
 
 // archiveOpenCount counts calls to openArchiveHandle, and archiveCloseCount
 // counts completed archiveHandle.Close calls. Both exist purely as test
-// seams for verifying that archiveHandleCache avoids redundant reopens and
+// seams for verifying that ArchiveCache avoids redundant reopens and
 // that evicted/stale handles actually get closed.
 var (
 	archiveOpenCount  atomic.Int64
@@ -113,7 +113,7 @@ func (h *zipArchiveHandle) ReadEntry(name string) ([]byte, error) {
 	}
 	defer rc.Close()
 
-	return io.ReadAll(rc)
+	return readSizedEntry(rc, f.UncompressedSize64)
 }
 
 func (h *zipArchiveHandle) Close() error {
@@ -167,7 +167,7 @@ func (h *sevenZipArchiveHandle) ReadEntry(name string) ([]byte, error) {
 	}
 	defer rc.Close()
 
-	return io.ReadAll(rc)
+	return readSizedEntry(rc, f.UncompressedSize)
 }
 
 func (h *sevenZipArchiveHandle) Close() error {
@@ -275,4 +275,42 @@ func (h *rarArchiveHandle) ReadEntry(name string) ([]byte, error) {
 func (h *rarArchiveHandle) Close() error {
 	archiveCloseCount.Add(1)
 	return h.f.Close()
+}
+
+// readSizedEntry avoids ReadAll's final copy on typical images. Limit
+// speculative allocation from untrusted metadata. Oversized entries keep
+// the streaming growth behavior of the original reader.
+func readSizedEntry(r io.Reader, size uint64) ([]byte, error) {
+	const maxPreallocate = 64 << 20
+	if size > maxPreallocate {
+		return io.ReadAll(r)
+	}
+	buf := make([]byte, int(size))
+	// ReadFull can suppress an error returned alongside the final bytes.
+	// Preserve that error, and always let the archive reader validate EOF.
+	off := 0
+	var extra [1]byte
+	for {
+		dst := buf[off:]
+		if len(dst) == 0 {
+			dst = extra[:]
+		}
+		n, err := r.Read(dst)
+		off += n
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		if off > len(buf) {
+			return nil, fmt.Errorf("entry exceeds declared size %d", size)
+		}
+		if err == io.EOF {
+			if off != len(buf) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return buf, nil
+		}
+		if n == 0 {
+			return nil, io.ErrNoProgress
+		}
+	}
 }

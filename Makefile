@@ -55,6 +55,11 @@ windows: legacy-resource-cleanup $(RESOURCE_FILE) windows-deps
 	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o $(BINARY_WINDOWS)
 	@echo "Windows GUI build complete: $(BINARY_WINDOWS)"
 
+# Experimental event-driven Win32 frontend. Keep the Ebiten binaries intact.
+.PHONY: win32
+win32: windows-deps
+	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o nv-win32$(WINDOWS_SUFFIX).exe ./cmd/nvwin
+
 .PHONY: windows-arm64
 windows-arm64:
 	$(MAKE) windows WINDOWS_ARCH=arm64
@@ -101,7 +106,7 @@ icon: legacy-resource-cleanup
 .PHONY: clean
 clean:
 	@echo "Cleaning build artifacts..."
-	@rm -f $(BINARY_LINUX) nv.exe nv-debug.exe nv-arm64.exe nv-debug-arm64.exe
+	@rm -f $(BINARY_LINUX) nv.exe nv-debug.exe nv-arm64.exe nv-debug-arm64.exe nv-win32.exe nv-win32-arm64.exe
 	@echo "Clean complete"
 
 # Clean everything including generated files
@@ -139,7 +144,7 @@ test:
 .PHONY: test-pure
 test-pure:
 	@echo "Running pure tests..."
-	GOCACHE=/tmp/nv-go-build-cache go test ./navlogic
+	GOCACHE=/tmp/nv-go-build-cache go test ./navlogic ./internal/collection ./internal/viewer
 
 .PHONY: test-jxl-large
 test-jxl-large:
@@ -206,6 +211,7 @@ help:
 	@echo "  make           - Build Linux and Windows GUI versions"
 	@echo "  make linux     - Build Linux version (nv)"
 	@echo "  make windows   - Build Windows GUI version (nv.exe)"
+	@echo "  make win32     - Build experimental Direct2D viewer (optional WINDOWS_ARCH=arm64)"
 	@echo "  make windows-arm64 - Build Windows ARM64 GUI version with Zig (nv-arm64.exe)"
 	@echo "  make debug     - Build Windows console version (nv-debug.exe)"
 	@echo "  make debug WINDOWS_ARCH=arm64 - Build ARM64 console version (nv-debug-arm64.exe)"

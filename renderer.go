@@ -8,6 +8,8 @@ import (
 	"math"
 	"time"
 
+	"nv/internal/viewer"
+
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 	"golang.org/x/image/font/gofont/goregular"
@@ -300,44 +302,12 @@ func (r *Renderer) calculateDisplayTransform(screen *ebiten.Image, imageW, image
 }
 
 func (r *Renderer) calculateDisplayTransformForSize(width, height, imageW, imageH int) (float64, float64, float64) {
-	iw, ih := float64(imageW), float64(imageH)
-	w, h := float64(width), float64(height)
-
-	var scale float64
-	var offsetX, offsetY float64
-
+	zoom := r.renderState.GetZoomLevel()
 	if r.renderState.GetZoomMode() == ZoomModeFitWindow {
-		if r.renderState.IsFullscreen() {
-			scale = math.Min(w/iw, h/ih)
-		} else if iw > w || ih > h {
-			scale = math.Min(w/iw, h/ih)
-		} else {
-			scale = 1
-		}
-		sw, sh := iw*scale, ih*scale
-		offsetX = w/2 - sw/2
-		offsetY = h/2 - sh/2
-		return scale, offsetX, offsetY
+		zoom = 0
 	}
-
-	scale = r.renderState.GetZoomLevel()
-	sw, sh := iw*scale, ih*scale
-	panX := r.renderState.GetPanOffsetX()
-	panY := r.renderState.GetPanOffsetY()
-
-	if sw <= w {
-		offsetX = w/2 - sw/2
-	} else {
-		offsetX = math.Max(w-sw, math.Min(0, w/2-sw/2+panX))
-	}
-
-	if sh <= h {
-		offsetY = h/2 - sh/2
-	} else {
-		offsetY = math.Max(h-sh, math.Min(0, h/2-sh/2+panY))
-	}
-
-	return scale, offsetX, offsetY
+	pos := viewer.Place(image.Pt(width, height), image.Pt(imageW, imageH), zoom, r.renderState.GetPanOffsetX(), r.renderState.GetPanOffsetY(), r.renderState.IsFullscreen())
+	return pos.Scale, pos.X, pos.Y
 }
 
 // displayImageScreenRect reports the axis-aligned screen rectangle occupied

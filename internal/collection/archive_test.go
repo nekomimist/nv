@@ -1,8 +1,9 @@
-package main
+package collection
 
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,9 +84,9 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 		name string
 		path string
 	}{
-		{"zip", filepath.Join("test_images", "test_archive.zip")},
-		{"7z", filepath.Join("test_images", "test_archive.7z")},
-		{"rar", filepath.Join("test_images", "test11.rar")},
+		{"zip", filepath.Join("..", "..", "test_images", "test_archive.zip")},
+		{"7z", filepath.Join("..", "..", "test_images", "test_archive.7z")},
+		{"rar", filepath.Join("..", "..", "test_images", "test11.rar")},
 	}
 
 	for _, fx := range fixtures {
@@ -156,9 +157,9 @@ func TestPureArchiveHandleOutOfOrder(t *testing.T) {
 		path         string
 		expectRarErr bool
 	}{
-		{"zip", filepath.Join("test_images", "test_archive.zip"), false},
-		{"7z", filepath.Join("test_images", "test_archive.7z"), false},
-		{"rar", filepath.Join("test_images", "test11.rar"), true},
+		{"zip", filepath.Join("..", "..", "test_images", "test_archive.zip"), false},
+		{"7z", filepath.Join("..", "..", "test_images", "test_archive.7z"), false},
+		{"rar", filepath.Join("..", "..", "test_images", "test11.rar"), true},
 	}
 
 	for _, tc := range cases {
@@ -199,19 +200,19 @@ func TestPureArchiveHandleOutOfOrder(t *testing.T) {
 // increasing order should reuse a single open handle, while reading
 // backward forces exactly one reopen.
 func TestPureArchiveHandleCacheReuseCountsOpens(t *testing.T) {
-	path := requireFixture(t, filepath.Join("test_images", "test11.rar"))
+	path := requireFixture(t, filepath.Join("..", "..", "test_images", "test11.rar"))
 	names := fileEntryNames(t, path)
 	if len(names) < 3 {
 		t.Fatalf("need at least 3 file entries in %s, got %d", path, len(names))
 	}
 
 	before := archiveOpenCount.Load()
-	cache := newArchiveHandleCache()
-	defer cache.closeAll()
+	cache := NewArchiveCache()
+	defer cache.CloseAll()
 
 	for _, name := range names[:3] {
-		if _, err := cache.readEntry(path, name); err != nil {
-			t.Fatalf("readEntry(%q): %v", name, err)
+		if _, err := cache.ReadEntry(path, name); err != nil {
+			t.Fatalf("ReadEntry(%q): %v", name, err)
 		}
 	}
 	if got := archiveOpenCount.Load() - before; got != 1 {
@@ -219,8 +220,8 @@ func TestPureArchiveHandleCacheReuseCountsOpens(t *testing.T) {
 	}
 
 	// Reading an earlier entry must trigger exactly one reopen+retry.
-	if _, err := cache.readEntry(path, names[0]); err != nil {
-		t.Fatalf("readEntry(%q) (earlier, after reopen): %v", names[0], err)
+	if _, err := cache.ReadEntry(path, names[0]); err != nil {
+		t.Fatalf("ReadEntry(%q) (earlier, after reopen): %v", names[0], err)
 	}
 	if got := archiveOpenCount.Load() - before; got != 2 {
 		t.Fatalf("expected exactly 2 opens after reading an earlier entry, got %d", got)
@@ -232,8 +233,8 @@ func TestPureArchiveHandleCacheReuseCountsOpens(t *testing.T) {
 // notices and serves fresh data instead of stale bytes from the old
 // handle.
 func TestPureArchiveHandleCacheStaleness(t *testing.T) {
-	original := requireFixture(t, filepath.Join("test_images", "test_archive.zip"))
-	replacement := requireFixture(t, filepath.Join("test_images", "test9", "04.zip"))
+	original := requireFixture(t, filepath.Join("..", "..", "test_images", "test_archive.zip"))
+	replacement := requireFixture(t, filepath.Join("..", "..", "test_images", "test9", "04.zip"))
 
 	originalEntry := firstFileEntryName(t, original)
 	replacementEntry := firstFileEntryName(t, replacement)
@@ -244,12 +245,12 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 	copyFileForTest(t, original, archivePath)
 	setMTimeForTest(t, archivePath, time.Now().Add(-time.Hour))
 
-	cache := newArchiveHandleCache()
-	defer cache.closeAll()
+	cache := NewArchiveCache()
+	defer cache.CloseAll()
 
-	gotFirst, err := cache.readEntry(archivePath, originalEntry)
+	gotFirst, err := cache.ReadEntry(archivePath, originalEntry)
 	if err != nil {
-		t.Fatalf("readEntry(%q) before swap: %v", originalEntry, err)
+		t.Fatalf("ReadEntry(%q) before swap: %v", originalEntry, err)
 	}
 
 	wantFirst, err := (func() ([]byte, error) {
@@ -264,7 +265,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 		t.Fatalf("reading ground truth from %s: %v", original, err)
 	}
 	if !bytes.Equal(gotFirst, wantFirst) {
-		t.Fatalf("readEntry before swap returned unexpected bytes")
+		t.Fatalf("ReadEntry before swap returned unexpected bytes")
 	}
 
 	// Overwrite the same path with a different archive, with a distinctly
@@ -272,9 +273,9 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 	copyFileForTest(t, replacement, archivePath)
 	setMTimeForTest(t, archivePath, time.Now())
 
-	gotSecond, err := cache.readEntry(archivePath, replacementEntry)
+	gotSecond, err := cache.ReadEntry(archivePath, replacementEntry)
 	if err != nil {
-		t.Fatalf("readEntry(%q) after swap: %v", replacementEntry, err)
+		t.Fatalf("ReadEntry(%q) after swap: %v", replacementEntry, err)
 	}
 
 	wantSecond, err := (func() ([]byte, error) {
@@ -289,7 +290,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 		t.Fatalf("reading ground truth from %s: %v", replacement, err)
 	}
 	if !bytes.Equal(gotSecond, wantSecond) {
-		t.Fatalf("readEntry after swap returned stale or incorrect bytes")
+		t.Fatalf("ReadEntry after swap returned stale or incorrect bytes")
 	}
 }
 
@@ -298,10 +299,10 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 // closes the oldest one.
 func TestPureArchiveHandleCacheLRUBound(t *testing.T) {
 	sources := []string{
-		filepath.Join("test_images", "test_archive.zip"),
-		filepath.Join("test_images", "test_archive.7z"),
-		filepath.Join("test_images", "test11.rar"),
-		filepath.Join("test_images", "test9", "04.zip"),
+		filepath.Join("..", "..", "test_images", "test_archive.zip"),
+		filepath.Join("..", "..", "test_images", "test_archive.7z"),
+		filepath.Join("..", "..", "test_images", "test11.rar"),
+		filepath.Join("..", "..", "test_images", "test9", "04.zip"),
 	}
 	for _, s := range sources {
 		requireFixture(t, s)
@@ -318,12 +319,12 @@ func TestPureArchiveHandleCacheLRUBound(t *testing.T) {
 	}
 
 	closedBefore := archiveCloseCount.Load()
-	cache := newArchiveHandleCache()
-	defer cache.closeAll()
+	cache := NewArchiveCache()
+	defer cache.CloseAll()
 
 	for i, p := range paths {
-		if _, err := cache.readEntry(p, entryNames[i]); err != nil {
-			t.Fatalf("readEntry(%s): %v", p, err)
+		if _, err := cache.ReadEntry(p, entryNames[i]); err != nil {
+			t.Fatalf("ReadEntry(%s): %v", p, err)
 		}
 		if got := cache.lru.Len(); got > maxCachedArchiveHandles {
 			t.Fatalf("cache exceeded bound after opening archive %d: len=%d", i, got)
@@ -338,5 +339,31 @@ func TestPureArchiveHandleCacheLRUBound(t *testing.T) {
 	}
 	if got := archiveCloseCount.Load() - closedBefore; got != 1 {
 		t.Fatalf("expected exactly 1 close from eviction, got %d", got)
+	}
+}
+
+type checksumFailure struct{}
+
+func (checksumFailure) Read(p []byte) (int, error) { return copy(p, "abc"), io.ErrUnexpectedEOF }
+
+func TestReadSizedEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		r    io.Reader
+		size uint64
+		ok   bool
+	}{
+		{"exact", bytes.NewBufferString("abc"), 3, true},
+		{"empty", bytes.NewReader(nil), 0, true},
+		{"short", bytes.NewBufferString("ab"), 3, false},
+		{"extra", bytes.NewBufferString("abcd"), 3, false},
+		{"error with final bytes", checksumFailure{}, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := readSizedEntry(tc.r, tc.size)
+			if (err == nil) != tc.ok || (tc.ok && len(data) != int(tc.size)) {
+				t.Fatalf("%q: %v", data, err)
+			}
+		})
 	}
 }

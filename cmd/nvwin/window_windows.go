@@ -1,0 +1,128 @@
+//go:build windows && cgo && native_decode
+
+package main
+
+/*
+#cgo CXXFLAGS: -std=c++17
+#cgo LDFLAGS: -ld2d1 -luser32
+#cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
+#include "window.h"
+*/
+import "C"
+
+import (
+	"fmt"
+	"image"
+	"unsafe"
+
+	"nv/internal/viewer"
+
+	"golang.org/x/sys/windows"
+)
+
+type window struct{ ptr *C.nv_window }
+
+func openWindow(hidden bool) (*window, error) {
+	var hide C.int
+	if hidden {
+		hide = 1
+	}
+	ptr := C.nv_open(hide)
+	if ptr == nil {
+		return nil, fmt.Errorf("cannot create Direct2D window")
+	}
+	return &window{ptr}, nil
+}
+
+func wide(s string) *C.uint16_t {
+	p, _ := windows.UTF16PtrFromString(s)
+	return (*C.uint16_t)(unsafe.Pointer(p))
+}
+
+func showError(err error)        { C.nv_error(wide(err.Error())) }
+func (w *window) Title(s string) { C.nv_title(w.ptr, wide(s)) }
+func (w *window) close()         { C.nv_close(w.ptr) }
+func (w *window) Wake()          { C.nv_wake(w.ptr) }
+func (w *window) Clear()         { C.nv_clear(w.ptr) }
+func (w *window) Size() image.Point {
+	var x, y C.int
+	C.nv_size(w.ptr, &x, &y)
+	return image.Pt(int(x), int(y))
+}
+
+// CreateBitmap copies the pixels synchronously. The window owns only the resulting bitmap.
+func (w *window) Upload(slot int, src *image.RGBA) error {
+	size := src.Bounds().Size()
+	if slot < 0 || slot > 1 || size.X <= 0 || size.Y <= 0 || size.Y > 1<<30 || src.Stride > 1<<31-1 {
+		return fmt.Errorf("invalid bitmap slot %d or dimensions %v", slot, size)
+	}
+	hr := C.nv_upload(w.ptr, C.int(slot), (*C.uint8_t)(&src.Pix[0]), C.int(size.X), C.int(size.Y), C.int(src.Stride))
+	if hr != 0 {
+		return fmt.Errorf("CreateBitmap %dx%d: 0x%08x", size.X, size.Y, uint32(hr))
+	}
+	return nil
+}
+
+func (w *window) Draw(p viewer.Placement, rotation int, canvas, left, right image.Point) error {
+	hr := C.nv_draw(w.ptr, C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation), C.int(canvas.X), C.int(canvas.Y), C.int(left.X), C.int(left.Y), C.int(right.X), C.int(right.Y))
+	if hr == 0x8899000c {
+		return viewer.ErrSurfaceLost
+	} // D2DERR_RECREATE_TARGET
+	if hr != 0 {
+		return fmt.Errorf("Direct2D draw: 0x%08x", uint32(hr))
+	}
+	return nil
+}
+
+func (w *window) run(a *viewer.Session) {
+	for w.dispatch(a) {
+	}
+}
+
+func (w *window) dispatch(a *viewer.Session) bool {
+	e := C.nv_next(w.ptr)
+	switch e.kind {
+	case C.NV_QUIT:
+		return false
+	case C.NV_READY:
+		a.Receive()
+	case C.NV_REDRAW:
+		a.Redraw()
+	case C.NV_WHEEL:
+		if e.x > 0 {
+			a.ZoomBy(1.25)
+		} else {
+			a.ZoomBy(0.8)
+		}
+	case C.NV_DRAG:
+		a.Drag(float64(e.x), float64(e.y))
+	case C.NV_KEY:
+		switch e.x {
+		case 0x1b, 'Q':
+			return false
+		case 0x27, 0x22, ' ':
+			a.Move(1)
+		case 0x25, 0x21:
+			a.Move(-1)
+		case 0x24:
+			a.First()
+		case 0x23:
+			a.Last()
+		case 0xbb, 0x6b:
+			a.ZoomBy(1.25)
+		case 0xbd, 0x6d:
+			a.ZoomBy(0.8)
+		case '0':
+			a.Fit()
+		case '1':
+			a.ActualSize()
+		case 'R':
+			a.Rotate()
+		case 'B':
+			a.ToggleBook()
+		case 'T':
+			a.ToggleDirection()
+		}
+	}
+	return true
+}

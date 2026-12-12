@@ -1,0 +1,235 @@
+package viewer
+
+import (
+	"errors"
+	"fmt"
+	"image"
+	"math"
+
+	"nv/internal/collection"
+	"nv/internal/imgdecode"
+)
+
+// ErrSurfaceLost requests a single re-upload after graphics device loss.
+var ErrSurfaceLost = errors.New("graphics surface lost")
+
+// Surface owns the window and its textures. Wake may run on the worker;
+// every other method runs on the frontend's UI thread. Upload must copy
+// or retain the pixels before returning.
+type Surface interface {
+	Wake()
+	Size() image.Point
+	Title(string)
+	Clear()
+	Upload(slot int, src *image.RGBA) error
+	Draw(Placement, int, image.Point, image.Point, image.Point) error
+}
+
+// Session owns the interactive state of an event-driven viewer. The
+// frontend maps platform events into these operations and calls Receive
+// when woken. Close the session before destroying its surface.
+type Session struct {
+	window             Surface
+	loader             *Loader
+	paths              []collection.ImagePath
+	index, rotation    int
+	book, rtl, loading bool
+	zoom, panX, panY   float64
+	left, right        image.Point
+	resolution         float64
+	recovering         bool
+	previous           map[int]int
+	hint               imgdecode.Hint
+}
+
+func NewSession(surface Surface, paths []collection.ImagePath, index int) *Session {
+	a := &Session{
+		window:   surface,
+		paths:    paths,
+		index:    index,
+		loader:   NewLoader(paths, surface.Wake),
+		previous: make(map[int]int),
+	}
+	a.request()
+	return a
+}
+
+func (a *Session) Close() { a.loader.Close() }
+
+func (a *Session) Drag(dx, dy float64) {
+	a.panX += dx
+	a.panY += dy
+	a.Redraw()
+}
+
+func (a *Session) ActualSize() {
+	a.zoom = 1
+	a.panX, a.panY = 0, 0
+	a.Redraw()
+}
+
+func (a *Session) Rotate() {
+	a.rotation = (a.rotation + 90) % 360
+	a.Fit()
+}
+
+func (a *Session) ToggleBook() {
+	a.book = !a.book
+	clear(a.previous)
+	a.request()
+}
+
+func (a *Session) ToggleDirection() {
+	a.rtl = !a.rtl
+	if a.book {
+		a.request()
+	}
+}
+
+func (a *Session) First() { a.goTo(0) }
+
+func (a *Session) Last() { a.goTo(len(a.paths) - 1) }
+
+func (a *Session) label() string {
+	return fmt.Sprintf("NV  [%d/%d]  %s", a.index+1, len(a.paths), a.paths[a.index].Path)
+}
+
+func (a *Session) target(size image.Point) imgdecode.Hint {
+	if a.rotation%180 != 0 {
+		size.X, size.Y = size.Y, size.X
+	}
+	if a.zoom == 0 {
+		return imgdecode.Hint{MaxWidth: size.X, MaxHeight: size.Y}
+	}
+	if a.zoom >= 1 || a.left.X == 0 {
+		return imgdecode.Hint{}
+	}
+	return imgdecode.Hint{
+		MaxWidth:  int(math.Ceil(float64(max(a.left.X, a.right.X)) * a.zoom)),
+		MaxHeight: int(math.Ceil(float64(max(a.left.Y, a.right.Y)) * a.zoom)),
+	}
+}
+
+func (a *Session) request() {
+	a.loading = true
+	a.window.Title("Loading…  " + a.label())
+	a.hint = a.target(a.window.Size())
+	a.loader.Request(Request{Index: a.index, Book: a.book, RTL: a.rtl, Hint: a.hint})
+}
+
+func (a *Session) Receive() {
+	r := a.loader.Take()
+	if r == nil {
+		return
+	}
+	a.loading = false
+	a.window.Clear()
+	a.left, a.right = image.Point{}, image.Point{}
+	a.resolution = 1
+	err := r.Err
+	if err == nil {
+		err = a.window.Upload(0, r.Left.Pixels)
+		if err == nil && r.Right.Pixels != nil {
+			err = a.window.Upload(1, r.Right.Pixels)
+		}
+	}
+	if err != nil {
+		a.window.Clear()
+		a.window.Title(fmt.Sprintf("NV — %s", err))
+	} else {
+		a.left, a.right = r.Left.Source, r.Right.Source
+		for _, p := range []Page{r.Left, r.Right} {
+			if p.Pixels != nil {
+				b := p.Pixels.Bounds().Size()
+				a.resolution = min(a.resolution, float64(b.X)/float64(p.Source.X), float64(b.Y)/float64(p.Source.Y))
+			}
+		}
+		a.window.Title(a.label())
+	}
+	a.Redraw()
+}
+
+func (a *Session) goTo(i int) {
+	if i < 0 || i >= len(a.paths) || i == a.index {
+		return
+	}
+	a.index = i
+	a.zoom, a.panX, a.panY = 0, 0, 0
+	a.request()
+}
+
+func (a *Session) Move(step int) {
+	if step < 0 {
+		if prev, ok := a.previous[a.index]; ok {
+			a.goTo(prev)
+			return
+		}
+	} else if !a.loading && a.right.X > 0 {
+		step = 2
+	}
+	next := a.index + step
+	if step > 0 && next < len(a.paths) {
+		a.previous[next] = a.index
+	}
+	a.goTo(next)
+}
+
+func (a *Session) Fit() {
+	a.zoom, a.panX, a.panY = 0, 0, 0
+	a.Redraw()
+}
+
+func (a *Session) ZoomBy(factor float64) {
+	if a.zoom == 0 {
+		a.zoom = a.placement().Scale
+	}
+	a.zoom = max(0.01, min(8, a.zoom*factor))
+	a.Redraw()
+}
+
+func (a *Session) canvas() image.Point {
+	size := a.left
+	if a.right.X > 0 {
+		size.X += 10 + a.right.X
+		size.Y = max(size.Y, a.right.Y)
+	}
+	return size
+}
+
+func (a *Session) placement() Placement {
+	size := a.canvas()
+	if a.rotation%180 != 0 {
+		size.X, size.Y = size.Y, size.X
+	}
+	return Place(a.window.Size(), size, a.zoom, a.panX, a.panY, false)
+}
+
+func (a *Session) Redraw() {
+	p := a.placement()
+	screen := a.window.Size()
+	if screen.X == 0 || screen.Y == 0 {
+		return
+	}
+	size := a.canvas()
+	if err := a.window.Draw(p, a.rotation, size, a.left, a.right); err != nil {
+		if errors.Is(err, ErrSurfaceLost) && !a.recovering {
+			a.recovering = true
+			a.request()
+			return
+		}
+		a.window.Title(err.Error())
+		return
+	}
+	a.recovering = false
+	if a.loading || a.left.X == 0 {
+		return
+	}
+	if a.rotation%180 != 0 {
+		size.X, size.Y = size.Y, size.X
+	}
+	a.panX = p.X - (float64(screen.X)-float64(size.X)*p.Scale)/2
+	a.panY = p.Y - (float64(screen.Y)-float64(size.Y)*p.Scale)/2
+	if a.resolution > 0 && a.resolution < 1 && p.Scale > a.resolution+1e-9 && a.target(screen) != a.hint {
+		a.request()
+	}
+}

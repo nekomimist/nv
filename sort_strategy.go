@@ -3,7 +3,7 @@ package main
 import (
 	"sort"
 
-	"github.com/maruel/natural"
+	"nv/internal/collection"
 )
 
 // SortStrategy defines the interface for different sorting strategies
@@ -27,9 +27,7 @@ func (s *NaturalSortStrategy) Sort(images []ImagePath) []ImagePath {
 }
 
 func (s *NaturalSortStrategy) SortInPlace(images []ImagePath) {
-	sort.Slice(images, func(i, j int) bool {
-		return natural.Less(images[i].Path, images[j].Path)
-	})
+	collection.NaturalOrder(images)
 }
 
 func (s *NaturalSortStrategy) Name() string {

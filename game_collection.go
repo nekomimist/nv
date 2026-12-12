@@ -2,30 +2,22 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
-	"strings"
 
+	"nv/internal/collection"
 	"nv/navlogic"
 )
 
-func isArchiveExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".zip", ".rar", ".7z":
-		return true
-	default:
-		return false
-	}
+func isArchiveExt(path string) bool   { return collection.IsArchive(path) }
+func isSupportedExt(path string) bool { return collection.IsImage(path) }
+
+func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
+	return collection.Collect(args, GetSortStrategy(sortMethod).SortInPlace, func(path string, err error) {
+		warnKV("collection", "archive_skipped", "path", path, "error", err)
+	})
 }
 
-func isSupportedExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".png", ".jpg", ".jpeg", ".jxl", ".webp", ".bmp", ".gif":
-		return true
-	default:
-		return false
-	}
+func collectImagesFromSameDirectory(path string, sortMethod int) ([]ImagePath, error) {
+	return collection.Siblings(path, GetSortStrategy(sortMethod).SortInPlace)
 }
 
 type CollectionSourceMode int

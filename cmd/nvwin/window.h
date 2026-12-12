@@ -1,0 +1,24 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct nv_window nv_window;
+enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL };
+typedef struct {
+    int kind, x, y;
+} nv_event;
+nv_window *nv_open(int hidden);
+void nv_close(nv_window *w);
+void nv_title(nv_window *w, const uint16_t *text);
+void nv_error(const uint16_t *text);
+void nv_wake(nv_window *w);
+nv_event nv_next(nv_window *w);
+void nv_size(nv_window *w, int *width, int *height);
+void nv_clear(nv_window *w);
+uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride);
+uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
+                 int leftWidth, int leftHeight, int rightWidth, int rightHeight);
+#ifdef __cplusplus
+}
+#endif

@@ -42,11 +42,16 @@ The root Go package contains the Ebiten application. Its `Game` type in
   - Default key and mouse bindings
   - Shared action execution dispatch
 - `image.go`
-  - Image collection from files, directories, and archives
-  - Async loading, preload queue, resolution-tiered LRU cache
-- `archive.go`, `archive_cache.go`
+  - Ebiten textures, async loading, preload queue, resolution-tiered LRU cache
+- `internal/collection/`
+  - Enumeration and natural sorting of files, directories and archive entries
   - Shared ZIP/RAR/7z read abstraction (`archiveHandle`)
   - Bounded archive-handle cache owned by the async load worker
+- `internal/viewer/`
+  - Shared file and archive decoding, device-pixel placement and pan limits
+  - Event-driven session and latest-request loader for the Win32 preview
+- `cmd/nvwin/`
+  - Win32 messages, Direct2D resources and the Windows entry point
 - `config.go`
   - JSON config load/save
   - Default filling and validation
@@ -54,6 +59,33 @@ The root Go package contains the Ebiten application. Its `Game` type in
   - Shared numeric bounds used by config validation and settings UI
 - `sort_strategy.go`
   - Sort strategy abstraction and implementations
+
+## Event-driven frontends
+
+The default Ebiten application and the experimental Windows command share
+`collection.Collect`, `viewer.Decode`, `viewer.Place`, `navlogic` and the image
+codecs. The existing Ebiten application retains its own event loop, navigation
+state and cache. The Win32 command has no Ebiten dependency.
+
+An additional event-driven frontend can implement `viewer.Surface` and map
+its own input events to `viewer.Session` methods. Keep window handles, key
+codes, device textures and message dispatch in the frontend. Report client
+sizes in device pixels. Only `Wake` runs on the worker. It must signal the
+event loop without waiting for the UI thread. Call `Session.Receive` there
+to consume the latest result and `Session.Redraw` on resize or exposure.
+Close the session before destroying the window so the last wakeup is safe.
+
+The loader serializes archive access and coalesces pending work. A running
+codec can finish after navigation, but a superseded result cannot reach
+the surface. Native RGBA pixels pass directly to the upload callback. Other
+formats are converted on the worker. Direct2D copies pixels synchronously
+with the supplied stride. Oversized bitmaps use overlapping views of that
+same buffer. The window keeps only Direct2D resources after upload.
+
+Run `make test-pure` to exercise the portable packages. On Windows with the
+native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
+for hidden-window tests. Add `-bench BenchmarkDirect2DUpload -benchmem` to
+measure CPU-side bitmap creation, excluding GPU completion and presentation.
 
 ## Startup Flow
 

@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -1187,5 +1188,24 @@ func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 	if wantHint.MaxWidth >= singleSlotHint.MaxWidth {
 		t.Fatalf("book-slot budget MaxWidth = %d, want less than the single-slot budget %d (must split the window width)",
 			wantHint.MaxWidth, singleSlotHint.MaxWidth)
+	}
+}
+
+func requireFixture(t *testing.T, path string) string {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Skipf("fixture %s not available: %v", path, err)
+	}
+	return path
+}
+
+func copyFileForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("reading %s: %v", src, err)
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		t.Fatalf("writing %s: %v", dst, err)
 	}
 }

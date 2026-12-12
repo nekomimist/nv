@@ -1,4 +1,4 @@
-package main
+package collection
 
 import (
 	"errors"
@@ -25,21 +25,18 @@ type cachedArchiveHandle struct {
 	size    int64
 }
 
-// archiveHandleCache is a small bounded cache of open archiveHandles,
+// ArchiveCache is a small bounded cache of open archiveHandles,
 // keyed by archive path. It exists to avoid the O(n^2) cost of reopening
 // (and, for solid RAR/7z archives, re-decompressing entries 0..k-1) an
 // archive on every single entry read during a read-through.
 //
-// Ownership: archiveHandleCache is NOT safe for concurrent use and takes
-// no locks of its own. It is owned exclusively by the single
-// asyncLoadWorker goroutine in DefaultImageManager; do not share an
-// instance across goroutines or call into it from more than one goroutine
-// without adding synchronization.
-type archiveHandleCache struct {
+// Ownership: ArchiveCache is NOT safe for concurrent use and takes
+// no locks of its own. Each image worker owns one cache and closes it on exit.
+type ArchiveCache struct {
 	lru *lru.Cache[string, *cachedArchiveHandle]
 }
 
-func newArchiveHandleCache() *archiveHandleCache {
+func NewArchiveCache() *ArchiveCache {
 	l, err := lru.NewWithEvict[string, *cachedArchiveHandle](maxCachedArchiveHandles,
 		func(_ string, cached *cachedArchiveHandle) {
 			if cached != nil && cached.handle != nil {
@@ -51,12 +48,12 @@ func newArchiveHandleCache() *archiveHandleCache {
 		// errors when size <= 0, so this is unreachable in practice.
 		panic(fmt.Sprintf("archive handle cache: %v", err))
 	}
-	return &archiveHandleCache{lru: l}
+	return &ArchiveCache{lru: l}
 }
 
-// readEntry returns the decompressed bytes of entryName inside the
+// ReadEntry returns the decompressed bytes of entryName inside the
 // archive at archivePath, reusing a cached handle when possible.
-func (c *archiveHandleCache) readEntry(archivePath, entryName string) ([]byte, error) {
+func (c *ArchiveCache) ReadEntry(archivePath, entryName string) ([]byte, error) {
 	info, err := os.Stat(archivePath)
 	if err != nil {
 		return nil, err
@@ -85,7 +82,7 @@ func (c *archiveHandleCache) readEntry(archivePath, entryName string) ([]byte, e
 // handleFor returns a cached handle for archivePath, transparently
 // reopening it if it's missing or stale (mtime/size no longer match the
 // handle that was cached).
-func (c *archiveHandleCache) handleFor(archivePath string, info os.FileInfo) (*cachedArchiveHandle, error) {
+func (c *ArchiveCache) handleFor(archivePath string, info os.FileInfo) (*cachedArchiveHandle, error) {
 	if cached, ok := c.lru.Get(archivePath); ok {
 		if cached.modTime.Equal(info.ModTime()) && cached.size == info.Size() {
 			return cached, nil
@@ -96,7 +93,7 @@ func (c *archiveHandleCache) handleFor(archivePath string, info os.FileInfo) (*c
 	return c.open(archivePath, info)
 }
 
-func (c *archiveHandleCache) open(archivePath string, info os.FileInfo) (*cachedArchiveHandle, error) {
+func (c *ArchiveCache) open(archivePath string, info os.FileInfo) (*cachedArchiveHandle, error) {
 	handle, err := openArchiveHandle(archivePath)
 	if err != nil {
 		return nil, err
@@ -106,9 +103,9 @@ func (c *archiveHandleCache) open(archivePath string, info os.FileInfo) (*cached
 	return cached, nil
 }
 
-// closeAll closes and purges every cached handle. Call this when the
+// CloseAll closes and purges every cached handle. Call this when the
 // owning goroutine (asyncLoadWorker) exits so file handles are released
 // promptly instead of waiting for GC.
-func (c *archiveHandleCache) closeAll() {
+func (c *ArchiveCache) CloseAll() {
 	c.lru.Purge()
 }

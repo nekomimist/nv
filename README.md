@@ -116,6 +116,32 @@ All application targets use CGO-backed PNG/JPEG/WebP decoding. `make` (or
 `linux-native` / `windows-native` targets are now `linux` / `windows`, and
 the output names are `nv` / `nv.exe` instead of `nv-native` / `nv-native.exe`.
 
+## Experimental Win32 viewer
+
+The Direct2D preview builds alongside the regular Linux and Windows applications.
+From Linux or WSL, use `make win32` for `nv-win32.exe` or
+`make win32 WINDOWS_ARCH=arm64` for `nv-win32-arm64.exe`. Open a folder,
+image, ZIP, RAR or 7z by dropping it onto the executable in Explorer, or run
+`./nv-win32.exe 'C:\Pictures\book.zip'` from PowerShell. Opening one image
+also lists its siblings in natural order.
+
+| Control | Action |
+|---|---|
+| Right, Page Down, Space / Left, Page Up | Next / previous |
+| Home / End | First / last |
+| Wheel or + / − | Zoom |
+| 0 / 1 | Fit / actual size |
+| Left drag | Pan |
+| R / F11 | Rotate clockwise / toggle fullscreen |
+| B / T | Toggle book mode / reading direction |
+| Escape or Q | Quit |
+
+This preview uses fixed controls and a separate event loop. It does not read or
+write the regular viewer's settings. Help, settings, single-instance forwarding,
+preloading, the image LRU and learned spread rules remain in the regular viewer.
+The preview keeps the current spread in Direct2D and decodes again on revisit.
+For large files, the full decoded image may still be needed in CPU memory.
+
 ## Requirements
 
 - Go 1.26 or later
