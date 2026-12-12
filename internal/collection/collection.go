@@ -2,6 +2,7 @@
 package collection
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,6 +62,10 @@ func NaturalOrder(paths []ImagePath) {
 
 // Siblings lists only regular images alongside a single opened file.
 func Siblings(path string, order func([]ImagePath)) ([]ImagePath, error) {
+	return siblings(context.Background(), path, order)
+}
+
+func siblings(ctx context.Context, path string, order func([]ImagePath)) ([]ImagePath, error) {
 	dir := filepath.Dir(path)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -68,6 +73,9 @@ func Siblings(path string, order func([]ImagePath)) ([]ImagePath, error) {
 	}
 	var paths []ImagePath
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if !entry.IsDir() && IsImage(entry.Name()) {
 			paths = append(paths, ImagePath{Path: filepath.Join(dir, entry.Name())})
 		}
@@ -78,6 +86,10 @@ func Siblings(path string, order func([]ImagePath)) ([]ImagePath, error) {
 
 // Collect preserves argument order. Each directory or archive is sorted independently.
 func Collect(args []string, order func([]ImagePath), skipped func(string, error)) ([]ImagePath, error) {
+	return collect(context.Background(), args, order, skipped)
+}
+
+func collect(ctx context.Context, args []string, order func([]ImagePath), skipped func(string, error)) ([]ImagePath, error) {
 	var paths []ImagePath
 	add := func(path string) {
 		switch {
@@ -93,6 +105,9 @@ func Collect(args []string, order func([]ImagePath), skipped func(string, error)
 			base := len(paths)
 			number := 0
 			for e := range h.Entries {
+				if ctx.Err() != nil {
+					return
+				}
 				number++
 				if !e.IsDir && IsImage(e.Name) {
 					// Reserve only after finding an image. Bound the initial
@@ -106,6 +121,9 @@ func Collect(args []string, order func([]ImagePath), skipped func(string, error)
 		}
 	}
 	for _, arg := range args {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		info, err := os.Stat(arg)
 		if err != nil {
 			return nil, err
@@ -114,6 +132,9 @@ func Collect(args []string, order func([]ImagePath), skipped func(string, error)
 		if info.IsDir() {
 			err = filepath.WalkDir(arg, func(path string, entry os.DirEntry, err error) error {
 				if err != nil {
+					return err
+				}
+				if err := ctx.Err(); err != nil {
 					return err
 				}
 				if !entry.IsDir() {
@@ -126,6 +147,9 @@ func Collect(args []string, order func([]ImagePath), skipped func(string, error)
 			}
 		} else {
 			add(arg)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		order(paths[start:])
 	}
