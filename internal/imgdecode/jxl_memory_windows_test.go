@@ -4,9 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"unsafe"
 
-	"golang.org/x/sys/windows"
+	"nv/testdata/winmem"
 )
 
 // Peak counters include all native memory and cover the entire process.
@@ -38,19 +37,9 @@ func BenchmarkJXLWorkingSet(b *testing.B) {
 			}
 			b.ReportMetric(float64(decoded.Width), "width-px")
 			b.ReportMetric(float64(decoded.Height), "height-px")
-			// PROCESS_MEMORY_COUNTERS from psapi.h, with pointer-sized SIZE_T.
-			var stats struct {
-				Size, PageFaultCount               uint32
-				PeakWorkingSetSize, WorkingSetSize uintptr
-				PeakPagedPool, PagedPool           uintptr
-				PeakNonPagedPool, NonPagedPool     uintptr
-				PagefileUsage, PeakPagefileUsage   uintptr
-			}
-			stats.Size = uint32(unsafe.Sizeof(stats))
-			query := windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo")
-			ok, _, err := query.Call(uintptr(windows.CurrentProcess()), uintptr(unsafe.Pointer(&stats)), uintptr(stats.Size))
-			if ok == 0 {
-				b.Fatalf("K32GetProcessMemoryInfo: %v", err)
+			stats, err := winmem.Process()
+			if err != nil {
+				b.Fatal(err)
 			}
 			b.ReportMetric(float64(stats.PeakWorkingSetSize)/(1<<20), "peak-WS-MiB")
 			b.ReportMetric(float64(stats.PeakPagefileUsage)/(1<<20), "peak-commit-MiB")

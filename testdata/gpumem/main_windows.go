@@ -4,10 +4,9 @@ package main
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ldxgi -ld2d1 -luser32 -lshell32
+#cgo LDFLAGS: -ld2d1 -luser32 -lshell32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "../../cmd/nvwin/window.h"
-int nv_gpu_usage(uint64_t *local, uint64_t *nonlocal);
 */
 import "C"
 
@@ -20,6 +19,7 @@ import (
 	"unsafe"
 
 	"nv/internal/textureplan"
+	"nv/testdata/winmem"
 
 	"github.com/hajimehoshi/ebiten/v2"
 )
@@ -27,8 +27,8 @@ import (
 type usage struct{ local, nonlocal int64 }
 
 func sample() usage {
-	var local, nonlocal C.uint64_t
-	if C.nv_gpu_usage(&local, &nonlocal) == 0 {
+	local, nonlocal, ok := winmem.GPU()
+	if !ok {
 		fmt.Fprintln(os.Stderr, "DXGI memory counters unavailable")
 		os.Exit(1)
 	}
