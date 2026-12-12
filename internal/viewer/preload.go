@@ -1,0 +1,140 @@
+package viewer
+
+import (
+	"nv/internal/collection"
+	"nv/internal/imgdecode"
+)
+
+// Bound both compressed input and worst-case retained RGBA independently.
+// Only one speculative decode can be in flight, even during rapid navigation.
+const (
+	maxPreloadInput = 8 << 20
+	maxPreloadRGBA  = 32 << 20
+)
+
+type preloadPlan struct {
+	owner                       *ticket
+	first, step, count, visible int
+}
+
+type preloadJob struct {
+	owner   *ticket
+	index   int
+	version fileVersion
+}
+
+type preloadFunc func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error)
+
+func (l *Loader) enablePreload() {
+	archives := collection.NewArchiveCache()
+	l.startPreload(func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error) {
+		path := l.paths[index]
+		data, err := archives.ReadAhead(path, maxPreloadInput)
+		if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit) {
+			return Frame{}, err
+		}
+		pixels, info, err := imgdecode.DecodeBytesScaled(data, path.Path, hint)
+		return Frame{Pixels: pixels, Info: info}, err
+	}, archives.CloseAll)
+}
+
+func (l *Loader) startPreload(decode preloadFunc, closeCache func()) {
+	l.plans = make(chan preloadPlan, 1)
+	l.workers.Go(func() {
+		defer closeCache()
+		var generation uint64
+		for plan := range l.plans {
+			if generation != plan.owner.generation {
+				closeCache()
+				generation = plan.owner.generation
+			}
+			for i := range plan.count {
+				index := plan.first + i*plan.step
+				if index < 0 || index >= len(l.paths) || !l.active(plan.owner) {
+					break
+				}
+				l.preloadPage(plan.owner, index, plan.visible+i, decode)
+			}
+		}
+	})
+}
+
+// Called by the UI after a successful presentation, including any
+// resolution refinement. A newer request cancels the rest of this plan.
+func (l *Loader) preload(backward, spread bool) {
+	if l.plans == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	req := l.current
+	if req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 {
+		return
+	}
+	plan := preloadPlan{owner: req, step: 1, count: 1, visible: 1}
+	if spread {
+		plan.visible = 2
+	}
+	if req.Book {
+		plan.count = 2
+	}
+	plan.first = req.Index + plan.visible
+	if backward {
+		plan.first, plan.step = req.Index-1, -1
+	}
+	select {
+	case <-l.plans:
+	default:
+	}
+	l.plans <- plan
+}
+
+func (l *Loader) preloadPage(req *ticket, index, keep int, decode preloadFunc) {
+	version, err := versionOf(l.paths[index])
+	if err != nil {
+		return
+	}
+
+	l.mu.Lock()
+	if l.current != req {
+		l.mu.Unlock()
+		return
+	}
+	if _, hit := l.cache.get(index, version, req.Hint); hit {
+		l.mu.Unlock()
+		return
+	}
+	// The most recently used entries include the visible pages and
+	// earlier pages in this plan. Never evict them for a prediction.
+	limit := l.cache.budget
+	entries := l.cache.entries
+	for _, entry := range entries[max(0, len(entries)-keep):] {
+		limit -= entry.page.bytes()
+	}
+	limit = min(limit, int64(maxPreloadRGBA))
+	if limit < 4 {
+		l.mu.Unlock()
+		return
+	}
+	job := &preloadJob{owner: req, index: index, version: version}
+	l.flight = job
+	l.mu.Unlock()
+
+	wanted := func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return job.owner != nil && job.owner == l.current
+	}
+	f, err := decode(index, req.Hint, limit, wanted)
+	var p Page
+	if err == nil && f.Pixels != nil && wanted() {
+		p = page(f)
+	}
+	l.mu.Lock()
+	if job.owner != nil && job.owner == l.current && p.Pixels != nil && p.bytes() <= limit {
+		l.cache.put(index, version, p)
+	}
+	l.flight = nil
+	l.changed.Broadcast()
+	l.mu.Unlock()
+}

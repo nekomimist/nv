@@ -30,6 +30,7 @@ func run(args []string) error {
 	var usage strings.Builder
 	flags.SetOutput(&usage)
 	cacheMiB := flags.Int64("cache-mib", options.CacheBytes>>20, "memory for decoded pages in MiB")
+	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return fmt.Errorf("%s", usage.String())

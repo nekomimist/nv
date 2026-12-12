@@ -75,7 +75,7 @@ event loop without waiting for the UI thread. Call `Session.Receive` there
 to consume the latest result and `Session.Redraw` on resize or exposure.
 Close the session before destroying the window so the last wakeup is safe.
 
-The loader serializes archive access and coalesces pending work. A running
+Each loader worker owns its archive handles. The loader coalesces pending work. A running
 codec can finish after navigation, but a superseded result cannot reach
 the surface. Native RGBA pixels pass directly to the upload callback. Other
 formats are converted on the worker. Direct2D copies pixels synchronously
@@ -89,6 +89,15 @@ when those fields match. A higher resolution can satisfy a smaller request.
 The reverse requires another decode. The budget charges the capacity of
 the retained pixel slice, with a separate count limit for small images.
 Temporary buffers, uncached results and Direct2D resources are additional.
+
+After a fit-mode presentation, the session can schedule one view in the
+direction of travel. One extra worker owns the latest plan and decodes at
+most one page at a time. It checks input length, file signatures and source
+dimensions before decoding and reserves room for the most recently viewed
+pages. RAR and 7z reads stay on the foreground worker. A matching request
+can take over a prediction in progress. A jump, reload or change of resolution
+releases that wait. Speculative completion never posts a window message.
+Neither worker holds the shared lock across file reads, codecs or UI callbacks.
 
 Run `make test-pure` to exercise the portable packages. On Windows with the
 native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`

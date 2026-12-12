@@ -277,11 +277,12 @@ func (h *rarArchiveHandle) Close() error {
 	return h.f.Close()
 }
 
+const maxPreallocate = 64 << 20
+
 // readSizedEntry avoids ReadAll's final copy on typical images. Limit
 // speculative allocation from untrusted metadata. Oversized entries keep
 // the streaming growth behavior of the original reader.
 func readSizedEntry(r io.Reader, size uint64) ([]byte, error) {
-	const maxPreallocate = 64 << 20
 	if size > maxPreallocate {
 		return io.ReadAll(r)
 	}

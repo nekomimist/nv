@@ -30,16 +30,28 @@ type Result struct {
 	Err         error
 }
 
+// The pointer identifies a presentation. The generation also survives
+// coalescing when a user navigates immediately after reloading.
+type ticket struct {
+	Request
+	generation uint64
+}
+
 // Loader retains only the latest pending request and result. The UI is the
 // sole caller of Request, Take and Close. Wake only signals the event loop.
 type Loader struct {
-	cache   pageCache
 	paths   []collection.ImagePath
+	pending chan *ticket
+	plans   chan preloadPlan
+	workers sync.WaitGroup
+
+	// Protect descriptors only. I/O, decoding and callbacks run unlocked.
 	mu      sync.Mutex
-	current *Request
+	changed sync.Cond
+	cache   pageCache
+	current *ticket
 	result  *Result
-	pending chan *Request
-	done    chan struct{}
+	flight  *preloadJob
 }
 
 func NewLoader(paths []collection.ImagePath, wake func(), cacheBytes int64) *Loader {
@@ -52,17 +64,18 @@ func NewLoader(paths []collection.ImagePath, wake func(), cacheBytes int64) *Loa
 type decodeFunc func(int, imgdecode.Hint) (Frame, error)
 
 func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
-	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *Request, 1), done: make(chan struct{})}
-	go func() {
-		defer close(l.done)
+	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *ticket, 1)}
+	l.changed.L = &l.mu
+	l.workers.Go(func() {
 		defer closeCache()
+		var generation uint64
 		for req := range l.pending {
 			if !l.active(req) {
 				continue
 			}
-			if req.Reload {
-				l.cache = pageCache{budget: l.cache.budget}
+			if generation != req.generation {
 				closeCache()
+				generation = req.generation
 			}
 			result := l.load(req, decode)
 			l.mu.Lock()
@@ -75,20 +88,40 @@ func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFu
 				wake()
 			}
 		}
-	}()
+	})
 	return l
 }
 
 func (l *Loader) Request(req Request) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.current = &req
+	next := &ticket{Request: req}
+	if l.current != nil {
+		next.generation = l.current.generation
+	}
+	if req.Reload {
+		next.generation++
+		l.cache.entries = nil
+		l.cache.used = 0
+	}
+	if job := l.flight; job != nil {
+		// A turn to the predicted page can reuse the work in progress.
+		// Never wait on a different page or another resolution.
+		if !req.Reload && job.owner != nil && job.owner.Hint == req.Hint &&
+			(job.index == req.Index || req.Book && job.index == req.Index+1) {
+			job.owner = next
+		} else {
+			job.owner = nil
+		}
+		l.changed.Broadcast()
+	}
+	l.current = next
 	l.result = nil
 	select {
 	case <-l.pending:
 	default:
 	}
-	l.pending <- &req
+	l.pending <- next
 }
 
 func (l *Loader) Take() *Result {
@@ -104,17 +137,23 @@ func (l *Loader) Close() {
 	l.current = nil
 	l.result = nil
 	close(l.pending)
+	if l.plans != nil {
+		close(l.plans)
+	}
+	l.changed.Broadcast()
 	l.mu.Unlock()
-	<-l.done
+	l.workers.Wait()
+	l.cache.entries = nil
+	l.cache.used = 0
 }
 
-func (l *Loader) active(req *Request) bool {
+func (l *Loader) active(req *ticket) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.current == req
 }
 
-func (l *Loader) read(req *Request, index int, decode decodeFunc) (Page, error) {
+func (l *Loader) read(req *ticket, index int, decode decodeFunc) (Page, error) {
 	var version fileVersion
 	if l.cache.budget > 0 {
 		var err error
@@ -122,7 +161,21 @@ func (l *Loader) read(req *Request, index int, decode decodeFunc) (Page, error) 
 		if err != nil {
 			return Page{}, err
 		}
-		if p, ok := l.cache.get(index, version, req.Hint); ok {
+		l.mu.Lock()
+		for l.current == req && l.flight != nil && l.flight.owner == req && l.flight.index == index {
+			if l.flight.version != version {
+				l.flight.owner = nil
+				break
+			}
+			l.changed.Wait()
+		}
+		if l.current != req {
+			l.mu.Unlock()
+			return Page{}, nil
+		}
+		p, hit := l.cache.get(index, version, req.Hint)
+		l.mu.Unlock()
+		if hit {
 			return p, nil
 		}
 	}
@@ -131,13 +184,17 @@ func (l *Loader) read(req *Request, index int, decode decodeFunc) (Page, error) 
 		return Page{}, err
 	}
 	p := page(f)
-	l.cache.put(index, version, p)
+	l.mu.Lock()
+	if l.current == req {
+		l.cache.put(index, version, p)
+	}
+	l.mu.Unlock()
 	return p, nil
 }
 
-func (l *Loader) load(req *Request, decode decodeFunc) *Result {
+func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	count := len(l.paths)
-	r := &Result{Request: *req}
+	r := &Result{Request: req.Request}
 	if req.Index < 0 || req.Index >= count {
 		r.Err = fmt.Errorf("page %d out of range", req.Index)
 		return r

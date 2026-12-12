@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
@@ -77,6 +79,51 @@ func (c *ArchiveCache) ReadEntry(archivePath, entryName string) ([]byte, error) 
 		data, err = cached.handle.ReadEntry(entryName)
 	}
 	return data, err
+}
+
+// ReadAhead reads an ordinary file or random-access ZIP entry for optional
+// preloading. Reject large inputs before allocating and verify the actual
+// length at EOF. A solid archive may require walking all previous entries.
+// Leave those reads to the foreground worker and its sequential cursor.
+func (c *ArchiveCache) ReadAhead(path ImagePath, limit int64) ([]byte, error) {
+	if limit <= 0 || limit > maxPreallocate {
+		return nil, fmt.Errorf("invalid read-ahead limit %d", limit)
+	}
+	if path.ArchivePath == "" {
+		f, err := os.Open(path.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit {
+			return nil, errors.New("file ineligible for read-ahead")
+		}
+		return readSizedEntry(f, uint64(info.Size()))
+	}
+	if !strings.EqualFold(filepath.Ext(path.ArchivePath), ".zip") {
+		return nil, errors.New("archive ineligible for read-ahead")
+	}
+	info, err := os.Stat(path.ArchivePath)
+	if err != nil {
+		return nil, err
+	}
+	cached, err := c.handleFor(path.ArchivePath, info)
+	if err != nil {
+		return nil, err
+	}
+	h, ok := cached.handle.(*zipArchiveHandle)
+	if !ok {
+		return nil, errors.New("archive does not support random reads")
+	}
+	entry := h.files[path.EntryPath]
+	if entry == nil || entry.UncompressedSize64 > uint64(limit) || entry.CompressedSize64 > uint64(limit) {
+		return nil, errors.New("entry ineligible for read-ahead")
+	}
+	return h.ReadEntry(path.EntryPath)
 }
 
 // handleFor returns a cached handle for archivePath, transparently

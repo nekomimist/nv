@@ -143,9 +143,15 @@ to disable it. The current view in Direct2D, decoder scratch space and
 in-flight images use additional memory. A page larger than the cache budget
 can still be displayed.
 
+In fit mode, the preview prepares the next view in the direction of travel.
+It considers JPEG, PNG and WebP files on disk and in ZIP archives, up to
+8 MiB of input and 32 MiB of full-size RGBA per page, subject to available
+cache space. Use `-preload=false` to skip this work. Disabling the cache
+also disables preloading. Other formats and archives load on demand.
+
 This preview uses fixed controls and a separate event loop. It does not read or
-write the regular viewer's settings. Help, settings, single-instance forwarding,
-preloading and learned spread rules remain in the regular viewer.
+write the regular viewer's settings. Help, settings, single-instance forwarding
+and learned spread rules remain in the regular viewer.
 
 ## Requirements
 

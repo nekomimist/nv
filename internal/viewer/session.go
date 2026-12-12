@@ -29,24 +29,25 @@ type Surface interface {
 // frontend maps platform events into these operations and calls Receive
 // when woken. Close the session before destroying its surface.
 type Session struct {
-	window             Surface
-	loader             *Loader
-	paths              []collection.ImagePath
-	index, rotation    int
-	book, rtl, loading bool
-	zoom, panX, panY   float64
-	left, right        image.Point
-	resolution         float64
-	recovering         bool
-	previous           map[int]int
-	hint               imgdecode.Hint
+	window               Surface
+	loader               *Loader
+	paths                []collection.ImagePath
+	index, rotation      int
+	book, rtl, loading   bool
+	zoom, panX, panY     float64
+	left, right          image.Point
+	resolution           float64
+	recovering, backward bool
+	previous             map[int]int
+	hint                 imgdecode.Hint
 }
 
 type Options struct {
 	CacheBytes int64
+	Preload    bool
 }
 
-func DefaultOptions() Options { return Options{CacheBytes: DefaultCacheBytes} }
+func DefaultOptions() Options { return Options{CacheBytes: DefaultCacheBytes, Preload: true} }
 
 func NewSession(surface Surface, paths []collection.ImagePath, index int) *Session {
 	return NewSessionWithOptions(surface, paths, index, DefaultOptions())
@@ -59,6 +60,9 @@ func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index 
 		index:    index,
 		loader:   NewLoader(paths, surface.Wake, options.CacheBytes),
 		previous: make(map[int]int),
+	}
+	if options.Preload && options.CacheBytes > 0 && len(paths) > 1 {
+		a.loader.enablePreload()
 	}
 	a.request()
 	return a
@@ -161,12 +165,16 @@ func (a *Session) Receive() {
 		a.window.Title(a.label())
 	}
 	a.Redraw()
+	if err == nil && !a.loading && a.zoom == 0 {
+		a.loader.preload(a.backward, a.right.X != 0)
+	}
 }
 
 func (a *Session) goTo(i int) {
 	if i < 0 || i >= len(a.paths) || i == a.index {
 		return
 	}
+	a.backward = i < a.index
 	a.index = i
 	a.zoom, a.panX, a.panY = 0, 0, 0
 	a.request()

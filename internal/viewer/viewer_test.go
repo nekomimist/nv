@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"nv/internal/collection"
@@ -101,6 +102,30 @@ func TestArchiveSpread(t *testing.T) {
 	if err != nil || len(paths) != 2 || paths[0].EntryPath != "2.png" {
 		t.Fatalf("%v: %v", paths, err)
 	}
+	t.Run("reuse predicted ZIP pixels", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ready := make(chan struct{}, 2)
+			l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultCacheBytes)
+			defer l.Close()
+			l.enablePreload()
+			req := Request{Hint: imgdecode.Hint{MaxWidth: 50, MaxHeight: 50}}
+			l.Request(req)
+			nextResult(t, l, ready)
+			l.preload(false, false)
+			synctest.Wait()
+			i := l.cache.find(1)
+			if i < 0 || len(ready) != 0 {
+				t.Fatal("second page was not silently prepared")
+			}
+			pixels := l.cache.entries[i].page.Pixels
+			req.Index++
+			l.Request(req)
+			if nextResult(t, l, ready).Left.Pixels != pixels {
+				t.Fatal("foreground did not reuse the predicted pixels")
+			}
+		})
+	})
+
 	ready := make(chan struct{}, 2)
 	l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultCacheBytes)
 	defer l.Close()

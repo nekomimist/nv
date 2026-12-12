@@ -1,6 +1,7 @@
 package collection
 
 import (
+	"archive/zip"
 	"bytes"
 	"errors"
 	"io"
@@ -365,5 +366,44 @@ func TestReadSizedEntry(t *testing.T) {
 				t.Fatalf("%q: %v", data, err)
 			}
 		})
+	}
+}
+
+func TestReadAhead(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "p.png")
+	if err := os.WriteFile(f, []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	w, err := z.CreateHeader(&zip.FileHeader{Name: "p.png", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "pages.ZIP")
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := NewArchiveCache()
+	defer c.CloseAll()
+	for _, page := range []ImagePath{{Path: f}, {ArchivePath: path, EntryPath: "p.png"}} {
+		if _, err := c.ReadAhead(page, 3); err == nil {
+			t.Fatal("read an oversized input")
+		}
+		if data, err := c.ReadAhead(page, 4); err != nil || string(data) != "data" {
+			t.Fatalf("got %q %v", data, err)
+		}
+	}
+	for _, path := range []ImagePath{{ArchivePath: path, EntryPath: "absent"}, {ArchivePath: "huge.rar"}, {ArchivePath: "huge.7z"}} {
+		if _, err := c.ReadAhead(path, 10); err == nil {
+			t.Fatal("read an invalid entry")
+		}
 	}
 }
