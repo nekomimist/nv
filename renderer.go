@@ -31,7 +31,6 @@ type Renderer struct {
 	helpFontSource *text.GoTextFaceSource
 	lastSnapshot   RenderStateSnapshot // Previous frame's state for comparison
 	hasSnapshot    bool                // Whether lastSnapshot holds a valid snapshot
-	tilePointCache map[canvasPoint]tileScreenPoint
 }
 
 // NewRenderer creates a new Renderer
@@ -45,7 +44,6 @@ func NewRenderer(renderState RenderState) *Renderer {
 	return &Renderer{
 		renderState:    renderState,
 		helpFontSource: s,
-		tilePointCache: make(map[canvasPoint]tileScreenPoint),
 	}
 }
 
@@ -226,21 +224,6 @@ type displayLayout struct {
 	rightY       int
 }
 
-type tileScreenPoint struct {
-	x float32
-	y float32
-}
-
-// canvasPoint is a point in the source-pixel canvas (see
-// calculateDisplayLayout), used as the transformedTilePoint cache key. It is
-// float64 (rather than image.Point's int) because a reduced-texture tile's
-// canvas-space corner is imageX/imageY (integer) plus a texture-pixel
-// coordinate scaled by that image's textureToSourceScale, which is not
-// generally an integer.
-type canvasPoint struct {
-	x, y float64
-}
-
 var tileTriangleIndices = []uint16{0, 1, 2, 1, 2, 3}
 
 // drawImagesDirect draws images (single or book mode) without any mode checking.
@@ -251,11 +234,9 @@ func (r *Renderer) drawImagesDirect(screen *ebiten.Image, leftImg, rightImg Disp
 
 	layout := r.calculateDisplayLayout(leftImg, rightImg)
 	scale, offsetX, offsetY := r.calculateDisplayTransform(screen, layout.transformedW, layout.transformedH)
-	transform := r.calculateCanvasTransform(layout, scale, offsetX, offsetY)
-	clear(r.tilePointCache)
-	r.drawDisplayImageTiles(screen, leftImg, layout.leftX, layout.leftY, layout, scale, offsetX, offsetY, transform)
+	drawDisplayImageTiles(screen, leftImg, r.calculateImageTransform(layout, scale, offsetX, offsetY, layout.leftX, layout.leftY))
 	if rightImg != nil {
-		r.drawDisplayImageTiles(screen, rightImg, layout.rightX, layout.rightY, layout, scale, offsetX, offsetY, transform)
+		drawDisplayImageTiles(screen, rightImg, r.calculateImageTransform(layout, scale, offsetX, offsetY, layout.rightX, layout.rightY))
 	}
 }
 
@@ -264,7 +245,7 @@ func (r *Renderer) drawImagesDirect(screen *ebiten.Image, leftImg, rightImg Disp
 // (DisplayImage.Bounds) -- see getTransformedImageSize in game_viewport.go
 // for why zoom/fit-scale math needs the source-space size. The actual
 // (possibly smaller) texture is placed into this canvas at draw time via
-// textureToSourceScale.
+// textureToScreen.
 func (r *Renderer) calculateDisplayLayout(leftImg, rightImg DisplayImage) displayLayout {
 	leftBounds := leftImg.SourceBounds()
 	leftW, leftH := leftBounds.Dx(), leftBounds.Dy()
@@ -333,7 +314,7 @@ func (r *Renderer) displayImageScreenRect(width, height int, leftImg, rightImg D
 		width, height, layout.transformedW, layout.transformedH,
 	)
 	transform := r.calculateImageTransform(
-		layout, scale, offsetX, offsetY, float64(imageX), float64(imageY), 1,
+		layout, scale, offsetX, offsetY, imageX, imageY,
 	)
 	bounds := img.SourceBounds()
 	w, h := float64(bounds.Dx()), float64(bounds.Dy())
@@ -351,31 +332,12 @@ func (r *Renderer) displayImageScreenRect(width, height int, leftImg, rightImg D
 	)
 }
 
-// calculateCanvasTransform builds the shared canvas(source-pixel)->screen
-// transform used by the tiled draw path (displayTileVertices), where each
-// tile's own texture->source scaling is applied separately in Go arithmetic
-// before this transform runs (see drawDisplayImageTiles) rather than baked
-// into the matrix, because a single shared transform cannot carry two
-// different per-image scales (left and right images can be reduced by
-// different amounts). Passing imgScale=1 here is exactly that: "no
-// texture->source scaling baked in."
-func (r *Renderer) calculateCanvasTransform(layout displayLayout, scale, offsetX, offsetY float64) ebiten.GeoM {
-	return r.calculateImageTransform(layout, scale, offsetX, offsetY, 0, 0, 1)
-}
-
-// calculateImageTransform builds a texture(pixel)->screen transform for one
-// image. imgScale (see textureToSourceScale) converts the image's own
-// texture-pixel coordinates into source-pixel-equivalent units *before*
-// imageX/imageY -- the image's source-space position within the canvas --
-// is added, so a reduced (budget-tier) texture still lands in the same
-// on-screen place and size a full-resolution decode of the same source
-// image would.
-func (r *Renderer) calculateImageTransform(layout displayLayout, scale, offsetX, offsetY, imageX, imageY, imgScale float64) ebiten.GeoM {
+// calculateImageTransform maps one page's original pixels to screen space.
+func (r *Renderer) calculateImageTransform(layout displayLayout, scale, offsetX, offsetY float64, imageX, imageY int) ebiten.GeoM {
 	centerX := float64(layout.canvasW) / 2
 	centerY := float64(layout.canvasH) / 2
 	var transform ebiten.GeoM
-	transform.Scale(imgScale, imgScale)
-	transform.Translate(imageX, imageY)
+	transform.Translate(float64(imageX), float64(imageY))
 	transform.Translate(-centerX, -centerY)
 
 	if r.renderState.IsFlippedH() {
@@ -394,121 +356,59 @@ func (r *Renderer) calculateImageTransform(layout displayLayout, scale, offsetX,
 	return transform
 }
 
-// textureToSourceScale reports the scale that converts one of img's own
-// texture-pixel coordinates into source-pixel-equivalent units (see
-// DisplayImage.SourceBounds). It is 1 unless img was decoded from a reduced
-// (budget-tier) hint, in which case SourceBounds() is strictly larger than
-// Bounds() and this scales texture pixels up to match. A single scalar
-// (rather than separate X/Y factors) is deliberate: ZoomLevel and every fit
-// scale in this codebase are isotropic, and imgdecode's contain scaling
-// preserves the source aspect ratio, so X and Y ratios are the same value
-// (up to the codec's own rounding, which is negligible here).
-func textureToSourceScale(img DisplayImage) float64 {
-	bounds := img.Bounds()
-	if bounds.Dx() <= 0 {
-		return 1
+// textureToScreen accounts for independent rounding of the decoded width and
+// height. For example, a 101x8000 JPEG can decode to 13x1000 at 1/8 scale.
+func textureToScreen(img DisplayImage, page ebiten.GeoM) ebiten.GeoM {
+	decoded, source := img.Bounds().Size(), img.SourceBounds().Size()
+	if decoded == source || decoded.X <= 0 || decoded.Y <= 0 {
+		return page
 	}
-	return float64(img.SourceBounds().Dx()) / float64(bounds.Dx())
+	var transform ebiten.GeoM
+	transform.Scale(float64(source.X)/float64(decoded.X), float64(source.Y)/float64(decoded.Y))
+	transform.Concat(page)
+	return transform
 }
 
-func (r *Renderer) drawDisplayImageTiles(screen *ebiten.Image, img DisplayImage, imageX, imageY int, layout displayLayout, scale, offsetX, offsetY float64, transform ebiten.GeoM) {
+func drawDisplayImageTiles(screen *ebiten.Image, img DisplayImage, page ebiten.GeoM) {
 	tiles := img.Tiles()
-	imgScale := textureToSourceScale(img)
+	transform := textureToScreen(img, page)
 	if len(tiles) == 1 && tiles[0].SrcX == 0 && tiles[0].SrcY == 0 {
-		tile := tiles[0]
-		if tile.Image == nil {
-			return
+		if tile := tiles[0]; tile.Image != nil {
+			screen.DrawImage(tile.Image, &ebiten.DrawImageOptions{GeoM: transform, Filter: ebiten.FilterLinear})
 		}
-
-		// tile.X/tile.Y are always 0 in this single-tile branch, so
-		// imageX+tile.X is purely the image's source-space canvas offset;
-		// calculateImageTransform applies imgScale to the texture's own raw
-		// pixel coordinates before that offset is added.
-		op := &ebiten.DrawImageOptions{Filter: ebiten.FilterLinear}
-		op.GeoM = r.calculateImageTransform(
-			layout,
-			scale,
-			offsetX,
-			offsetY,
-			float64(imageX+tile.X),
-			float64(imageY+tile.Y),
-			imgScale,
-		)
-		screen.DrawImage(tile.Image, op)
 		return
 	}
 
 	op := &ebiten.DrawTrianglesOptions{Filter: ebiten.FilterLinear}
+	viewport := screen.Bounds()
 	for _, tile := range tiles {
 		if tile.Image == nil {
 			continue
 		}
-
-		vertices := r.displayTileVertices(tile, imageX, imageY, imgScale, transform)
-		screen.DrawTriangles(vertices[:], tileTriangleIndices, tile.Image, op)
+		vertices := displayTileVertices(tile, transform)
+		if tileIntersects(&vertices, viewport) {
+			screen.DrawTriangles(vertices[:], tileTriangleIndices, tile.Image, op)
+		}
 	}
 }
 
-// displayTileVertices places tile (in its own texture-pixel space) into the
-// shared source-pixel canvas by scaling its corners by imgScale *before*
-// adding imageX/imageY (the image's already source-space canvas offset),
-// then runs the result through the shared canvas->screen transform. See
-// calculateCanvasTransform for why this scaling can't be baked into that
-// shared transform instead.
-func (r *Renderer) displayTileVertices(tile DisplayTile, imageX, imageY int, imgScale float64, transform ebiten.GeoM) [4]ebiten.Vertex {
-	x0 := float64(imageX) + float64(tile.X)*imgScale
-	y0 := float64(imageY) + float64(tile.Y)*imgScale
-	x1 := float64(imageX) + float64(tile.X+tile.W)*imgScale
-	y1 := float64(imageY) + float64(tile.Y+tile.H)*imgScale
-
-	p00 := r.transformedTilePoint(canvasPoint{x0, y0}, transform)
-	p10 := r.transformedTilePoint(canvasPoint{x1, y0}, transform)
-	p01 := r.transformedTilePoint(canvasPoint{x0, y1}, transform)
-	p11 := r.transformedTilePoint(canvasPoint{x1, y1}, transform)
-
-	sx0 := float32(tile.SrcX)
-	sy0 := float32(tile.SrcY)
-	sx1 := sx0 + float32(tile.W)
-	sy1 := sy0 + float32(tile.H)
-
-	return [4]ebiten.Vertex{
-		newTileVertex(p00, sx0, sy0),
-		newTileVertex(p10, sx1, sy0),
-		newTileVertex(p01, sx0, sy1),
-		newTileVertex(p11, sx1, sy1),
+// Transform absolute integer corners with one matrix per page. Shared edges
+// then get bit-identical float32 positions even at fractional zoom levels.
+func displayTileVertices(tile DisplayTile, transform ebiten.GeoM) [4]ebiten.Vertex {
+	vertex := func(x, y int) ebiten.Vertex {
+		dx, dy := transform.Apply(float64(tile.X+x), float64(tile.Y+y))
+		return ebiten.Vertex{
+			DstX: float32(dx), DstY: float32(dy),
+			SrcX: float32(tile.SrcX + x), SrcY: float32(tile.SrcY + y),
+			ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,
+		}
 	}
+	return [4]ebiten.Vertex{vertex(0, 0), vertex(tile.W, 0), vertex(0, tile.H), vertex(tile.W, tile.H)}
 }
 
-func (r *Renderer) transformedTilePoint(point canvasPoint, transform ebiten.GeoM) tileScreenPoint {
-	// Sharing the already-rounded float32 result is essential: independently
-	// transforming the bottom of one tile and the top of the next can put the
-	// two DrawImage quads on opposite sides of Ebitengine's vertex snapping.
-	// Adjacent tiles within the same image compute this point from the exact
-	// same imageX/tile-boundary/imgScale values (see displayTileVertices),
-	// so it is bit-identical across tiles without needing to round to an
-	// integer canvas position first.
-	if transformed, ok := r.tilePointCache[point]; ok {
-		return transformed
-	}
-
-	x, y := transform.Apply(point.x, point.y)
-	transformed := tileScreenPoint{x: float32(x), y: float32(y)}
-	if r.tilePointCache == nil {
-		r.tilePointCache = make(map[canvasPoint]tileScreenPoint)
-	}
-	r.tilePointCache[point] = transformed
-	return transformed
-}
-
-func newTileVertex(dst tileScreenPoint, srcX, srcY float32) ebiten.Vertex {
-	return ebiten.Vertex{
-		DstX:   dst.x,
-		DstY:   dst.y,
-		SrcX:   srcX,
-		SrcY:   srcY,
-		ColorR: 1,
-		ColorG: 1,
-		ColorB: 1,
-		ColorA: 1,
-	}
+func tileIntersects(v *[4]ebiten.Vertex, viewport image.Rectangle) bool {
+	return max(v[0].DstX, v[1].DstX, v[2].DstX, v[3].DstX) > float32(viewport.Min.X) &&
+		min(v[0].DstX, v[1].DstX, v[2].DstX, v[3].DstX) < float32(viewport.Max.X) &&
+		max(v[0].DstY, v[1].DstY, v[2].DstY, v[3].DstY) > float32(viewport.Min.Y) &&
+		min(v[0].DstY, v[1].DstY, v[2].DstY, v[3].DstY) < float32(viewport.Max.Y)
 }

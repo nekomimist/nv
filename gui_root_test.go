@@ -860,29 +860,70 @@ func TestGUI_DisplayTileVerticesShareExactTransformedEdges(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			game := &Game{rotationAngle: tt.angle, flipH: tt.flipH, flipV: tt.flipV}
-			renderer := &Renderer{renderState: game, tilePointCache: make(map[canvasPoint]tileScreenPoint)}
+			renderer := &Renderer{renderState: game}
 			layout := displayLayout{canvasW: 5000, canvasH: 7000, transformedW: 5000, transformedH: 7000}
 			if tt.angle == 90 || tt.angle == 270 {
 				layout.transformedW, layout.transformedH = layout.canvasH, layout.canvasW
 			}
-			transform := renderer.calculateCanvasTransform(layout, tt.scale, 73.25, tt.offset)
+			page := renderer.calculateImageTransform(layout, tt.scale, 73.25, tt.offset, 19, 23)
+			img := &tiledDisplayImage{bounds: image.Rect(0, 0, 2546, 2746), sourceW: 4997, sourceH: 5491}
+			for _, transform := range []ebiten.GeoM{page, textureToScreen(img, page)} {
+				leftVertices := displayTileVertices(topLeft, transform)
+				rightVertices := displayTileVertices(topRight, transform)
+				bottomVertices := displayTileVertices(bottomLeft, transform)
 
-			leftVertices := renderer.displayTileVertices(topLeft, 19, 23, 1, transform)
-			rightVertices := renderer.displayTileVertices(topRight, 19, 23, 1, transform)
-			bottomVertices := renderer.displayTileVertices(bottomLeft, 19, 23, 1, transform)
+				assertSameVertexPosition(t, "horizontal top", leftVertices[1], rightVertices[0])
+				assertSameVertexPosition(t, "horizontal bottom", leftVertices[3], rightVertices[2])
+				assertSameVertexPosition(t, "vertical left", leftVertices[2], bottomVertices[0])
+				assertSameVertexPosition(t, "vertical right", leftVertices[3], bottomVertices[1])
 
-			assertSameVertexPosition(t, "horizontal top", leftVertices[1], rightVertices[0])
-			assertSameVertexPosition(t, "horizontal bottom", leftVertices[3], rightVertices[2])
-			assertSameVertexPosition(t, "vertical left", leftVertices[2], bottomVertices[0])
-			assertSameVertexPosition(t, "vertical right", leftVertices[3], bottomVertices[1])
-
-			if got, want := leftVertices[0].SrcX, float32(1); got != want {
-				t.Fatalf("source x = %v, want %v", got, want)
-			}
-			if got, want := leftVertices[3].SrcY, float32(coreSize+1); got != want {
-				t.Fatalf("source y = %v, want %v", got, want)
+				if got, want := leftVertices[0].SrcX, float32(1); got != want {
+					t.Fatalf("source x = %v, want %v", got, want)
+				}
+				if got, want := leftVertices[3].SrcY, float32(coreSize+1); got != want {
+					t.Fatalf("source y = %v, want %v", got, want)
+				}
 			}
 		})
+	}
+}
+
+func TestGUI_RoundedJPEGMapsEveryCornerToOriginalPage(t *testing.T) {
+	skinny := &tiledDisplayImage{bounds: image.Rect(0, 0, 13, 1000), sourceW: 101, sourceH: 8000}
+	cover := &tiledDisplayImage{bounds: image.Rect(0, 0, 500, 501), sourceW: 3999, sourceH: 4001}
+	for angle := 0; angle < 360; angle += 90 {
+		for flip := 0; flip < 4; flip++ {
+			renderer := &Renderer{renderState: &Game{rotationAngle: angle, flipH: flip&1 != 0, flipV: flip&2 != 0}}
+			layout := renderer.calculateDisplayLayout(cover, skinny)
+			page := renderer.calculateImageTransform(layout, 0.125, 100.25, 9.5, layout.rightX, layout.rightY)
+			decoded := textureToScreen(skinny, page)
+			corners := displayTileVertices(DisplayTile{W: 13, H: 1000}, decoded)
+			for i, p := range []image.Point{{0, 0}, {101, 0}, {0, 8000}, {101, 8000}} {
+				x, y := page.Apply(float64(p.X), float64(p.Y))
+				if math.Abs(float64(corners[i].DstX)-x) > 0.0001 || math.Abs(float64(corners[i].DstY)-y) > 0.0001 {
+					t.Fatalf("angle %d flips %d corner %v at (%v,%v), want (%v,%v)", angle, flip, p, corners[i].DstX, corners[i].DstY, x, y)
+				}
+			}
+		}
+	}
+}
+
+func TestGUI_TileViewportIntersection(t *testing.T) {
+	viewport := image.Rect(5, 10, 105, 210)
+	for _, tc := range []struct {
+		x, y    float64
+		visible bool
+	}{
+		{-15, 15, false}, {105, 10, false}, {10, -10, false}, {10, 210, false},
+		{-14.75, 15, true}, {104.75, 209.75, true}, {35, 60, true},
+	} {
+		var transform ebiten.GeoM
+		transform.Scale(-1, 1)
+		transform.Translate(tc.x+20, tc.y)
+		v := displayTileVertices(DisplayTile{W: 20, H: 20}, transform)
+		if got := tileIntersects(&v, viewport); got != tc.visible {
+			t.Errorf("tile at (%g, %g) visible = %v, want %v", tc.x, tc.y, got, tc.visible)
+		}
 	}
 }
 
@@ -899,7 +940,7 @@ func assertSameVertexPosition(t *testing.T, name string, a, b ebiten.Vertex) {
 // its full-resolution counterpart, at a fixed ZoomLevel, must never move or
 // resize the image on screen. Exercise that directly at the transform
 // level: same source image, same ZoomLevel/offset, only the decoded
-// texture size (and hence textureToSourceScale) differs.
+// texture size (and hence textureToScreen) differs.
 func TestGUI_BudgetToFullSwapDrawsSameOnScreenRect(t *testing.T) {
 	sourceBounds := image.Rect(0, 0, 4000, 3000)
 	budgetImg := &reducedDisplayImage{
@@ -914,7 +955,7 @@ func TestGUI_BudgetToFullSwapDrawsSameOnScreenRect(t *testing.T) {
 		t.Fatal("test setup error: budget and full textures have the same Bounds()")
 	}
 
-	renderer := &Renderer{renderState: &Game{}, tilePointCache: make(map[canvasPoint]tileScreenPoint)}
+	renderer := &Renderer{renderState: &Game{}}
 
 	budgetLayout := renderer.calculateDisplayLayout(budgetImg, nil)
 	fullLayout := renderer.calculateDisplayLayout(fullImg, nil)
@@ -925,10 +966,9 @@ func TestGUI_BudgetToFullSwapDrawsSameOnScreenRect(t *testing.T) {
 	const zoomLevel = 1.7
 	const offsetX, offsetY = 12.5, -7.25
 
-	budgetTransform := renderer.calculateImageTransform(budgetLayout, zoomLevel, offsetX, offsetY,
-		float64(budgetLayout.leftX), float64(budgetLayout.leftY), textureToSourceScale(budgetImg))
-	fullTransform := renderer.calculateImageTransform(fullLayout, zoomLevel, offsetX, offsetY,
-		float64(fullLayout.leftX), float64(fullLayout.leftY), textureToSourceScale(fullImg))
+	page := renderer.calculateImageTransform(budgetLayout, zoomLevel, offsetX, offsetY, budgetLayout.leftX, budgetLayout.leftY)
+	budgetTransform := textureToScreen(budgetImg, page)
+	fullTransform := textureToScreen(fullImg, page)
 
 	bx0, by0 := budgetTransform.Apply(0, 0)
 	bx1, by1 := budgetTransform.Apply(float64(budgetImg.Bounds().Dx()), float64(budgetImg.Bounds().Dy()))

@@ -313,7 +313,7 @@ func (g *Game) alignPanForCurrentFitModeIfConfigured() {
 // clamping below -- needs the source-space size to keep that meaning stable
 // regardless of whether the currently cached image is a budget-tier
 // (reduced) or tierFull decode; only the renderer's actual draw scale needs
-// to know about the texture size (see textureToSourceScale in renderer.go).
+// to know about the texture size (see textureToScreen in renderer.go).
 func (g *Game) getTransformedImageSize() (int, int) {
 	content := g.displayContent
 	if content == nil || content.LeftImage == nil {
