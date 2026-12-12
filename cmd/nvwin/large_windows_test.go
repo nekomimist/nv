@@ -24,10 +24,14 @@ type timedWindow struct {
 	*window
 	upload, draw time.Duration
 	decoded      image.Point
+	uploads      int
+	payload      int64
 }
 
 func (w *timedWindow) Upload(slot int, page viewer.Page) error {
 	w.decoded = page.Pixels.Rect.Size()
+	w.uploads++
+	w.payload += int64(w.decoded.X) * int64(w.decoded.Y) * 4
 	start := time.Now()
 	err := w.window.Upload(slot, page)
 	w.upload += time.Since(start)
