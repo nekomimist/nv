@@ -1,0 +1,181 @@
+package viewer
+
+import (
+	"errors"
+	"image"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"nv/internal/collection"
+	"nv/internal/imgdecode"
+)
+
+type faultSurface struct {
+	testSurface
+	title               string
+	failRight, failDraw int
+}
+
+func (w *faultSurface) Title(s string) { w.title = s }
+func (w *faultSurface) Upload(slot int, pixels *image.RGBA) error {
+	if slot == 1 && w.failRight > 0 {
+		w.failRight--
+		return ErrSurfaceLost
+	}
+	return w.testSurface.Upload(slot, pixels)
+}
+func (w *faultSurface) Draw(p Placement, r int, c, l, right image.Point) error {
+	if w.failDraw > 0 {
+		w.failDraw--
+		return ErrSurfaceLost
+	}
+	return w.testSurface.Draw(p, r, c, l, right)
+}
+
+func testSession(w *faultSurface, decode decodeFunc) *Session {
+	w.ready = make(chan struct{}, 4)
+	w.size = image.Pt(16, 16)
+	paths := make([]collection.ImagePath, 5)
+	a := &Session{window: w, paths: paths, displayed: -1, book: true, previous: make(map[int]int)}
+	a.loader = startLoader(paths, 0, decode, w.Wake, func() {})
+	a.load(loadView)
+	return a
+}
+
+func receiveView(t *testing.T, a *Session, w *faultSurface) {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case <-w.ready:
+		a.Receive()
+	default:
+		t.Fatal("missing completion")
+	}
+}
+
+func TestSurfaceLossDuringPresentation(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		upload, draw int
+		success      bool
+	}{
+		{"second upload", 1, 0, true},
+		{"draw", 0, 1, true},
+		{"repeated upload", 2, 0, false},
+		{"repeated draw", 0, 2, false},
+		{"draw after upload failure", 1, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{failRight: tc.upload, failDraw: tc.draw}
+				var decodes int
+				a := testSession(w, func(int, imgdecode.Hint) (Frame, error) {
+					decodes++
+					return syntheticPage(), nil
+				})
+				defer a.Close()
+				receiveView(t, a, w)
+				synctest.Wait()
+				if decodes != 2 || a.pending != idle || len(w.ready) != 0 {
+					t.Fatalf("retry repeated decode or request: %d, %v, %d", decodes, a.pending, len(w.ready))
+				}
+				if tc.success {
+					if a.displayed != 0 || w.slots[0] == nil || w.slots[1] == nil || w.uploads < 3 {
+						t.Fatalf("incomplete restore: %+v", w)
+					}
+				} else if a.displayed != -1 || w.slots != [2]*image.RGBA{} || !strings.Contains(w.title, ErrSurfaceLost.Error()) {
+					t.Fatalf("stale resources or missing error: %+v", w)
+				}
+			})
+		})
+	}
+}
+
+func TestSurfaceLossAfterPresentation(t *testing.T) {
+	for _, mode := range []string{"idle", "navigation", "persistent"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				a := testSession(w, func(int, imgdecode.Hint) (Frame, error) { return syntheticPage(), nil })
+				defer a.Close()
+				receiveView(t, a, w)
+				want := 0
+				w.failDraw = 1
+				if mode == "navigation" {
+					a.Move(1)
+					want = 2
+				}
+				if mode == "persistent" {
+					w.failDraw = 3
+					want = -1
+				}
+				a.Redraw()
+				// A paint notification may arrive before the next result.
+				a.Redraw()
+				receiveView(t, a, w)
+				synctest.Wait()
+				if a.displayed != want || a.pending != idle || len(w.ready) != 0 {
+					t.Fatalf("displayed %d, pending %v, ready %d", a.displayed, a.pending, len(w.ready))
+				}
+			})
+		})
+	}
+}
+
+func TestRefinementKeepsVisibleSpread(t *testing.T) {
+	for _, mode := range []string{"fail first", "fail second", "move", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				a := testSession(w, func(i int, h imgdecode.Hint) (Frame, error) {
+					f := syntheticPage()
+					f.Info.SourceWidth, f.Info.SourceHeight = 32, 32
+					if h.MaxWidth != 0 {
+						f.Pixels = image.NewRGBA(image.Rect(0, 0, 16, 16))
+						return f, nil
+					}
+					if (mode == "fail first" && i == 0) || (mode == "fail second" && i == 1) {
+						return Frame{}, errors.New("limit exceeded")
+					}
+					f.Pixels = image.NewRGBA(image.Rect(0, 0, 32, 32))
+					return f, nil
+				})
+				defer a.Close()
+				receiveView(t, a, w)
+				preview := w.slots
+				a.ActualSize()
+				if a.pending != refineView {
+					t.Fatalf("pending %v", a.pending)
+				}
+				synctest.Wait()
+				if mode == "move" {
+					a.Move(1)
+					if a.index != 2 {
+						t.Fatalf("advanced to %d during refinement", a.index)
+					}
+					return
+				}
+				receiveView(t, a, w)
+				a.Redraw()
+				if a.pending != idle || a.displayed != 0 {
+					t.Fatal("unexpected reload after refinement")
+				}
+				if mode == "success" {
+					if w.slots[0] == preview[0] || w.slots[1] == preview[1] || a.resolution != 1 {
+						t.Fatal("did not replace both previews")
+					}
+				} else if w.slots != preview || !strings.Contains(w.title, "limit exceeded") {
+					t.Fatalf("lost preview: %+v", w)
+				} else {
+					w.failDraw = 1
+					a.Redraw()
+					receiveView(t, a, w)
+					if a.pending != idle || a.displayed != 0 || a.resolution != 0.5 || w.slots[1] == nil {
+						t.Fatal("restore used the failed refinement hint")
+					}
+				}
+			})
+		})
+	}
+}

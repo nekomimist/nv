@@ -27,22 +27,34 @@ type Surface interface {
 	Draw(Placement, int, image.Point, image.Point, image.Point) error
 }
 
+type loadKind uint8
+
+const (
+	idle loadKind = iota
+	loadView
+	reloadView
+	refineView
+	restoreView
+)
+
 // Session owns the interactive state of an event-driven viewer. The
 // frontend maps platform events into these operations and calls Receive
 // when woken. Close the session before destroying its surface.
 type Session struct {
-	window               Surface
-	loader               *Loader
-	paths                []collection.ImagePath
-	index, rotation      int
-	book, rtl, loading   bool
-	zoom, panX, panY     float64
-	left, right          image.Point
-	revisions            [2]uint64
-	resolution           float64
-	recovering, backward bool
-	previous             map[int]int
-	hint                 imgdecode.Hint
+	window              Surface
+	loader              *Loader
+	paths               []collection.ImagePath
+	index, rotation     int
+	book, rtl, backward bool
+	pending             loadKind
+	displayed           int
+	zoom, panX, panY    float64
+	left, right         image.Point
+	revisions           [2]uint64
+	resolution          float64
+	previous            map[int]int
+	hint                imgdecode.Hint
+	residentHint        imgdecode.Hint
 }
 
 type Options struct {
@@ -65,13 +77,14 @@ func NewSession(surface Surface, paths []collection.ImagePath, index int) *Sessi
 
 func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index int, options Options) *Session {
 	a := &Session{
-		window:   surface,
-		paths:    paths,
-		index:    index,
-		loader:   NewLoader(paths, surface.Wake, options),
-		previous: make(map[int]int),
+		window:    surface,
+		displayed: -1,
+		paths:     paths,
+		index:     index,
+		loader:    NewLoader(paths, surface.Wake, options),
+		previous:  make(map[int]int),
 	}
-	a.request()
+	a.load(loadView)
 	return a
 }
 
@@ -97,7 +110,7 @@ func (a *Session) Rotate() {
 func (a *Session) ToggleBook() {
 	a.book = !a.book
 	clear(a.previous)
-	a.request()
+	a.load(loadView)
 }
 
 func (a *Session) ToggleDirection() {
@@ -127,7 +140,9 @@ func (a *Session) target(size image.Point) imgdecode.Hint {
 		size.X, size.Y = size.Y, size.X
 	}
 	if a.zoom == 0 {
-		return imgdecode.Hint{MaxWidth: size.X, MaxHeight: size.Y}
+		// A minimized client must not turn an automatic fit into a
+		// full-resolution decode. Refine after the window is restored.
+		return imgdecode.Hint{MaxWidth: max(1, size.X), MaxHeight: max(1, size.Y)}
 	}
 	if a.zoom >= 1 || a.left.X == 0 {
 		return imgdecode.Hint{}
@@ -138,15 +153,17 @@ func (a *Session) target(size image.Point) imgdecode.Hint {
 	}
 }
 
-func (a *Session) Reload() { a.load(true) }
+func (a *Session) Reload() { a.load(reloadView) }
 
-func (a *Session) request() { a.load(false) }
-
-func (a *Session) load(reload bool) {
-	a.loading = true
+func (a *Session) load(kind loadKind) {
+	a.pending = kind
 	a.window.Title("Loading…  " + a.label())
-	a.hint = a.target(a.window.Size())
-	a.loader.Request(Request{Index: a.index, Book: a.book, Hint: a.hint, Reload: reload})
+	hint := a.residentHint
+	if kind != restoreView {
+		a.hint = a.target(a.window.Size())
+		hint = a.hint
+	}
+	a.loader.Request(Request{Index: a.index, Book: a.book, Hint: hint, Reload: kind == reloadView})
 }
 
 func (a *Session) clear() {
@@ -154,6 +171,7 @@ func (a *Session) clear() {
 	a.window.Clear(1)
 	a.left, a.right = image.Point{}, image.Point{}
 	a.revisions = [2]uint64{}
+	a.displayed = -1
 }
 
 func (a *Session) upload(left, right Page) error {
@@ -182,38 +200,69 @@ func (a *Session) upload(left, right Page) error {
 	return nil
 }
 
+func (a *Session) present(left, right Page) error {
+	if err := a.upload(left, right); err != nil {
+		return err
+	}
+	a.left, a.right = left.Source, right.Source
+	a.resolution = 1
+	for _, p := range [2]Page{left, right} {
+		if p.Pixels != nil {
+			b := p.Pixels.Bounds().Size()
+			a.resolution = min(a.resolution, float64(b.X)/float64(p.Source.X), float64(b.Y)/float64(p.Source.Y))
+		}
+	}
+	return a.draw()
+}
+
 func (a *Session) Receive() {
 	r := a.loader.Take()
 	if r == nil {
 		return
 	}
-	a.loading = false
-	// The direction may have changed while the worker was decoding.
-	left, right := r.First, r.Second
-	if a.rtl && right.Pixels != nil {
-		left, right = right, left
-	}
+	kind := a.pending
+	a.pending = idle
 	err := r.Err
+	if kind == refineView && a.displayed == r.Index {
+		// Do not erase a usable preview or halve a spread if a larger
+		// decode failed. The requested hint prevents redraw retry loops.
+		if err == nil && a.right.X != 0 {
+			err = r.SecondErr
+		}
+		if err != nil {
+			a.window.Title(fmt.Sprintf("NV — %s", err))
+			a.Redraw()
+			return
+		}
+	}
 	if err == nil {
-		err = a.upload(left, right)
+		// The direction may have changed while the worker was decoding.
+		left, right := r.First, r.Second
+		if a.rtl && right.Pixels != nil {
+			left, right = right, left
+		}
+		err = a.present(left, right)
+		if errors.Is(err, ErrSurfaceLost) && kind != restoreView {
+			// The pixels are still borrowed from the result. Recreate both
+			// slots once without re-opening the file, even without a cache.
+			a.clear()
+			err = a.present(left, right)
+		}
 	}
 	if err != nil {
 		a.clear()
 		a.window.Title(fmt.Sprintf("NV — %s", err))
-	} else {
-		a.left, a.right = left.Source, right.Source
-		a.resolution = 1
-		for _, p := range []Page{left, right} {
-			if p.Pixels != nil {
-				b := p.Pixels.Bounds().Size()
-				a.resolution = min(a.resolution, float64(b.X)/float64(p.Source.X), float64(b.Y)/float64(p.Source.Y))
-			}
+		if !errors.Is(err, ErrSurfaceLost) {
+			_ = a.draw()
 		}
-		a.window.Title(a.label())
+		return
 	}
-	a.Redraw()
-	if err == nil && !a.loading && a.zoom == 0 {
-		a.loader.preload(a.backward, a.right.X != 0)
+	a.residentHint = r.Hint
+	if a.pending == idle {
+		a.window.Title(a.label())
+		if a.zoom == 0 && a.displayed == a.index {
+			a.loader.preload(a.backward, a.right.X != 0)
+		}
 	}
 }
 
@@ -224,7 +273,7 @@ func (a *Session) goTo(i int) {
 	a.backward = i < a.index
 	a.index = i
 	a.zoom, a.panX, a.panY = 0, 0, 0
-	a.request()
+	a.load(loadView)
 }
 
 func (a *Session) Move(step int) {
@@ -233,7 +282,7 @@ func (a *Session) Move(step int) {
 			a.goTo(prev)
 			return
 		}
-	} else if !a.loading && a.right.X > 0 {
+	} else if step > 0 && a.displayed == a.index && a.right.X > 0 {
 		step = 2
 	}
 	next := a.index + step
@@ -250,7 +299,10 @@ func (a *Session) Fit() {
 
 func (a *Session) ZoomBy(factor float64) {
 	if a.zoom == 0 {
-		a.zoom = a.placement().Scale
+		a.zoom = a.placement(a.window.Size()).Scale
+		if a.zoom == 0 {
+			return
+		}
 	}
 	a.zoom = max(0.01, min(8, a.zoom*factor))
 	a.Redraw()
@@ -265,41 +317,54 @@ func (a *Session) canvas() image.Point {
 	return size
 }
 
-func (a *Session) placement() Placement {
+func (a *Session) placement(screen image.Point) Placement {
 	size := a.canvas()
 	if a.rotation%180 != 0 {
 		size.X, size.Y = size.Y, size.X
 	}
-	return Place(a.window.Size(), size, a.zoom, a.panX, a.panY, false)
+	return Place(screen, size, a.zoom, a.panX, a.panY, false)
 }
 
 func (a *Session) Redraw() {
-	p := a.placement()
-	screen := a.window.Size()
-	if screen.X == 0 || screen.Y == 0 {
-		return
-	}
-	size := a.canvas()
-	if err := a.window.Draw(p, a.rotation, size, a.left, a.right); err != nil {
-		if errors.Is(err, ErrSurfaceLost) && !a.recovering {
+	if err := a.draw(); err != nil {
+		if errors.Is(err, ErrSurfaceLost) {
+			hadPixels := a.left.X != 0
 			a.clear()
-			a.recovering = true
-			a.request()
-			return
+			// Keep a pending navigation request. Its result will populate
+			// the new target. Otherwise request one restore of the current view.
+			if a.pending != idle {
+				return
+			}
+			if hadPixels {
+				a.load(restoreView)
+				return
+			}
 		}
 		a.window.Title(err.Error())
-		return
 	}
-	a.recovering = false
-	if a.loading || a.left.X == 0 {
-		return
+}
+
+func (a *Session) draw() error {
+	screen := a.window.Size()
+	if screen.X <= 0 || screen.Y <= 0 {
+		return nil
 	}
+	p := a.placement(screen)
+	size := a.canvas()
+	if err := a.window.Draw(p, a.rotation, size, a.left, a.right); err != nil {
+		return err
+	}
+	if a.pending != idle || a.left.X == 0 {
+		return nil
+	}
+	a.displayed = a.index
 	if a.rotation%180 != 0 {
 		size.X, size.Y = size.Y, size.X
 	}
 	a.panX = p.X - (float64(screen.X)-float64(size.X)*p.Scale)/2
 	a.panY = p.Y - (float64(screen.Y)-float64(size.Y)*p.Scale)/2
 	if a.resolution > 0 && a.resolution < 1 && p.Scale > a.resolution+1e-9 && a.target(screen) != a.hint {
-		a.request()
+		a.load(refineView)
 	}
+	return nil
 }

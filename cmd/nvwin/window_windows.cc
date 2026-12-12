@@ -373,13 +373,21 @@ static HRESULT upload_pixels(ID2D1RenderTarget *target, page &page, const uint8_
     return S_OK;
 }
 
+static uint32_t check_target(nv_window *w, HRESULT hr) {
+    if (hr == D2DERR_RECREATE_TARGET) {
+        nv_clear(w);
+        release(w->target);
+    }
+    return hr;
+}
+
 uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride) {
     if (slot < 0 || slot > 1 || !pixels || width <= 0 || height <= 0 || width > stride / 4)
         return E_INVALIDARG;
     HRESULT hr = ensure_target(w);
-    if (FAILED(hr))
-        return hr;
-    return upload_pixels(w->target, w->pages[slot], pixels, width, height, stride);
+    if (SUCCEEDED(hr))
+        hr = upload_pixels(w->target, w->pages[slot], pixels, width, height, stride);
+    return check_target(w, hr);
 }
 
 static void draw_content(nv_window *w, ID2D1RenderTarget *t, float x, float y, float scale, int rotation,
@@ -419,9 +427,5 @@ uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int 
             hr = draw();
         }
     }
-    if (hr == D2DERR_RECREATE_TARGET) {
-        nv_clear(w);
-        release(w->target);
-    }
-    return hr;
+    return check_target(w, hr);
 }

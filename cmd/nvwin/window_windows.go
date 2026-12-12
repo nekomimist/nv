@@ -74,6 +74,8 @@ func (w *window) Size() image.Point {
 	return image.Pt(int(x), int(y))
 }
 
+const recreateTarget = 0x8899000c // D2DERR_RECREATE_TARGET
+
 // CreateBitmap copies the pixels synchronously. The window owns only the resulting bitmap.
 func (w *window) Upload(slot int, src *image.RGBA) error {
 	if src == nil {
@@ -86,6 +88,9 @@ func (w *window) Upload(slot int, src *image.RGBA) error {
 		return fmt.Errorf("invalid bitmap slot %d or dimensions %v", slot, size)
 	}
 	hr := C.nv_upload(w.ptr, C.int(slot), (*C.uint8_t)(&src.Pix[0]), C.int(size.X), C.int(size.Y), C.int(src.Stride))
+	if hr == recreateTarget {
+		return viewer.ErrSurfaceLost
+	}
 	if hr != 0 {
 		return fmt.Errorf("CreateBitmap %dx%d: 0x%08x", size.X, size.Y, uint32(hr))
 	}
@@ -94,9 +99,9 @@ func (w *window) Upload(slot int, src *image.RGBA) error {
 
 func (w *window) Draw(p viewer.Placement, rotation int, canvas, left, right image.Point) error {
 	hr := C.nv_draw(w.ptr, C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation), C.int(canvas.X), C.int(canvas.Y), C.int(left.X), C.int(left.Y), C.int(right.X), C.int(right.Y))
-	if hr == 0x8899000c {
+	if hr == recreateTarget {
 		return viewer.ErrSurfaceLost
-	} // D2DERR_RECREATE_TARGET
+	}
 	if hr != 0 {
 		return fmt.Errorf("Direct2D draw: 0x%08x", uint32(hr))
 	}

@@ -26,8 +26,8 @@ type Page struct {
 
 type Result struct {
 	Request
-	First, Second Page
-	Err           error
+	First, Second  Page
+	Err, SecondErr error
 }
 
 // The pointer identifies a presentation. The generation also survives
@@ -227,6 +227,7 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	}
 	next, err := l.read(req, req.Index+1, decode)
 	if err != nil || !l.active(req) {
+		r.SecondErr = err
 		return r
 	}
 	a := navlogic.PageMetrics{Width: first.Source.X, Height: first.Source.Y}

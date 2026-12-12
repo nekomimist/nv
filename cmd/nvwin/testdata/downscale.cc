@@ -319,6 +319,13 @@ int main(int argc, char **argv) {
     for (int divisor : {1, 2})
         for (int rotation : {0, 90, 180, 270})
             failed += check_alignment(scene, rotation, divisor);
+    if (!warp) {
+        // Inject a device-loss result at the common upload/draw boundary.
+        check_target(scene.w, D2DERR_RECREATE_TARGET);
+        if (scene.w->target || scene.w->pages[0].count || scene.w->pages[1].count)
+            failed++;
+        failed += check_alignment(scene, 0, 1);
+    }
     if (bench)
         failed += benchmark(scene);
     return failed ? 1 : 0;

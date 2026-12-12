@@ -206,7 +206,7 @@ func TestSessionNavigationAndRotation(t *testing.T) {
 	receive(0, 2)
 	pair := surface.slots
 	s.ToggleDirection()
-	if s.loading || surface.uploads != 2 || surface.swaps != 1 || surface.slots[0] != pair[1] || surface.slots[1] != pair[0] {
+	if s.pending != idle || surface.uploads != 2 || surface.swaps != 1 || surface.slots[0] != pair[1] || surface.slots[1] != pair[0] {
 		t.Fatal("direction change must swap the uploaded pages immediately")
 	}
 	s.ToggleBook()
