@@ -214,7 +214,28 @@ Windows の JPEG は、寸法取得と出力に同じフレームを使う。入
 | RGB | 30.55 | 30.55 | 30.55 | 24.93 |
 | RGBA | 30.59 | 30.59 | 38.09 | 32.46 |
 
-縮小時の割り当ては 3 回から 4 回に増える。RGBA を半分にすると、解放可能な一時領域も含む累積割り当ては約 7.5 MiB 増える。この表はキャッシュの占有量やプロセスのピーク使用量とは異なる。
+32aca56 の縮小時の割り当ては 3 回から 4 回に増える。RGBA を半分にすると、解放可能な一時領域も含む累積割り当ては約 7.5 MiB 増える。この表はキャッシュの占有量やプロセスのピーク使用量とは異なる。
+
+### PNG を続けて展開する場合
+
+456839f では、複数の IDAT を連結する領域（最大 8 MiB）と縮小時の行データ（最大 32 MiB）を各 1 個まで再利用する。どちらも待機中は弱参照で、GC で回収され得る。使用中なら別の領域を確保する。連結のコピーと初回の作業領域は引き続き必要である。単一の IDAT は入力を直接参照し、原寸では行データのために追加の領域を借りない。
+
+c69c8dc と 456839f を比較した。上と同じ 3072×2560 の合成 RGBA を使い、`BenchmarkPNGDisplay` を 10 回 × 5 組実行した。中央値は以下のとおり。初回の割り当ても含む。両機の割り当て量は表示桁で一致した。
+
+| 出力 | x64（ms） | ARM64（ms） | Go 割り当て（MiB/回） |
+|---|---:|---:|---:|
+| 原寸 | 13.72 → 12.87 | 50.33 → 50.13 | 30.59 → 30.07 |
+| 半分 | 13.04 → 11.81 | 49.87 → 48.74 | 38.09 → 10.56 |
+| 1/4 | 12.94 → 11.25 | 49.45 → 48.17 | 32.46 → 4.93 |
+
+さらに `BenchmarkPNGWorkingSet` で同じ入力を半分に 32 回展開し、直近 4 回の出力（計 30 MiB）を保持した。毎回新規プロセスで変更前後を交互に 5 組実行した中央値。時間にファイル読み込みや画面転送は含まない。ピークは合成入力の準備を含むプロセス全体で測った。
+
+| 機種 | 時間（ms/回） | 32 回中の GC 回数 | ピーク WS（MiB） | ピークコミット（MiB） |
+|---|---:|---:|---:|---:|
+| x64 | 13.64 → 11.50 | 17 → 4 | 175.7 → 160.1 | 243.8 → 199.3 |
+| ARM64 | 53.61 → 51.37 | 17 → 4 | 175.9 → 160.4 | 240.3 → 195.4 |
+
+測定後に 4 枚と入力を保持したまま GC を 1 回実行すると、開始直前からの Go ヒープの増分は両機の変更前後とも約 30 MiB だった。解放可能になったヒープを Windows に返す時期は Go ランタイムが決める。実際の閲覧中は、異なる寸法、先読みとの競合、ページ間の GC によって再利用率が変わる。
 
 ### 表示前の画素変換
 
@@ -461,6 +482,9 @@ go test -tags native_decode -c -o /tmp/nv-codecs.exe ./internal/imgdecode
 /tmp/nv-codecs.exe -test.run '^$' -test.bench BenchmarkWICJPEG -test.benchtime=500ms -test.count=3
 /tmp/nv-codecs.exe -test.run '^$' -test.bench BenchmarkPNGFastPath -test.benchmem -test.benchtime=10x -test.count=3
 /tmp/nv-codecs.exe -test.run '^TestPNG' -test.bench '^BenchmarkPNGDisplay$' -test.benchmem -test.benchtime=5x -test.count=5
+/tmp/nv-codecs.exe -test.run '^$' -test.bench '^BenchmarkPNGDisplay$/^(Gray|RGBA)$' -test.benchtime=10x -test.count=5
+# ピークを測る各組は別プロセスで実行する。
+/tmp/nv-codecs.exe -test.run '^$' -test.bench '^BenchmarkPNGWorkingSet$' -test.benchtime=32x
 /tmp/nv-codecs.exe -test.run '^TestJXL' -test.bench '^BenchmarkJXLDisplay$' -test.benchtime=5x -test.count=3
 # ローカルの巨大 JPEG XL がある場合のみ。ピーク値をリセットするため毎回プロセスを分ける。
 (

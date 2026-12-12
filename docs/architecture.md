@@ -473,7 +473,7 @@ With native decode enabled:
   PNG files stay on the standard decoder to avoid native setup overhead.
 - The native PNG fast path accepts 8-bit grayscale or RGB, each with or
   without alpha, when the image is non-interlaced and has no `tRNS` chunk.
-  A single IDAT can be borrowed. Multiple payloads use one joined allocation.
+  A single IDAT can be borrowed. Multiple payloads need one contiguous buffer.
   At full size, libdeflate inflates into the end of the output buffer.
   Each row is expanded at the front after the next row has finished using
   its original samples for prediction. The allocation is the larger of the
@@ -536,6 +536,14 @@ only its display buffer. The workspace during decode is still
 `(channels × width + 1) × height` bytes, so an RGBA reduction temporarily
 requires more space than full-size decoding. The pixel limit always
 checks the original canvas.
+
+The PNG decoder can reuse one buffer for joined IDAT payloads up to 8 MiB
+and one for filtered rows up to 32 MiB across both workers. Each slot holds
+a weak pointer, so idle buffers can be collected at the next GC. A worker
+removes the pointer while using the buffer. Concurrent decodes, larger
+requests and cache misses get separate storage. The compressed source
+and the returned pixels never enter these slots. These thresholds only
+govern reuse and impose no new image size limits.
 
 Both viewers set `Hint.DisplayRGBA` on foreground reads. For full-size
 native JPEG XL this lets libjxl write opaque 8-bit pixels directly to the
