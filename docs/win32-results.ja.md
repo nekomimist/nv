@@ -240,6 +240,44 @@ WS は `K32GetProcessMemoryInfo` の `PeakWorkingSetSize`、コミットは `Pea
 
 Win32 版の `-max-input-mib 256` はファイルまたは展開した 1 エントリを制限する。`-max-image-mib 1024` は JPEG XL では縮小時にも元の寸法 × 4 を検査する。この例は両方を通過する。例えば `-max-image-mib 256` でこのサイズを対象外にできる。高ビット深度、複数フレーム、書庫辞書、デコーダー内部、同時処理中の画像、GPU はこの計算に含まれない。通常版の前景デコードにはこのオプションはない。両版とも JPEG XL を先読みから外した。
 
+### 見開き候補の読み飛ばし
+
+Win32 版は先に必須のページを読み、隣の画像がペアにならないと分かった時点で画素の展開を打ち切る。元の縦横比を使うため、縮小後の丸めには影響されない。単独で見開き対象外のページは隣を開かずに済む。隣の寸法が必要な場合は、入力の読み込みと書庫の展開までは行う。GIF は先頭フレームがキャンバスより小さい場合があるため、展開してから判定する。
+
+Windows x64 の `BenchmarkSpreadCandidate` で、必須ページを 128×256（不成立）または 192×256（成立）のグレースケール PNG、候補を 2048² の JPEG または PNG にした。表示枠 1280×960、画素キャッシュと先読みを無効にした。要求から結果受け取りまでを 8 回 × 5 組測定した。最初の入力バッファ確保を含み、GPU への転送は含まない。4a421b6 にも同じベンチマークを追加した。
+
+| 候補 | 変更前 4a421b6 | 寸法で判定 0fbf71e | 入力も再利用 55d75f7 | Go B/op 変更前 → 両方適用 |
+|---|---:|---:|---:|---:|
+| JPEG 不成立 | 45.980 ms | 1.434 ms | 0.984 ms | 7,779,038 → 641,301 |
+| PNG 不成立 | 24.034 ms | 0.338 ms | 0.284 ms | 17,428,603 → 247,462 |
+| JPEG 成立 | 47.664 ms | 47.945 ms | 41.803 ms | 7,861,288 → 4,922,134 |
+| PNG 成立 | 25.549 ms | 22.275 ms | 22.840 ms | 17,510,751 → 17,322,893 |
+
+成立時は両方とも展開するため、短縮効果が大きいのは不成立時である。ARM64 の 2b158fb（5 回 × 3 組）では、JPEG 不成立 2.434 ms、成立 141.840 ms、PNG 不成立 0.485 ms、成立 69.957 ms だった。成立と不成立では必須ページも異なる。
+
+### 入力バッファと ZIP
+
+両版でワーカーごとに最大 8 MiB の入力領域を 1 個保持する。通常版では最大 8 MiB、Win32 版で先読みも使うと最大 16 MiB が画素キャッシュの予算に加わる。大きな入力はその回だけ確保する。直前と同一の書庫・ファイル識別子・サイズ・更新時刻・項目番号・項目名なら、前景処理は読み込んだ内容も再利用できる。見開きに採用しなかったページを次に開く際、ソリッド RAR の先頭まで戻らずに済む。通常ファイルは毎回読み直す。
+
+`BenchmarkImageInput` は 2 MiB の 2 件を交互に 31 回 × 5 組読む。初回確保後の定常状態で、ファイルを開く処理や書庫の差し替え確認を含む。a1c3be6 の同じ実行ファイルで毎回独立した領域を返す場合と、次の読み込みまで借りる場合を比較した。
+
+| 環境と入力 | 独立 → 再利用 | Go B/op |
+|---|---:|---:|
+| x64 通常ファイル | 0.210 → 0.085 ms | 2,099,367 → 473 |
+| x64 ZIP Store | 0.263 → 0.175 ms | 2,099,096 → 208 |
+| ARM64 通常ファイル | 0.363 → 0.183 ms | 2,098,132 → 553 |
+| ARM64 ZIP Store | 0.999 → 0.796 ms | 2,097,863 → 288 |
+
+ZIP の処理だけを比べるため、`BenchmarkZIPPayload` では開いたままの同じ項目を 31 回 × 5 組、両経路とも領域を再利用して読んだ。2 MiB の疑似乱数列と、その先頭 8 KiB を繰り返した入力を使用した。いずれも CRC 照合を含む。
+
+| 入力 | x64 標準 → libdeflate | ARM64 標準 → libdeflate |
+|---|---:|---:|
+| Store | 0.157 → 0.136 ms | 2.793 → 0.793 ms |
+| DEFLATE 乱数 | 0.846 → 0.176 ms | 4.717 → 0.954 ms |
+| DEFLATE 繰り返し | 0.290 → 0.109 ms | 3.147 → 0.501 ms |
+
+Store は出力に直接読み込む。DEFLATE は出力領域の後ろに圧縮データも置くため、初回の必要容量が増える。展開後 64 KiB 以上、合わせて 8 MiB 以内、対応するフラグと CRC のある項目に限り libdeflate を使う。その他は標準の `archive/zip` を使う。入力上限、出力長、内容の CRC、データ記述子がある場合はその CRC も検査する。上の速度はファイルキャッシュが温まった合成データの値であり、ディスクやネットワークの実効速度、画面切り替え全体の速さとは異なる。
+
 ### 同名ページと一覧作成
 
 同じ名前の画像が複数ある書庫で、別のページを表示したり、並べ替えで選択を失ったりする問題を修正した。ディレクトリや画像以外の項目も数えた 1 始まりの番号を保持する。ZIP と 7z はライブラリが持つ目次を番号で引き、名前も照合する。RAR は番号まで読み進め、戻るときだけ開き直す。番号のない名前指定は先頭からの検索になる。64 ビット環境ではパス情報が 1 件 8 バイト増える一方、目次の複製や名前から引くためのマップを省ける。
@@ -302,6 +340,8 @@ go test -tags native_decode -c -o /tmp/nv-pages.exe ./internal/viewer
 go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^$' -test.bench BenchmarkZIPDirectory -test.benchmem -test.benchtime=15x -test.count=6)
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestArchive' -test.bench BenchmarkArchiveCacheRead -test.benchmem -test.benchtime=400ms -test.count=6)
+(cd internal/collection && /tmp/nv-archives.exe -test.run '^TestNativeZIP' -test.bench '^Benchmark(ImageInput|ZIPPayload)$' -test.benchmem -test.benchtime=31x -test.count=5)
+/tmp/nv-pages.exe -test.run '^$' -test.bench '^BenchmarkSpreadCandidate$' -test.benchmem -test.benchtime=8x -test.count=5
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkPreparePixels -test.benchmem -test.benchtime=5x -test.count=3

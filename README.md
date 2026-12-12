@@ -170,6 +170,13 @@ to disable it. The current view in Direct2D, decoder scratch space and
 in-flight images use additional memory. A page larger than the cache budget
 can still be displayed.
 
+Each image worker can keep up to 8 MiB for encoded input, separate from
+the pixel cache. The regular viewer has one worker. The preview can use
+two with preloading enabled. Both viewers use libdeflate to check stored
+ZIP entries and expand DEFLATE entries when the output is at least 64 KiB
+and the working buffer fits in 8 MiB. Larger entries use the standard ZIP
+reader.
+
 In fit mode, the preview prepares the next view in the direction of travel.
 It considers JPEG, PNG and WebP files on disk and in ZIP archives, up to
 8 MiB of input and 32 MiB of full-size RGBA per page, subject to available

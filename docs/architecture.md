@@ -85,6 +85,10 @@ Shift with a navigation key changes the anchor by one page and resets that
 history. The frontend samples Shift when handling the original key message.
 The worker gets an immutable snapshot of the session's learned spread
 ratios. Both the optional decoder and the cache-hit path use the same rule.
+On a miss, `imgdecode.DecodeBytesIf` gives the worker the neighbor's source
+dimensions before allocating its output pixels. Rejection returns only the
+dimensions. The file read or archive extraction still takes place. A GIF
+needs the actual first frame because its canvas can be larger than that frame.
 Leaving book mode or marking a spread keeps the first page in reading
 order on the surface without fetching it again. Refinement and device
 recovery preserve an existing single page.
@@ -301,6 +305,26 @@ name at that position. RAR advances to the position and reopens for a
 backward read. A name-only request (number zero) scans for the first
 match. This keeps duplicate names distinct through sorting, preloading
 and caching. The Win32 session indexes its immutable list directly.
+
+Each `ArchiveCache` owns one reusable input buffer up to 8 MiB. A decoder
+using `BorrowImage` or `BorrowAhead` must consume the bytes before the next
+borrow or `CloseAll`. The cache clears its reuse key before overwriting the
+buffer, even if the read fails. An identical foreground archive request can
+reuse the last entry after checking the file version and current size limit.
+This avoids reopening a solid RAR after checking a prospective partner.
+Ordinary files are reread. `ReadImage` returns independent bytes. The regular
+viewer's `read_ms` now includes buffered file reads and archive extraction.
+When a Go decoder streams a file, its decode time includes file I/O.
+
+With `native_decode`, Linux and Windows share libdeflate for ZIP entries
+of at least 64 KiB. Stored entries read directly into the output. DEFLATE
+uses the tail of the same allocation for compressed input. The combined
+space must fit the 8 MiB cap. The reader checks the local data offset,
+the descriptor CRC when present, the exact output length and the payload
+CRC against the central directory. Unsupported flags, missing checksums,
+other methods and out-of-range sizes use `archive/zip`. A corrupt payload
+returns an error. The native path uses the same input limits as the standard
+reader.
 
 On Windows, cached ZIP, 7z and RAR handles allow delete sharing so that
 Explorer can rename or replace a book. Each worker checks the opened
