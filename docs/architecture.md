@@ -78,7 +78,8 @@ Close the session before destroying the window so the last wakeup is safe.
 To open asynchronously, create the session with an empty listing and
 call `Session.Open` on the UI thread. Launch arguments and file drops
 use the same path. One worker coalesces pending opens and checks for
-cancellation between directory or archive entries. A filesystem call,
+cancellation between directory or archive entries, or between batches
+of up to 1,024 entries when scanning for siblings. A filesystem call,
 sort or codec already running can finish. The UI installs the listing
 and initial page together. A failed listing preserves the current book.
 Requests carry an immutable listing. Replacing it advances the generation,
@@ -317,7 +318,16 @@ and mouse navigation keep working while the pointer is over a card.
   sequential reads through solid RAR/7z archives do not re-decompress
   preceding entries on every load
 
-Each collected archive page carries its one-based directory position in
+The natural sort skips the group's common prefix up to a number boundary.
+It compares runs of ASCII digits by significant length and then by value
+without parsing fixed-width integers. Padding differences break ties
+only after all other components compare equal. Both frontends match an
+opened file to its siblings by cleaned name, then check file identity
+before accepting a case variant. Sibling enumeration filters files before
+sorting. The regular viewer keeps lexical directory order in entry mode.
+
+An archive entry's `EntryPath` shares storage with the suffix of its
+display path. Each collected archive page carries its one-based position in
 `ImagePath.EntryNumber`. The position counts directories and non-image
 members too. ZIP and 7z reuse the reader's directory slice and check the
 name at that position. RAR advances to the position and reopens for a

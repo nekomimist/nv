@@ -326,6 +326,33 @@ Windows x64 で 0078ff7 と変更後を比較した。空の `chapter/00000.png`
 
 同名で寸法の異なる 2 枚を入れた ZIP も用意した。通常版で 2 枚目を選び、自然順、文字列順、書庫順を切り替えても同じ画像を再デコードせずに表示できた。
 
+### 自然順と同じフォルダの探索
+
+旧版は数字が `uint64` に収まらないと、そこで文字列順に戻っていた。例えば `2.png`、`10.png`、`111111111111111111111.png` はこの順に前後を比べると、最後の名前が先頭の名前よりも前に来る矛盾が生じた。親フォルダの名前に長い数字があるだけでも、ページ番号が文字列順になる。
+
+7172ed6 は全件共通の接頭辞を最初に一度求め、数字の途中で切らずに省く。ASCII 数字の列は先頭のゼロを除いた桁数と内容で比較する。数値が同じ場合はその先の文字や数字を比較し、最後まで同じときに元の表記順、同名のときに収録順で決める。通常のファイル名 25 万組で旧版が決めていた前後関係を照合し、矛盾した順序が生じないかファズテストも行った。
+
+c5bcabe に同じベンチマークを追加し、7172ed6 と比較した。各 8 回 × 5 組の中央値。上の 4 行は 1 万件の並べ替えと毎回の作業用スライスへのコピーを含む。末尾の行は日本語の章名とページ番号を持つ 1 万件の ZIP Store を開き、目次を読み、並べ替えて返すまで。画像のデコードを含まない。
+
+| 入力 | x64 | ARM64 |
+|---|---:|---:|
+| 短い連番 | 3.76 → 2.31 ms | 12.33 → 7.41 ms |
+| 日本語と数字を含むフォルダ | 16.52 → 2.45 ms | 58.60 → 7.58 ms |
+| 書庫名と章名を含むパス | 12.50 → 2.48 ms | 44.60 → 7.29 ms |
+| 30 桁の ID を含むフォルダ | 31.45 → 2.42 ms | 69.65 → 7.49 ms |
+| ZIP を開いて一覧を取得 | 22.63 → 7.23 ms | 137.80 → 19.19 ms |
+
+30 桁の ID の条件では、並べ替えだけで両機とも 551,164 回、約 21 MiB の割り当てがあった。変更後は上の 4 条件すべてで 0 回だった。ZIP の一時ディレクトリは両機で異なる。ARM64 のテストには毎回ランダムな英数字を含む専用の転送先を使った。旧版ではこの違いも並べ替えの時間に影響する。
+
+続いて 7172ed6 と 4cbd879 を各 15 回 × 5 組で比較した。大文字の拡張子のための文字列確保を省き、書庫内の名前には表示パスの末尾を共有した。単体画像を開く際は同じフォルダを 1,024 項目ずつ読み、対象を絞ってから一度だけ並べる。
+
+| 入力 | x64 | ARM64 | Go の割り当て回数 |
+|---|---:|---:|---:|
+| 同じフォルダの 1,000 件の `.JPG` | 1.35 → 1.18 ms | 3.48 → 2.72 ms | 5,027 → 3,017 |
+| 1 万件の `.PNG` を含む ZIP | 5.98 → 6.32 ms | 18.16 → 16.04 ms | 約 60,000 → 約 50,000 |
+
+同じフォルダの一覧では x64 の割り当て量が 496,078 → 320,421 B、ARM64 では 639,542 → 353,662 B だった。ZIP の割り当て量は両機で約 80 KB 減ったが、x64 の所要時間はわずかに増えた。どちらもローカル一時フォルダでの結果である。
+
 ### 書庫のリネームと差し替え
 
 Windows x64 の 8c05da1 で、読み込み後も保持する ZIP が使用中となり、名前変更に失敗することを確認した。Linux では移動できたが、同じサイズと更新日時の別ファイルを置くと古い内容を読んだ。Windows では ZIP・7z・RAR を移動可能な共有モードで開き、ボリュームとファイル番号も照合するようにした。Linux では `os.SameFile` で識別する。各形式のテスト用コピーで、閲覧中の名前変更と元のパスが消えたときのハンドル破棄を確認した。
@@ -381,6 +408,8 @@ go test -c -o /tmp/nv-timing.exe ./testdata/viewperf
 
 go test -tags native_decode -c -o /tmp/nv-pages.exe ./internal/viewer
 go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
+/tmp/nv-archives.exe -test.run '^TestNaturalOrder' -test.bench '^Benchmark(NaturalOrder|OpenZIP)$' -test.benchmem -test.benchtime=8x -test.count=5
+/tmp/nv-archives.exe -test.run '^TestSibling' -test.bench '^Benchmark(Siblings|OpenZIP)$' -test.benchmem -test.benchtime=15x -test.count=5
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^$' -test.bench BenchmarkZIPDirectory -test.benchmem -test.benchtime=15x -test.count=6)
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestArchive' -test.bench BenchmarkArchiveCacheRead -test.benchmem -test.benchtime=400ms -test.count=6)
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestNativeZIP' -test.bench '^Benchmark(ImageInput|ZIPPayload)$' -test.benchmem -test.benchtime=31x -test.count=5)
