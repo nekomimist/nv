@@ -3,6 +3,7 @@ package imgdecode
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"testing"
 )
 
@@ -16,11 +17,7 @@ type pngChunkSpec struct {
 }
 
 // buildTestPNG assembles a minimal PNG byte stream: signature, an IHDR
-// built from the given fields, then extraChunks in order, each chunk
-// written with a 4-byte zero CRC -- parsePNGFastPath never validates CRCs
-// (a corrupted chunk that passes eligibility simply fails libdeflate's own
-// decompression later, which is still a safe fallback), so tests don't need
-// to compute real ones.
+// built from the given fields, then extraChunks with valid chunk CRCs.
 func buildTestPNG(width, height uint32, bitDepth, colorType, interlace byte, extraChunks []pngChunkSpec) []byte {
 	var buf bytes.Buffer
 	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
@@ -48,7 +45,9 @@ func writeTestPNGChunk(buf *bytes.Buffer, typ string, data []byte) {
 	buf.Write(lenBuf[:])
 	buf.WriteString(typ)
 	buf.Write(data)
-	buf.Write([]byte{0, 0, 0, 0}) // CRC, unchecked by parsePNGFastPath
+	checksum := crc32.ChecksumIEEE(buf.Bytes()[buf.Len()-4-len(data):])
+	binary.BigEndian.PutUint32(lenBuf[:], checksum)
+	buf.Write(lenBuf[:])
 }
 
 func fakeIDAT(n int) []byte {
@@ -148,6 +147,14 @@ func TestParsePNGFastPathRejectsIneligible(t *testing.T) {
 			},
 		},
 		{
+			name: "corrupted header dimensions",
+			build: func() []byte {
+				data := buildTestPNG(4, 3, 8, 6, 0, []pngChunkSpec{{"IDAT", fakeIDAT(16)}})
+				data[16] ^= 0x10
+				return data
+			},
+		},
+		{
 			name: "not a PNG at all",
 			build: func() []byte {
 				return []byte("not a png")
@@ -243,5 +250,25 @@ func TestParsePNGFastPathEmptyIDATRejected(t *testing.T) {
 	})
 	if _, ok := parsePNGFastPath(data); ok {
 		t.Fatalf("parsePNGFastPath: ok = true, want false for an empty IDAT payload")
+	}
+}
+
+func TestParsePNGFastPathManyIDATs(t *testing.T) {
+	var chunks []pngChunkSpec
+	var want []byte
+	for i := range 1024 {
+		part := []byte{byte(i)}
+		chunks = append(chunks, pngChunkSpec{"IDAT", part}, pngChunkSpec{"IDAT", nil})
+		want = append(want, part...)
+	}
+	data := buildTestPNG(4, 3, 8, 6, 0, chunks)
+	allocs := testing.AllocsPerRun(10, func() {
+		info, ok := parsePNGFastPath(data)
+		if !ok || !bytes.Equal(info.idat, want) {
+			t.Fatal("wrong IDAT concatenation")
+		}
+	})
+	if allocs > 1 {
+		t.Errorf("got %.0f allocations, want only the joined IDAT", allocs)
 	}
 }

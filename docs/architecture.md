@@ -236,9 +236,13 @@ With native decode enabled:
   PNG files stay on the standard decoder to avoid native setup overhead.
 - The native PNG fast path accepts 8-bit grayscale or RGB, each with or
   without alpha, when the image is non-interlaced and has no `tRNS` chunk.
-  It uses libdeflate to inflate the IDAT stream and unfilters into premultiplied
-  RGBA. Indexed-color PNGs, other unsupported layouts, and fast-path failures
-  fall back to libpng on Linux or WIC on Windows.
+  A single IDAT can be borrowed. Multiple payloads use one joined allocation.
+  Libdeflate inflates into the end of the output buffer. Each row is expanded
+  at the front after the next row has finished using its original samples for
+  prediction. The allocation is the larger of the filtered data and dense
+  RGBA. Only RGBA input needs one extra byte per row. Indexed-color PNGs,
+  other unsupported layouts and fast-path failures fall back to libpng on
+  Linux or WIC on Windows.
 - WebP decodes through a shared libwebp path
   (`internal/imgdecode/native_webp.go`) on both platforms; Windows does not
   use WIC for WebP, so there is no dependency on an installed WIC WebP
