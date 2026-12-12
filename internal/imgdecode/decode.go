@@ -142,11 +142,18 @@ func DecodeFile(path string) (image.Image, error) {
 	return img, err
 }
 
+// CanStreamFile reports whether DecodeFileScaled can pass an open file
+// directly to a Go decoder. Byte-based callers can otherwise reuse an
+// input buffer for the same work.
+func (hint Hint) CanStreamFile() bool {
+	return !nativeEnabled() && hint.MaxRGBABytes <= 0
+}
+
 // DecodeFileScaled decodes an image from a filesystem path, using hint to
 // request a reduced-resolution decode where the underlying decoder supports
 // it. Callers that do not need Info can use DecodeFile instead.
 func DecodeFileScaled(path string, hint Hint) (image.Image, Info, error) {
-	if !nativeEnabled() && hint.MaxRGBABytes <= 0 {
+	if hint.CanStreamFile() {
 		f, err := os.Open(path)
 		if err != nil {
 			return nil, Info{}, err

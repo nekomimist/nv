@@ -8,6 +8,68 @@ import (
 	"testing"
 )
 
+// Alternate entries so the borrowed variant must actually read each page.
+// Use stored bytes to isolate the buffer from compression and pixel decode.
+func BenchmarkImageInput(b *testing.B) {
+	dir := b.TempDir()
+	book := filepath.Join(dir, "pages.zip")
+	f, err := os.Create(book)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	z := zip.NewWriter(f)
+	var disk, archive [2]ImagePath
+	data := make([]byte, 2<<20)
+	for i := range disk {
+		data[0] = byte(i)
+		name := fmt.Sprintf("%d.jpg", i)
+		disk[i] = ImagePath{Path: filepath.Join(dir, name)}
+		archive[i] = ImagePath{ArchivePath: book, EntryPath: name, EntryNumber: i + 1}
+		if err := os.WriteFile(disk[i].Path, data, 0600); err != nil {
+			b.Fatal(err)
+		}
+		w, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := w.Write(data); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		paths [2]ImagePath
+	}{{"file", disk}, {"ZIP", archive}} {
+		for _, mode := range []string{"owned", "borrowed"} {
+			b.Run(tc.name+"/"+mode, func(b *testing.B) {
+				cache := NewArchiveCache()
+				defer cache.CloseAll()
+				read := cache.ReadImage
+				if mode == "borrowed" {
+					read = cache.BorrowImage
+				}
+				if _, err := read(tc.paths[1], 0); err != nil {
+					b.Fatal(err)
+				}
+				i := 0
+				b.ReportAllocs()
+				b.SetBytes(int64(len(data)))
+				for b.Loop() {
+					buf, err := read(tc.paths[i], 0)
+					if err != nil || len(buf) != len(data) || buf[0] != byte(i) {
+						b.Fatalf("entry %d: %d bytes, %v", i, len(buf), err)
+					}
+					i = 1 - i
+				}
+			})
+		}
+	}
+}
+
 // Separate directory and lookup costs from decompression and pixel storage.
 func BenchmarkZIPDirectory(b *testing.B) {
 	const count = 10000

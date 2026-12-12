@@ -55,7 +55,7 @@ func DecodeAhead(archives *collection.ArchiveCache, path collection.ImagePath, h
 	}
 	hint.MaxRGBABytes = limit
 	start := time.Now()
-	data, err := archives.ReadAhead(path, inputLimit)
+	data, err := archives.BorrowAhead(path, inputLimit)
 	if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit) {
 		return Frame{}, err
 	}

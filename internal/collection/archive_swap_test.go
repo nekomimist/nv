@@ -46,6 +46,10 @@ func TestArchiveRenameAndReplace(t *testing.T) {
 		if err != nil || string(data) != want {
 			t.Fatalf("got %q, %v, want %q", data, err, want)
 		}
+		data, err = cache.BorrowImage(ImagePath{ArchivePath: book, EntryPath: "page.png"}, 3)
+		if err != nil || string(data) != want {
+			t.Fatalf("borrowed %q, %v, want %q", data, err, want)
+		}
 	}
 	check("old")
 	if err := os.Rename(book, filepath.Join(dir, "previous.zip")); err != nil {

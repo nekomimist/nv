@@ -120,7 +120,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 				}
 				sawFile = true
 
-				data, err := readHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0)
+				data, err := readHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0, nil)
 				if err != nil {
 					t.Fatalf("ReadEntry(%q): %v", entry.Name, err)
 				}
@@ -132,7 +132,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 				if err != nil {
 					t.Fatalf("openArchiveHandle (compare): %v", err)
 				}
-				want, err := compareHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0)
+				want, err := compareHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0, nil)
 				if err != nil {
 					compareHandle.Close()
 					t.Fatalf("compare ReadEntry(%q): %v", entry.Name, err)
@@ -179,11 +179,11 @@ func TestPureArchiveHandleOutOfOrder(t *testing.T) {
 			}
 			defer handle.Close()
 
-			if _, err := handle.ReadEntry(ImagePath{EntryPath: later}, 0); err != nil {
+			if _, err := handle.ReadEntry(ImagePath{EntryPath: later}, 0, nil); err != nil {
 				t.Fatalf("ReadEntry(later=%q): %v", later, err)
 			}
 
-			_, err = handle.ReadEntry(ImagePath{EntryPath: earlier}, 0)
+			_, err = handle.ReadEntry(ImagePath{EntryPath: earlier}, 0, nil)
 			if tc.expectRarErr {
 				if !errors.Is(err, errArchivePositionPassed) {
 					t.Fatalf("ReadEntry(earlier=%q) after later: got err=%v, want errArchivePositionPassed", earlier, err)
@@ -261,7 +261,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 			return nil, err
 		}
 		defer h.Close()
-		return h.ReadEntry(ImagePath{EntryPath: originalEntry}, 0)
+		return h.ReadEntry(ImagePath{EntryPath: originalEntry}, 0, nil)
 	})()
 	if err != nil {
 		t.Fatalf("reading ground truth from %s: %v", original, err)
@@ -286,7 +286,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 			return nil, err
 		}
 		defer h.Close()
-		return h.ReadEntry(ImagePath{EntryPath: replacementEntry}, 0)
+		return h.ReadEntry(ImagePath{EntryPath: replacementEntry}, 0, nil)
 	})()
 	if err != nil {
 		t.Fatalf("reading ground truth from %s: %v", replacement, err)
@@ -362,7 +362,7 @@ func TestReadSizedEntry(t *testing.T) {
 		{"error with final bytes", checksumFailure{}, 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := readSizedEntry(tc.r, tc.size)
+			data, err := readSizedEntry(tc.r, tc.size, nil)
 			if (err == nil) != tc.ok || (tc.ok && len(data) != int(tc.size)) {
 				t.Fatalf("%q: %v", data, err)
 			}
@@ -399,7 +399,7 @@ func TestDuplicateMembersKeepPhysicalNumbers(t *testing.T) {
 	defer cache.CloseAll()
 	for i, number := range []int{5, 2, 4} {
 		p := paths[i]
-		for _, read := range []func(ImagePath, int64) ([]byte, error){cache.ReadImage, cache.ReadAhead} {
+		for _, read := range []func(ImagePath, int64) ([]byte, error){cache.ReadImage, cache.BorrowImage, cache.BorrowAhead} {
 			data, err := read(p, 1)
 			if err != nil || p.EntryNumber != number || !bytes.Equal(data, []byte{byte(number)}) {
 				t.Fatalf("%+v: got %v, %v, want entry %d", p, data, err, number)
@@ -428,7 +428,7 @@ func TestNumberedArchiveReads(t *testing.T) {
 			defer cache.CloseAll()
 			defer reference.CloseAll()
 			for _, p := range append(paths, paths[0]) {
-				got, err := cache.ReadImage(p, 0)
+				got, err := cache.BorrowImage(p, 0)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -436,8 +436,82 @@ func TestNumberedArchiveReads(t *testing.T) {
 				if p.EntryNumber == 0 || err != nil || !bytes.Equal(got, want) {
 					t.Fatalf("numbered and named lookups disagree: %+v, %v", p, err)
 				}
+				if len(got) > 0 && len(got) <= maxBufferedInput {
+					before := archiveOpenCount.Load()
+					again, err := cache.BorrowImage(p, int64(len(got)))
+					if err != nil || !bytes.Equal(again, want) || archiveOpenCount.Load() != before {
+						t.Fatalf("same entry required a rewind: %+v, %v", p, err)
+					}
+				}
 			}
 		})
+	}
+}
+
+func TestBorrowedInputLifetime(t *testing.T) {
+	dir := t.TempDir()
+	book := filepath.Join(dir, "pages.zip")
+	writeStoredZIP(t, book, []byte("archive"))
+	member := ImagePath{ArchivePath: book, EntryPath: "page.png", EntryNumber: 1}
+	local := ImagePath{Path: filepath.Join(dir, "page.png")}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(local.Path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := NewArchiveCache()
+	defer c.CloseAll()
+	check := func(got []byte, err error, want string) {
+		t.Helper()
+		if err != nil || string(got) != want || cap(got) != len(got) {
+			t.Fatalf("got %q cap %d, %v, want %q", got, cap(got), err, want)
+		}
+	}
+	write("0123456789")
+	owned, err := c.ReadImage(local, 10)
+	check(owned, err, "0123456789")
+	b, err := c.BorrowImage(local, 10)
+	check(b, err, "0123456789")
+	base := &b[0]
+	b, err = c.BorrowAhead(member, 10)
+	check(b, err, "archive")
+	if &b[0] != base {
+		t.Fatal("archive did not reuse the file buffer")
+	}
+	if _, err := c.BorrowImage(member, 6); !errors.Is(err, ErrInputTooLarge) {
+		t.Fatalf("reused archive bypassed a tighter limit: %v", err)
+	}
+	write("one")
+	b, err = c.BorrowImage(local, 10)
+	check(b, err, "one")
+	if &b[0] != base || string(owned) != "0123456789" {
+		t.Fatal("borrow either copied the buffer or changed an owned result")
+	}
+	write("two")
+	b, err = c.BorrowImage(local, 10)
+	check(b, err, "two")
+	b, err = c.BorrowImage(member, 10)
+	check(b, err, "archive")
+	if &b[0] != base {
+		t.Fatal("short reads lost capacity")
+	}
+	c.CloseAll()
+	if c.input.data != nil || c.input.path != (ImagePath{}) {
+		t.Fatal("input buffer survived a cache flush")
+	}
+}
+
+func TestBorrowedInputBoundAndFailedRead(t *testing.T) {
+	var b inputBuffer
+	key := ImagePath{ArchivePath: "book.zip", EntryPath: "page.png"}
+	b.keep([]byte("old"), key, FileVersion{})
+	if _, err := readSizedEntry(checksumFailure{}, 3, b.take()); err == nil || b.path == key {
+		t.Fatal("partially overwritten input can be reused")
+	}
+	large := make([]byte, maxBufferedInput+1)
+	if got := b.keep(large, key, FileVersion{}); len(got) != len(large) || b.path == key || cap(b.data) > maxBufferedInput {
+		t.Fatal("retained oversized input")
 	}
 }
 
@@ -466,15 +540,15 @@ func TestReadAhead(t *testing.T) {
 	c := NewArchiveCache()
 	defer c.CloseAll()
 	for _, page := range []ImagePath{{Path: f}, {ArchivePath: path, EntryPath: "p.png"}} {
-		if _, err := c.ReadAhead(page, 3); err == nil {
+		if _, err := c.BorrowAhead(page, 3); err == nil {
 			t.Fatal("read an oversized input")
 		}
-		if data, err := c.ReadAhead(page, 4); err != nil || string(data) != "data" {
+		if data, err := c.BorrowAhead(page, 4); err != nil || string(data) != "data" {
 			t.Fatalf("got %q %v", data, err)
 		}
 	}
 	for _, path := range []ImagePath{{ArchivePath: path, EntryPath: "absent"}, {ArchivePath: "huge.rar"}, {ArchivePath: "huge.7z"}} {
-		if _, err := c.ReadAhead(path, 10); err == nil {
+		if _, err := c.BorrowAhead(path, 10); err == nil {
 			t.Fatal("read an invalid entry")
 		}
 	}

@@ -25,7 +25,38 @@ const maxCachedArchiveHandles = 3
 // Ownership: ArchiveCache is NOT safe for concurrent use and takes
 // no locks of its own. Each image worker owns one cache and closes it on exit.
 type ArchiveCache struct {
-	lru *simplelru.LRU[string, archiveHandle]
+	lru   *simplelru.LRU[string, archiveHandle]
+	input inputBuffer
+}
+
+// One worker can retain at most one encoded image. A rejected spread
+// partner may become the very next mandatory page. Reusing the bytes
+// avoids rewinding a solid archive just to read that entry again.
+const maxBufferedInput = 8 << 20
+
+type inputBuffer struct {
+	data    []byte
+	path    ImagePath
+	version FileVersion
+}
+
+// Invalidate the old contents before any read, including a short one.
+// A nil buffer requests independently owned bytes.
+func (b *inputBuffer) take() []byte {
+	if b == nil {
+		return nil
+	}
+	b.path = ImagePath{}
+	b.version = FileVersion{}
+	return b.data
+}
+
+func (b *inputBuffer) keep(data []byte, path ImagePath, version FileVersion) []byte {
+	if b == nil || cap(data) > maxBufferedInput {
+		return data
+	}
+	b.data, b.path, b.version = data, path, version
+	return data[:len(data):len(data)]
 }
 
 func NewArchiveCache() *ArchiveCache {
@@ -43,26 +74,32 @@ func (c *ArchiveCache) ReadEntry(archivePath, entryName string) ([]byte, error) 
 	return c.ReadImage(ImagePath{ArchivePath: archivePath, EntryPath: entryName}, 0)
 }
 
-// ReadAhead skips archives that could require a full sequential scan.
-// A ZIP entry must fit both before and after decompression.
-func (c *ArchiveCache) ReadAhead(path ImagePath, limit int64) ([]byte, error) {
+// BorrowAhead restricts BorrowImage to files and ZIP entries within
+// the limit both before and after decompression.
+func (c *ArchiveCache) BorrowAhead(path ImagePath, limit int64) ([]byte, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("invalid read-ahead limit %d", limit)
 	}
 	if path.ArchivePath != "" && !strings.EqualFold(filepath.Ext(path.ArchivePath), ".zip") {
 		return nil, errors.New("archive ineligible for read-ahead")
 	}
-	return c.readImage(path, limit, true)
+	return c.readImage(path, limit, true, &c.input)
 }
 
 // ReadImage reads the encoded image, bounding the unpacked size of a
 // single archive entry independently of the size of the entire archive.
 // Zero means no explicit limit. Each worker owns a separate cache.
 func (c *ArchiveCache) ReadImage(path ImagePath, limit int64) ([]byte, error) {
-	return c.readImage(path, limit, false)
+	return c.readImage(path, limit, false, nil)
 }
 
-func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byte, error) {
+// BorrowImage returns read-only input valid until the next borrow or
+// CloseAll on this worker. The decoder must finish before either call.
+func (c *ArchiveCache) BorrowImage(path ImagePath, limit int64) ([]byte, error) {
+	return c.readImage(path, limit, false, &c.input)
+}
+
+func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input *inputBuffer) ([]byte, error) {
 	if path.ArchivePath == "" {
 		f, err := os.Open(path.Path)
 		if err != nil {
@@ -81,7 +118,12 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byt
 			return nil, err
 		}
 		// Filesystem size comes from the open file, unlike archive metadata.
-		return readExact(f, size)
+		data, err := readExact(f, size, input.take())
+		if err != nil {
+			return nil, err
+		}
+		// Regular files are always reread into the worker's buffer.
+		return input.keep(data, ImagePath{}, FileVersion{}), nil
 	}
 	cached, err := c.handleFor(path)
 	if err != nil {
@@ -96,18 +138,33 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool) ([]byt
 		if entry == nil || entry.CompressedSize64 > uint64(limit) {
 			return nil, errors.New("entry ineligible for read-ahead")
 		}
-		return readZIPFile(entry, limit)
+		data, err := readZIPFile(entry, limit, input.take())
+		if err != nil {
+			return nil, err
+		}
+		return input.keep(data, path, cached.Version()), nil
 	}
-	data, err := cached.ReadEntry(path, limit)
+	if input != nil && input.path == path && input.version.Equal(cached.Version()) {
+		n := len(input.data)
+		if err := checkInputSize(uint64(n), limit); err != nil {
+			return nil, err
+		}
+		return input.data[:n:n], nil
+	}
+	dst := input.take()
+	data, err := cached.ReadEntry(path, limit, dst)
 	if errors.Is(err, errArchivePositionPassed) {
 		c.lru.Remove(path.ArchivePath)
 		cached, err = c.open(path.ArchivePath)
 		if err != nil {
 			return nil, err
 		}
-		data, err = cached.ReadEntry(path, limit)
+		data, err = cached.ReadEntry(path, limit, dst)
 	}
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	return input.keep(data, path, cached.Version()), nil
 }
 
 // Compare with the original handle's snapshot. A renamed book can have
@@ -141,4 +198,5 @@ func (c *ArchiveCache) open(archivePath string) (archiveHandle, error) {
 // promptly instead of waiting for GC.
 func (c *ArchiveCache) CloseAll() {
 	c.lru.Purge()
+	c.input = inputBuffer{}
 }

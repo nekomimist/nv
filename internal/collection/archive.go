@@ -39,8 +39,9 @@ type archiveHandle interface {
 	// EntryCount is zero when unknown. Entries walks the directory in order.
 	EntryCount() int
 	Entries(yield func(archiveEntry) bool)
-	// ReadEntry returns the decompressed entry. A positive limit caps its size.
-	ReadEntry(path ImagePath, limit int64) ([]byte, error)
+	// ReadEntry may reuse dst for the decompressed entry. A positive
+	// limit caps its size. Pass nil for independently owned bytes.
+	ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error)
 	Close() error
 }
 
@@ -141,15 +142,15 @@ func (h *zipArchiveHandle) entry(path ImagePath) *zip.File {
 	return member(h.files, path, func(f *zip.File) string { return f.Name })
 }
 
-func (h *zipArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error) {
+func (h *zipArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error) {
 	f := h.entry(path)
 	if f == nil {
 		return nil, h.missing(path)
 	}
-	return readZIPFile(f, limit)
+	return readZIPFile(f, limit, dst)
 }
 
-func readZIPFile(f *zip.File, limit int64) ([]byte, error) {
+func readZIPFile(f *zip.File, limit int64, dst []byte) ([]byte, error) {
 	if err := checkInputSize(f.UncompressedSize64, limit); err != nil {
 		return nil, err
 	}
@@ -158,7 +159,7 @@ func readZIPFile(f *zip.File, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer rc.Close()
-	return readSizedEntry(rc, f.UncompressedSize64)
+	return readSizedEntry(rc, f.UncompressedSize64, dst)
 }
 
 // Each sevenzip.File retains its reader and its decompressed-stream pool.
@@ -185,7 +186,7 @@ func (h *sevenZipArchiveHandle) Entries(yield func(archiveEntry) bool) {
 	}
 }
 
-func (h *sevenZipArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error) {
+func (h *sevenZipArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error) {
 	f := member(h.files, path, func(f *sevenzip.File) string { return f.Name })
 	if f == nil {
 		return nil, h.missing(path)
@@ -198,7 +199,7 @@ func (h *sevenZipArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, 
 		return nil, err
 	}
 	defer rc.Close()
-	return readSizedEntry(rc, f.UncompressedSize)
+	return readSizedEntry(rc, f.UncompressedSize, dst)
 }
 
 // A RAR cursor can advance only. For a numbered page, the current position
@@ -235,7 +236,7 @@ func (h *rarArchiveHandle) Entries(yield func(archiveEntry) bool) {
 	}
 }
 
-func (h *rarArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error) {
+func (h *rarArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error) {
 	if path.EntryNumber == 0 {
 		if h.seen[path.EntryPath] || h.pos > 0 && h.seen == nil {
 			return nil, errArchivePositionPassed
@@ -276,7 +277,7 @@ func (h *rarArchiveHandle) ReadEntry(path ImagePath, limit int64) ([]byte, error
 		if err := checkInputSize(size, limit); err != nil {
 			return nil, err
 		}
-		return readSizedEntry(h.r, size)
+		return readSizedEntry(h.r, size, dst)
 	}
 }
 
@@ -310,7 +311,7 @@ func readStream(r io.Reader, limit int64) ([]byte, error) {
 // readSizedEntry avoids ReadAll's final copy on typical images. Limit
 // speculative allocation from untrusted metadata. Oversized entries keep
 // the streaming growth behavior of the original reader.
-func readSizedEntry(r io.Reader, size uint64) ([]byte, error) {
+func readSizedEntry(r io.Reader, size uint64, dst []byte) ([]byte, error) {
 	if size > maxPreallocate {
 		if size > math.MaxInt {
 			return nil, ErrInputTooLarge
@@ -324,14 +325,18 @@ func readSizedEntry(r io.Reader, size uint64) ([]byte, error) {
 		}
 		return data, nil
 	}
-	return readExact(r, size)
+	return readExact(r, size, dst)
 }
 
-func readExact(r io.Reader, size uint64) ([]byte, error) {
+func readExact(r io.Reader, size uint64, buf []byte) ([]byte, error) {
 	if size > math.MaxInt {
 		return nil, ErrInputTooLarge
 	}
-	buf := make([]byte, int(size))
+	if size > uint64(cap(buf)) {
+		buf = make([]byte, int(size))
+	} else {
+		buf = buf[:int(size)]
+	}
 	// ReadFull can suppress an error returned alongside the final bytes.
 	// Preserve that error, and always let the archive reader validate EOF.
 	off := 0
