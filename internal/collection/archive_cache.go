@@ -52,10 +52,10 @@ func (b *inputBuffer) take() []byte {
 }
 
 func (b *inputBuffer) keep(data []byte, path ImagePath, version FileVersion) []byte {
-	if b == nil || cap(data) > maxBufferedInput {
-		return data
+	if b != nil && cap(data) <= maxBufferedInput {
+		b.data, b.path, b.version = data, path, version
 	}
-	b.data, b.path, b.version = data, path, version
+	// The spare capacity may contain compressed input or a previous page.
 	return data[:len(data):len(data)]
 }
 
@@ -138,7 +138,7 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input 
 		if entry == nil || entry.CompressedSize64 > uint64(limit) {
 			return nil, errors.New("entry ineligible for read-ahead")
 		}
-		data, err := readZIPFile(entry, limit, input.take())
+		data, err := h.readZIPFile(entry, limit, input.take())
 		if err != nil {
 			return nil, err
 		}

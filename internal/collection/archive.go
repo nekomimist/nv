@@ -147,13 +147,20 @@ func (h *zipArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([
 	if f == nil {
 		return nil, h.missing(path)
 	}
-	return readZIPFile(f, limit, dst)
+	return h.readZIPFile(f, limit, dst)
 }
 
-func readZIPFile(f *zip.File, limit int64, dst []byte) ([]byte, error) {
+func (h *zipArchiveHandle) readZIPFile(f *zip.File, limit int64, dst []byte) ([]byte, error) {
 	if err := checkInputSize(f.UncompressedSize64, limit); err != nil {
 		return nil, err
 	}
+	if data, err := h.readNativeZIP(f, dst); data != nil || err != nil {
+		return data, err
+	}
+	return readStandardZIP(f, dst)
+}
+
+func readStandardZIP(f *zip.File, dst []byte) ([]byte, error) {
 	rc, err := f.Open()
 	if err != nil {
 		return nil, err
