@@ -3,7 +3,6 @@ package viewer
 import (
 	"fmt"
 	"image"
-	"image/draw"
 	"sync"
 
 	"nv/internal/collection"
@@ -190,7 +189,7 @@ func (l *Loader) read(req *ticket, index int, decode decodeFunc) (Page, error) {
 	if err != nil || !l.active(req) {
 		return Page{}, err
 	}
-	p := page(f)
+	p := f.page()
 	l.mu.Lock()
 	if l.current == req {
 		l.cache.put(index, version, p)
@@ -228,14 +227,4 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 		}
 	}
 	return r
-}
-
-func page(f Frame) Page {
-	rgba, ok := f.Pixels.(*image.RGBA)
-	if !ok {
-		b := f.Pixels.Bounds()
-		rgba = image.NewRGBA(image.Rectangle{Max: b.Size()})
-		draw.Draw(rgba, rgba.Bounds(), f.Pixels, b.Min, draw.Src)
-	}
-	return Page{Pixels: rgba, Source: image.Pt(f.Info.SourceWidth, f.Info.SourceHeight)}
 }

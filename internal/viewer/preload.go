@@ -136,7 +136,7 @@ func (l *Loader) preloadPage(req *ticket, index, keep int, decode preloadFunc) {
 	f, err := decode(index, req.Hint, limit, wanted)
 	var p Page
 	if err == nil && f.Pixels != nil && wanted() {
-		p = page(f)
+		p = f.page()
 	}
 	l.mu.Lock()
 	if job.owner != nil && job.owner == l.current && p.Pixels != nil && p.bytes() <= limit {

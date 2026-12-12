@@ -1144,7 +1144,7 @@ func (m *DefaultImageManager) loadImage(path ImagePath, hint imgdecode.Hint) (Di
 		return nil, timings, err
 	}
 	start := time.Now()
-	img, err := m.createEbitenImageFromDecoded(frame.Pixels, path.Path, frame.Info)
+	img, err := m.createEbitenImageFromDecoded(frame.TakeImage(), path.Path, frame.Info)
 	timings.upload = time.Since(start)
 	return img, timings, err
 }

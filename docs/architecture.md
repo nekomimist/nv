@@ -78,7 +78,11 @@ Close the session before destroying the window so the last wakeup is safe.
 Each loader worker owns its archive handles. The loader coalesces pending work. A running
 codec can finish after navigation, but a superseded result cannot reach
 the surface. Native RGBA pixels pass directly to the upload callback. Other
-formats are converted on the worker. Direct2D copies pixels synchronously
+formats are converted on the worker. `Frame.TakeImage` consumes the frame
+once and converts dense NRGBA, NRGBA64 and RGBA64 in place for both frontends.
+The 16-bit path retains the original capacity, which counts towards the LRU
+budget. Strided sources retain the existing separate conversion path.
+Direct2D copies pixels synchronously
 with the supplied stride. Oversized bitmaps use overlapping views of that
 same buffer. The window keeps only Direct2D resources after upload.
 
