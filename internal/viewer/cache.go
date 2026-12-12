@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"image"
 	"slices"
 
 	"nv/internal/collection"
@@ -93,17 +94,29 @@ func (c *pageCache) preloadSpace(index, step, keep int) int64 {
 	return limit
 }
 
-func (c *pageCache) put(index int, version fileVersion, p Page) {
+// Return a compatible preview to the presenter, even when the refined
+// page itself exceeds the cache budget. Never charge or chain it twice.
+func (c *pageCache) put(index int, version fileVersion, p Page) (overview *image.RGBA) {
 	cost := p.bytes()
-	if cost > c.budget {
-		return
+	i := c.find(index)
+	if i >= 0 {
+		old := c.entries[i]
+		if old.version.Equal(version) && old.page.Source == p.Source &&
+			old.page.Pixels.Rect.Dx() < p.Pixels.Rect.Dx() && old.page.Pixels.Rect.Dy() < p.Pixels.Rect.Dy() {
+			overview = old.page.Pixels
+		}
 	}
-	if i := c.find(index); i >= 0 {
+	if cost > c.budget {
+		return overview
+	}
+	if i >= 0 {
 		c.remove(i)
 	}
 	for c.used > c.budget-cost || len(c.entries) >= maxCachedPages {
 		c.remove(0)
 	}
+	p.Overview = nil
 	c.entries = append(c.entries, cachedPage{index, version, p})
 	c.used += cost
+	return overview
 }

@@ -78,7 +78,8 @@ func (w *window) Size() image.Point {
 const recreateTarget = 0x8899000c // D2DERR_RECREATE_TARGET
 
 // CreateBitmap copies the pixels synchronously. The window owns only the resulting bitmap.
-func (w *window) Upload(slot int, src *image.RGBA) error {
+func (w *window) Upload(slot int, page viewer.Page) error {
+	src := page.Pixels
 	if src == nil {
 		return fmt.Errorf("nil bitmap for slot %d", slot)
 	}

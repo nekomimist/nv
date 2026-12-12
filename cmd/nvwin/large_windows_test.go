@@ -23,10 +23,10 @@ type timedWindow struct {
 	decoded      image.Point
 }
 
-func (w *timedWindow) Upload(slot int, pixels *image.RGBA) error {
-	w.decoded = pixels.Rect.Size()
+func (w *timedWindow) Upload(slot int, page viewer.Page) error {
+	w.decoded = page.Pixels.Rect.Size()
 	start := time.Now()
-	err := w.window.Upload(slot, pixels)
+	err := w.window.Upload(slot, page)
 	w.upload += time.Since(start)
 	return err
 }

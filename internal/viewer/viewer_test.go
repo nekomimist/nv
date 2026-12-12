@@ -266,9 +266,9 @@ func (s *testSurface) Swap() {
 	s.swaps++
 	s.slots[0], s.slots[1] = s.slots[1], s.slots[0]
 }
-func (s *testSurface) Upload(slot int, p *image.RGBA) error {
+func (s *testSurface) Upload(slot int, p Page) error {
 	s.uploads++
-	s.slots[slot] = p
+	s.slots[slot] = p.Pixels
 	return nil
 }
 func (s *testSurface) Draw(p Placement, rotation int, _, _, _ image.Point) error {

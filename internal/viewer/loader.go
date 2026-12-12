@@ -48,8 +48,11 @@ func (r Request) firstIndex(spread bool) int {
 }
 
 type Page struct {
-	Pixels   *image.RGBA
-	Source   image.Point
+	Pixels *image.RGBA
+	Source image.Point
+	// Overview optionally borrows a lower-resolution display of the same
+	// file version during refinement. The LRU never stores a chain of pages.
+	Overview *image.RGBA
 	revision uint64
 }
 
@@ -289,7 +292,7 @@ func (l *Loader) remember(req *ticket, item *cachedPage) {
 func (l *Loader) storePage(index int, version fileVersion, p *Page) {
 	l.revision++
 	p.revision = l.revision
-	l.cache.put(index, version, *p)
+	p.Overview = l.cache.put(index, version, *p)
 }
 
 func (l *Loader) load(req *ticket, decode decodeFunc) *Result {

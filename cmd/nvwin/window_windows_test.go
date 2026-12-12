@@ -41,7 +41,7 @@ func TestDirect2D(t *testing.T) {
 		src.Pix[i] = 255
 	}
 	for i := 0; i < 2; i++ {
-		if err := w.Upload(i, src); err != nil {
+		if err := w.Upload(i, viewer.Page{Pixels: src}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -54,7 +54,7 @@ func TestDirect2D(t *testing.T) {
 	w.Clear(0)
 	w.Clear(1)
 	strip := image.NewRGBA(image.Rect(0, 0, 32769, 8))
-	if err := w.Upload(0, strip); err != nil {
+	if err := w.Upload(0, viewer.Page{Pixels: strip}); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.Draw(viewer.Placement{Scale: 0.02}, 0, strip.Rect.Size(), strip.Rect.Size(), image.Point{}); err != nil {
@@ -75,7 +75,7 @@ func TestUploadValidatesPixelStorage(t *testing.T) {
 		{0, &image.RGBA{Rect: valid.Rect, Stride: 9, Pix: valid.Pix}},
 		{0, &image.RGBA{Rect: valid.Rect, Stride: -8, Pix: valid.Pix}},
 	} {
-		if err := w.Upload(tc.slot, tc.src); err == nil {
+		if err := w.Upload(tc.slot, viewer.Page{Pixels: tc.src}); err == nil {
 			t.Errorf("accepted slot %d, image %v", tc.slot, tc.src)
 		}
 	}
@@ -88,9 +88,9 @@ type testWindow struct {
 	failure  error
 }
 
-func (w *testWindow) Upload(slot int, src *image.RGBA) error {
+func (w *testWindow) Upload(slot int, page viewer.Page) error {
 	w.uploaded++
-	w.failure = w.window.Upload(slot, src)
+	w.failure = w.window.Upload(slot, page)
 	return w.failure
 }
 
@@ -179,13 +179,13 @@ func BenchmarkDirect2DUpload(b *testing.B) {
 	for i := 3; i < len(src.Pix); i += 4 {
 		src.Pix[i] = 255
 	}
-	if err := w.Upload(0, src); err != nil {
+	if err := w.Upload(0, viewer.Page{Pixels: src}); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
 	b.SetBytes(int64(len(src.Pix)))
 	for b.Loop() {
-		if err := w.Upload(0, src); err != nil {
+		if err := w.Upload(0, viewer.Page{Pixels: src}); err != nil {
 			b.Fatal(err)
 		}
 	}

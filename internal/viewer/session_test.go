@@ -83,12 +83,12 @@ type faultSurface struct {
 }
 
 func (w *faultSurface) Title(s string) { w.title = s }
-func (w *faultSurface) Upload(slot int, pixels *image.RGBA) error {
+func (w *faultSurface) Upload(slot int, page Page) error {
 	if slot == 1 && w.failRight > 0 {
 		w.failRight--
 		return ErrSurfaceLost
 	}
-	return w.testSurface.Upload(slot, pixels)
+	return w.testSurface.Upload(slot, page)
 }
 func (w *faultSurface) Draw(p Placement, r int, c, l, right image.Point) error {
 	if w.failDraw > 0 {

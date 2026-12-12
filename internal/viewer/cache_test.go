@@ -188,6 +188,42 @@ func TestCachePreloadSpace(t *testing.T) {
 	}
 }
 
+func TestOverviewDuringRefinement(t *testing.T) {
+	size := image.Pt(16, 32)
+	small := Page{Source: size, Pixels: image.NewRGBA(image.Rect(0, 0, 4, 8))}
+	full := Page{Source: size, Pixels: image.NewRGBA(image.Rectangle{Max: size})}
+	v := fileVersion{Size: 100}
+	for _, tc := range []struct {
+		name    string
+		budget  int64
+		version fileVersion
+		input   Page
+		want    *image.RGBA
+	}{
+		{"refine", full.bytes(), v, full, small.Pixels},
+		{"uncached full", small.bytes(), v, full, small.Pixels},
+		{"changed file", full.bytes(), fileVersion{Size: 200}, full, nil},
+		{"changed canvas", full.bytes(), v, Page{Pixels: full.Pixels, Source: image.Pt(17, 32)}, nil},
+		{"same resolution", full.bytes(), v, small, nil},
+		{"disabled", 0, v, full, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Loader{cache: pageCache{budget: tc.budget}}
+			prev, p := small, tc.input
+			l.storePage(0, v, &prev)
+			l.storePage(0, tc.version, &p)
+			if p.Overview != tc.want || l.cache.used > tc.budget {
+				t.Fatalf("overview %p, want %p, used %d", p.Overview, tc.want, l.cache.used)
+			}
+			for _, item := range l.cache.entries {
+				if item.page.Overview != nil {
+					t.Fatal("unaccounted overview in cache")
+				}
+			}
+		})
+	}
+}
+
 func TestCacheResolution(t *testing.T) {
 	c := pageCache{budget: 16 << 20}
 	p := Page{Pixels: image.NewRGBA(image.Rect(0, 0, 501, 751)), Source: image.Pt(1001, 1501)}

@@ -16,7 +16,7 @@ var ErrSurfaceLost = errors.New("graphics surface lost")
 
 // Surface owns the window and its textures. Wake may run on the worker;
 // every other method runs on the frontend's UI thread. Upload replaces
-// one slot and must copy or retain the pixels before returning. Swap
+// one slot and may retain the immutable pixels for later draws. Swap
 // exchanges the two slots, including their associated drawing resources.
 type Surface interface {
 	Wake()
@@ -24,7 +24,7 @@ type Surface interface {
 	Title(string)
 	Clear(slot int)
 	Swap()
-	Upload(slot int, src *image.RGBA) error
+	Upload(slot int, page Page) error
 	Draw(Placement, int, image.Point, image.Point, image.Point) error
 }
 
@@ -273,7 +273,7 @@ func (a *Session) upload(left, right Page) error {
 		if page.revision != 0 && a.slots[slot].revision == page.revision {
 			continue
 		}
-		if err := a.window.Upload(slot, page.Pixels); err != nil {
+		if err := a.window.Upload(slot, page); err != nil {
 			return err
 		}
 		b := page.Pixels.Bounds().Size()
