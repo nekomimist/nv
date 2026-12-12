@@ -54,14 +54,14 @@ func nextResult(t *testing.T, l *Loader, ready chan struct{}) *Result {
 func TestLatestRequestWins(t *testing.T) {
 	started, resume, ready := make(chan struct{}), make(chan struct{}), make(chan struct{}, 4)
 	calls := make(chan int, 4)
-	l := startLoader(func(i int, _ imgdecode.Hint) (Frame, error) {
+	l := startLoader(make([]collection.ImagePath, 5), 0, func(i int, _ imgdecode.Hint) (Frame, error) {
 		calls <- i
 		if i == 0 {
 			close(started)
 			<-resume
 		}
 		return Frame{Pixels: image.NewRGBA(image.Rect(0, 0, 1, 1))}, nil
-	}, 5, func() { ready <- struct{}{} }, func() {})
+	}, func() { ready <- struct{}{} }, func() {})
 	l.Request(Request{Index: 0, Book: true})
 	<-started
 	l.Request(Request{Index: 2})
@@ -102,7 +102,7 @@ func TestArchiveSpread(t *testing.T) {
 		t.Fatalf("%v: %v", paths, err)
 	}
 	ready := make(chan struct{}, 2)
-	l := NewLoader(paths, func() { ready <- struct{}{} })
+	l := NewLoader(paths, func() { ready <- struct{}{} }, DefaultCacheBytes)
 	defer l.Close()
 	l.Request(Request{Book: true, RTL: true})
 	r := nextResult(t, l, ready)

@@ -4,7 +4,9 @@
 package main
 
 import (
+	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,6 +25,22 @@ func main() {
 }
 
 func run(args []string) error {
+	options := viewer.DefaultOptions()
+	flags := flag.NewFlagSet("nv-win32", flag.ContinueOnError)
+	var usage strings.Builder
+	flags.SetOutput(&usage)
+	cacheMiB := flags.Int64("cache-mib", options.CacheBytes>>20, "memory for decoded pages in MiB")
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return fmt.Errorf("%s", usage.String())
+		}
+		return err
+	}
+	if *cacheMiB < 0 || *cacheMiB > math.MaxInt64>>20 {
+		return fmt.Errorf("invalid cache budget: %d MiB", *cacheMiB)
+	}
+	options.CacheBytes = *cacheMiB << 20
+	args = flags.Args()
 	var skipped error
 	paths, err := collection.Collect(args, collection.NaturalOrder, func(path string, err error) { skipped = fmt.Errorf("%s: %w", path, err) })
 	if err != nil {
@@ -51,7 +69,7 @@ func run(args []string) error {
 		return err
 	}
 	defer w.close()
-	session := viewer.NewSession(w, paths, index)
+	session := viewer.NewSessionWithOptions(w, paths, index, options)
 	defer session.Close()
 	w.run(session)
 	return nil

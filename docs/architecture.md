@@ -82,10 +82,20 @@ formats are converted on the worker. Direct2D copies pixels synchronously
 with the supplied stride. Oversized bitmaps use overlapping views of that
 same buffer. The window keeps only Direct2D resources after upload.
 
+The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
+index belongs to a fixed collection. File size and modification time identify
+the backing file or archive. F5 drops the cache and reopens archives even
+when those fields match. A higher resolution can satisfy a smaller request.
+The reverse requires another decode. The budget charges the capacity of
+the retained pixel slice, with a separate count limit for small images.
+Temporary buffers, uncached results and Direct2D resources are additional.
+
 Run `make test-pure` to exercise the portable packages. On Windows with the
 native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
 for hidden-window tests. Add `-bench BenchmarkDirect2DUpload -benchmem` to
 measure CPU-side bitmap creation, excluding GPU completion and presentation.
+`BenchmarkWindowRevisit` includes the worker handoff and EndDraw on a hidden
+window. `BenchmarkRevisit` in `internal/viewer` stops before upload.
 
 ### Direct2D downscaling
 

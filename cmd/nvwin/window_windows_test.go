@@ -126,3 +126,71 @@ func BenchmarkDirect2DUpload(b *testing.B) {
 		}
 	}
 }
+
+// Time a move through PostMessage, upload and EndDraw. A hidden window
+// exercises the driver but does not measure visible presentation or scanout.
+func BenchmarkWindowRevisit(b *testing.B) {
+	dir := b.TempDir()
+	var paths []collection.ImagePath
+	img := image.NewRGBA(image.Rect(0, 0, 2048, 2048))
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 255
+	}
+	for _, name := range []string{"first.png", "second.png"} {
+		img.Pix[0]++
+		path := filepath.Join(dir, name)
+		f, err := os.Create(path)
+		if err != nil {
+			b.Fatal(err)
+		}
+		err = png.Encode(f, img)
+		if closeErr := f.Close(); closeErr != nil {
+			b.Fatal(closeErr)
+		}
+		if err != nil {
+			b.Fatal(err)
+		}
+		paths = append(paths, collection.ImagePath{Path: path})
+	}
+	for _, tc := range []struct {
+		name       string
+		cacheBytes int64
+	}{
+		{"uncached", 0},
+		{"cached", viewer.DefaultCacheBytes},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			raw, err := openWindow(true)
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer raw.close()
+			w := &testWindow{window: raw}
+			s := viewer.NewSessionWithOptions(w, paths, 0, viewer.Options{CacheBytes: tc.cacheBytes})
+			defer s.Close()
+			wait := func() {
+				for w.uploaded == 0 {
+					if !w.dispatch(s) {
+						b.Fatal("window closed")
+					}
+					if w.failure != nil {
+						b.Fatal(w.failure)
+					}
+				}
+				w.uploaded = 0
+			}
+			wait()
+			s.Move(1)
+			wait()
+			step := -1
+			b.ReportAllocs()
+			for b.Loop() {
+				s.Move(step)
+				wait()
+				step = -step
+			}
+		})
+	}
+}

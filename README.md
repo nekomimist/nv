@@ -134,13 +134,18 @@ also lists its siblings in natural order.
 | Left drag | Pan |
 | R / F11 | Rotate clockwise / toggle fullscreen |
 | B / T | Toggle book mode / reading direction |
+| F5 | Flush cached pages and reload the current view |
 | Escape or Q | Quit |
+
+The preview keeps up to 128 MiB of decoded pixels and 32 pages by default.
+To change the budget, put `-cache-mib 64` before the paths. Use `-cache-mib 0`
+to disable it. The current view in Direct2D, decoder scratch space and
+in-flight images use additional memory. A page larger than the cache budget
+can still be displayed.
 
 This preview uses fixed controls and a separate event loop. It does not read or
 write the regular viewer's settings. Help, settings, single-instance forwarding,
-preloading, the image LRU and learned spread rules remain in the regular viewer.
-The preview keeps the current spread in Direct2D and decodes again on revisit.
-For large files, the full decoded image may still be needed in CPU memory.
+preloading and learned spread rules remain in the regular viewer.
 
 ## Requirements
 

@@ -16,6 +16,7 @@ type Request struct {
 	Index     int
 	Book, RTL bool
 	Hint      imgdecode.Hint
+	Reload    bool
 }
 
 type Page struct {
@@ -32,6 +33,8 @@ type Result struct {
 // Loader retains only the latest pending request and result. The UI is the
 // sole caller of Request, Take and Close. Wake only signals the event loop.
 type Loader struct {
+	cache   pageCache
+	paths   []collection.ImagePath
 	mu      sync.Mutex
 	current *Request
 	result  *Result
@@ -39,17 +42,17 @@ type Loader struct {
 	done    chan struct{}
 }
 
-func NewLoader(paths []collection.ImagePath, wake func()) *Loader {
-	cache := collection.NewArchiveCache()
-	return startLoader(func(index int, hint imgdecode.Hint) (Frame, error) {
-		return Decode(cache, paths[index], hint)
-	}, len(paths), wake, cache.CloseAll)
+func NewLoader(paths []collection.ImagePath, wake func(), cacheBytes int64) *Loader {
+	archives := collection.NewArchiveCache()
+	return startLoader(paths, cacheBytes, func(index int, hint imgdecode.Hint) (Frame, error) {
+		return Decode(archives, paths[index], hint)
+	}, wake, archives.CloseAll)
 }
 
 type decodeFunc func(int, imgdecode.Hint) (Frame, error)
 
-func startLoader(decode decodeFunc, count int, wake, closeCache func()) *Loader {
-	l := &Loader{pending: make(chan *Request, 1), done: make(chan struct{})}
+func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
+	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *Request, 1), done: make(chan struct{})}
 	go func() {
 		defer close(l.done)
 		defer closeCache()
@@ -57,7 +60,11 @@ func startLoader(decode decodeFunc, count int, wake, closeCache func()) *Loader 
 			if !l.active(req) {
 				continue
 			}
-			result := l.load(req, decode, count)
+			if req.Reload {
+				l.cache = pageCache{budget: l.cache.budget}
+				closeCache()
+			}
+			result := l.load(req, decode)
 			l.mu.Lock()
 			publish := l.current == req
 			if publish {
@@ -107,29 +114,51 @@ func (l *Loader) active(req *Request) bool {
 	return l.current == req
 }
 
-func (l *Loader) load(req *Request, decode decodeFunc, count int) *Result {
+func (l *Loader) read(req *Request, index int, decode decodeFunc) (Page, error) {
+	var version fileVersion
+	if l.cache.budget > 0 {
+		var err error
+		version, err = versionOf(l.paths[index])
+		if err != nil {
+			return Page{}, err
+		}
+		if p, ok := l.cache.get(index, version, req.Hint); ok {
+			return p, nil
+		}
+	}
+	f, err := decode(index, req.Hint)
+	if err != nil || !l.active(req) {
+		return Page{}, err
+	}
+	p := page(f)
+	l.cache.put(index, version, p)
+	return p, nil
+}
+
+func (l *Loader) load(req *Request, decode decodeFunc) *Result {
+	count := len(l.paths)
 	r := &Result{Request: *req}
 	if req.Index < 0 || req.Index >= count {
 		r.Err = fmt.Errorf("page %d out of range", req.Index)
 		return r
 	}
-	f, err := decode(req.Index, req.Hint)
+	first, err := l.read(req, req.Index, decode)
 	if err != nil || !l.active(req) {
 		r.Err = err
 		return r
 	}
-	r.Left = page(f)
-	if !req.Book || req.Index+1 >= count || !l.active(req) {
+	r.Left = first
+	if !req.Book || req.Index+1 >= count {
 		return r
 	}
-	next, err := decode(req.Index+1, req.Hint)
+	next, err := l.read(req, req.Index+1, decode)
 	if err != nil || !l.active(req) {
 		return r
 	}
-	a := navlogic.PageMetrics{Width: f.Info.SourceWidth, Height: f.Info.SourceHeight}
-	b := navlogic.PageMetrics{Width: next.Info.SourceWidth, Height: next.Info.SourceHeight}
+	a := navlogic.PageMetrics{Width: first.Source.X, Height: first.Source.Y}
+	b := navlogic.PageMetrics{Width: next.Source.X, Height: next.Source.Y}
 	if navlogic.ShouldUseBookMode(a, b, 1.5, nil) {
-		r.Right = page(next)
+		r.Right = next
 		if req.RTL {
 			r.Left, r.Right = r.Right, r.Left
 		}

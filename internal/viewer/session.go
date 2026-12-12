@@ -42,12 +42,22 @@ type Session struct {
 	hint               imgdecode.Hint
 }
 
+type Options struct {
+	CacheBytes int64
+}
+
+func DefaultOptions() Options { return Options{CacheBytes: DefaultCacheBytes} }
+
 func NewSession(surface Surface, paths []collection.ImagePath, index int) *Session {
+	return NewSessionWithOptions(surface, paths, index, DefaultOptions())
+}
+
+func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index int, options Options) *Session {
 	a := &Session{
 		window:   surface,
 		paths:    paths,
 		index:    index,
-		loader:   NewLoader(paths, surface.Wake),
+		loader:   NewLoader(paths, surface.Wake, options.CacheBytes),
 		previous: make(map[int]int),
 	}
 	a.request()
@@ -110,11 +120,15 @@ func (a *Session) target(size image.Point) imgdecode.Hint {
 	}
 }
 
-func (a *Session) request() {
+func (a *Session) Reload() { a.load(true) }
+
+func (a *Session) request() { a.load(false) }
+
+func (a *Session) load(reload bool) {
 	a.loading = true
 	a.window.Title("Loading…  " + a.label())
 	a.hint = a.target(a.window.Size())
-	a.loader.Request(Request{Index: a.index, Book: a.book, RTL: a.rtl, Hint: a.hint})
+	a.loader.Request(Request{Index: a.index, Book: a.book, RTL: a.rtl, Hint: a.hint, Reload: reload})
 }
 
 func (a *Session) Receive() {

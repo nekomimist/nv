@@ -116,6 +116,8 @@ func (w *window) dispatch(a *viewer.Session) bool {
 			a.Fit()
 		case '1':
 			a.ActualSize()
+		case 0x74: // F5
+			a.Reload()
 		case 'R':
 			a.Rotate()
 		case 'B':

@@ -1,0 +1,123 @@
+package viewer
+
+import (
+	"image"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"nv/internal/collection"
+	"nv/internal/imgdecode"
+)
+
+func TestCacheEvictsByCapacityAndRecency(t *testing.T) {
+	p := Page{Pixels: image.NewRGBA(image.Rect(0, 0, 2, 2)), Source: image.Pt(2, 2)}
+	version := fileVersion{size: 1}
+	c := pageCache{budget: 2 * p.bytes()}
+	c.put(0, version, p)
+	c.put(1, version, p)
+	if got, ok := c.get(0, version, imgdecode.Hint{}); !ok || got.Pixels != p.Pixels {
+		t.Fatal("missed or copied cached pixels")
+	}
+	c.put(2, version, p)
+	if c.find(1) >= 0 || c.find(0) < 0 || c.find(2) < 0 || c.used != c.budget {
+		t.Fatal("did not evict least recently used page")
+	}
+	large := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	small := large.SubImage(p.Pixels.Bounds()).(*image.RGBA)
+	c.put(3, version, Page{Pixels: small, Source: p.Source})
+	if c.find(3) >= 0 || len(c.entries) != 2 || c.used != c.budget {
+		t.Fatal("a view retaining an oversized buffer must not displace anything")
+	}
+	c.put(0, version, p)
+	if c.used != c.budget || len(c.entries) != 2 {
+		t.Fatal("replacement counted twice")
+	}
+	if _, ok := c.get(0, fileVersion{size: 2}, imgdecode.Hint{}); ok || c.used != p.bytes() {
+		t.Fatal("stale page retained")
+	}
+	if c.entries[:cap(c.entries)][len(c.entries)].page.Pixels != nil {
+		t.Fatal("removed page remains reachable through backing array")
+	}
+	c.budget = 1 << 20
+	for i := range 2 * maxCachedPages {
+		c.put(i, version, p)
+	}
+	if len(c.entries) != maxCachedPages || c.used != int64(maxCachedPages)*p.bytes() || c.find(maxCachedPages-1) >= 0 {
+		t.Fatal("count limit did not evict oldest pages")
+	}
+}
+
+func TestCacheResolution(t *testing.T) {
+	c := pageCache{budget: 16 << 20}
+	p := Page{Pixels: image.NewRGBA(image.Rect(0, 0, 501, 751)), Source: image.Pt(1001, 1501)}
+	c.put(0, fileVersion{}, p)
+	for _, tc := range []struct {
+		hint imgdecode.Hint
+		hit  bool
+	}{
+		{imgdecode.Hint{MaxWidth: 1200, MaxHeight: 750}, true},
+		{imgdecode.Hint{MaxWidth: 500}, true},
+		{imgdecode.Hint{MaxHeight: 752}, false},
+		{imgdecode.Hint{}, false},
+	} {
+		if _, ok := c.get(0, fileVersion{}, tc.hint); ok != tc.hit {
+			t.Fatalf("hint %+v got hit=%v", tc.hint, ok)
+		}
+	}
+	full := Page{Pixels: image.NewRGBA(image.Rectangle{Max: p.Source}), Source: p.Source}
+	c.put(0, fileVersion{}, full)
+	if got, ok := c.get(0, fileVersion{}, imgdecode.Hint{MaxWidth: 1}); !ok || got.Pixels != full.Pixels || c.used != full.bytes() {
+		t.Fatal("full resolution did not replace the preview")
+	}
+}
+
+func TestLoaderCacheInvalidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		budget  int64
+		archive bool
+	}{
+		{"file", DefaultCacheBytes, false},
+		{"archive", DefaultCacheBytes, true},
+		{"disabled", 0, false},
+		{"too small", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "pages")
+			write := func(content string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("initial")
+			entry := collection.ImagePath{Path: path}
+			if tc.archive {
+				entry = collection.ImagePath{Path: path + ":1.png", ArchivePath: path, EntryPath: "1.png"}
+			}
+			ready := make(chan struct{}, 1)
+			closed := 0
+			l := startLoader([]collection.ImagePath{entry}, tc.budget, func(int, imgdecode.Hint) (Frame, error) {
+				return Frame{Pixels: image.NewRGBA(image.Rect(0, 0, 1, 1)), Info: imgdecode.Info{SourceWidth: 1, SourceHeight: 1}}, nil
+			}, func() { ready <- struct{}{} }, func() { closed++ })
+			defer l.Close()
+			load := func(reload bool) *image.RGBA {
+				l.Request(Request{Reload: reload})
+				return nextResult(t, l, ready).Left.Pixels
+			}
+			first := load(false)
+			if (first == load(false)) != (tc.budget >= 4) {
+				t.Fatal("wrong hit behavior for budget")
+			}
+			write("updated contents")
+			updated := load(false)
+			if first == updated {
+				t.Fatal("used stale pixels after file changed")
+			}
+			if updated == load(true) || closed != 1 {
+				t.Fatal("explicit reload did not reset pixels and archive handles")
+			}
+		})
+	}
+}
