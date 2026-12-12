@@ -381,18 +381,21 @@ With native decode enabled:
   input and destination storage until the decoder is destroyed. After
   reading the oriented dimensions, NV checks the canvas limit and selects
   the output format. The runner uses at most 16 threads and respects
-  `GOMAXPROCS`. Linux and untagged builds use the Go decoder, including
-  its frame-area check for intermediate layers. Both paths stop at the
-  first displayed frame. A failed JPEG XL decode is final.
+  `GOMAXPROCS`. Linux can share the same adapter with the
+  `native_decode,libjxl` tags and system libjxl. Default Linux and
+  untagged builds use the Go decoder, including its frame-area check for
+  intermediate layers. Both paths stop at the first displayed frame.
+  A failed JPEG XL decode is final.
 - `internal/imgdecode/native_linux.go` and `native_windows.go` keep only
   what is genuinely platform-specific (libpng/TurboJPEG dispatch on Linux,
   WIC dispatch on Windows); `native_common.go` holds the small Go-only
   helpers (buffer allocation, `*image.RGBA` wrapping) both platforms share.
 
-Native decoders write into a caller-supplied Go buffer. Opaque 8-bit RGB
-JPEG XL images and the native JPEG, PNG and WebP paths return
-premultiplied `*image.RGBA`. Other JPEG XL images preserve grayscale,
-straight alpha and 16-bit samples for conversion at the display boundary.
+Native decoders write into a caller-supplied Go buffer. Reduced JPEG XL
+images, opaque 8-bit RGB JPEG XL images and the native JPEG, PNG and WebP
+paths return premultiplied `*image.RGBA`. Other full-size JPEG XL images
+preserve grayscale, straight alpha and 16-bit samples for conversion at
+the display boundary.
 
 This is the most explicit interface boundary in the repo.
 
@@ -407,11 +410,22 @@ full-tier refinement does not replace an already usable budget-tier image.
 ### Images are decoded at display size
 
 `imgdecode.Hint` names the box an image will be displayed in, and
-`imgdecode.Info` reports what was actually produced. JPEG (both platforms)
-and WebP (both platforms) can decode smaller; PNG and JPEG XL cannot, and
-report `Reduced: false`, which means "no higher-resolution version exists".
-JPEG XL therefore reaches the tiling stage only after a full-resolution
-decode and can have high transient memory use for very large sources.
+`imgdecode.Info` reports what was actually produced. Native JPEG and WebP
+can decode smaller on both platforms. PNG and Go decoders always return
+the full image. A reduced output retains the original dimensions for
+navigation, zoom and resolution changes.
+
+For JPEG XL sources of at least one megapixel, NV chooses the largest
+of 2, 4, 8 and 16 that still covers the requested size on both axes.
+If none fits, it requests full resolution. On reduction, libjxl still
+reconstructs source pixels, so the pixel limit uses the original canvas.
+NV consumes [partial scanlines](https://github.com/libjxl/libjxl/blob/v0.13.0/lib/include/jxl/decode.h#L1094-L1107)
+without progressive flushing. Each sample contributes once to a block,
+even when rows arrive out of order from several workers. Four 16-bit
+sums fit in one atomic 64-bit word per output pixel. NV premultiplies
+before averaging and counts only real samples at partial edges. The
+temporary sums cost eight bytes per output pixel during decoding. The
+retained RGBA buffer costs four. libjxl's own working memory is additional.
 
 The regular viewer uses `imgCacheKey{pageID, tier}`. The page ID combines
 the display path and archive entry number. Separate budget and full tiers

@@ -181,7 +181,7 @@ files. These limits do not bound total process memory.
 | Flag | Default | Applies to |
 |---|---:|---|
 | `-max-input-mib` | 256 | An image file or one extracted archive entry |
-| `-max-image-mib` | 1024 | Decoded width × height × 4, after supported JPEG or WebP reduction |
+| `-max-image-mib` | 1024 | Width × height × 4, after supported JPEG or WebP reduction. JPEG XL always uses the full canvas for this check. |
 
 This preview uses fixed controls and a separate event loop. It does not read or
 write the regular viewer's settings. Help, settings, single-instance forwarding
@@ -216,10 +216,19 @@ On Windows, both applications use the same statically linked libjxl decoder.
 There is no separate JPEG XL codec to install on the target PC. The first
 build downloads checksum-pinned sources and needs a C++17 compiler with
 thread support. Run `make windows-deps` for the target architecture before
-invoking `go` directly on an existing checkout. Other builds use the Go
-decoder from `github.com/gen2brain/jxl`. Both decoders stop at the first
-displayed frame. Very large JPEG XL files can require significant working
-memory, particularly with the Go decoder.
+invoking `go` directly on an existing checkout.
+
+Linux uses `github.com/gen2brain/jxl` by default. To use the same JPEG XL
+decoder as Windows, install the libjxl development files and a C++17
+compiler, check `pkg-config --libs libjxl libjxl_threads`, and run
+`make linux BUILD_TAGS=native_decode,libjxl`. Use the same `BUILD_TAGS`
+with `make test`. Untagged builds keep the Go decoder on both platforms.
+
+Both decoders stop at the first displayed frame. For large images, libjxl
+can deliver pixels directly to a reduced preview. Zooming in can request
+another decode. Full-size samples still have to be reconstructed, and
+very large JPEG XL files can require significant working memory,
+particularly with the Go decoder.
 
 The Makefile enables the `native_decode` build tag and CGO for every application build. JPEG and WebP use the native decoder by default. PNG uses the native decoder only for images of at least 1 megapixel, because small PNG files are often faster with Go's standard decoder. PNG tries a libdeflate-backed fast path before falling back to libpng (Linux) or WIC (Windows) for the PNG shapes it doesn't cover (16-bit, palette, interlaced, or `tRNS`-bearing). WebP decodes through libwebp on both platforms. JPEG, PNG and WebP have Go fallbacks. JPEG XL uses a single decoder per build to avoid a second large allocation after a failure. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed dependencies' licence terms.
 

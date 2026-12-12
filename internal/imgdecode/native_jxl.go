@@ -1,13 +1,15 @@
-//go:build windows && cgo && native_decode
+//go:build cgo && native_decode && (windows || (linux && libjxl))
 
 package imgdecode
 
 /*
-#cgo amd64 CXXFLAGS: -I${SRCDIR}/../../third_party/mingw/include
-#cgo arm64 CXXFLAGS: -I${SRCDIR}/../../third_party/zig-arm64/include
-#cgo amd64 LDFLAGS: -L${SRCDIR}/../../third_party/mingw/lib
-#cgo arm64 LDFLAGS: -L${SRCDIR}/../../third_party/zig-arm64/lib
-#cgo LDFLAGS: -ljxl_dec -ljxl_threads -lhwy
+#cgo linux CXXFLAGS: -std=c++17
+#cgo linux pkg-config: libjxl libjxl_threads
+#cgo windows,amd64 CXXFLAGS: -I${SRCDIR}/../../third_party/mingw/include
+#cgo windows,arm64 CXXFLAGS: -I${SRCDIR}/../../third_party/zig-arm64/include
+#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/../../third_party/mingw/lib
+#cgo windows,arm64 LDFLAGS: -L${SRCDIR}/../../third_party/zig-arm64/lib
+#cgo windows LDFLAGS: -ljxl_dec -ljxl_threads -lhwy
 #include "jxldecode.h"
 */
 import "C"

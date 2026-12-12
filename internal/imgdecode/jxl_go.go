@@ -1,4 +1,4 @@
-//go:build !windows || !cgo || !native_decode
+//go:build !cgo || !native_decode || (!windows && (!linux || !libjxl))
 
 package imgdecode
 

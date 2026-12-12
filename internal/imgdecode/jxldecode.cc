@@ -1,9 +1,11 @@
-//go:build windows && cgo && native_decode
+//go:build cgo && native_decode && (windows || (linux && libjxl))
 
 #include "jxldecode.h"
 
+#ifdef _WIN32
 #define JXL_STATIC_DEFINE
 #define JXL_THREADS_STATIC_DEFINE
+#endif
 #include <jxl/decode.h>
 #include <jxl/resizable_parallel_runner.h>
 
