@@ -7,13 +7,14 @@
 #include <d2d1_1.h>
 #include <new>
 #include <algorithm>
+#include <cmath>
 #include "window.h"
 
 constexpr UINT notify = WM_APP + 1;
 struct tile {
     ID2D1Bitmap *bitmap{};
     D2D1_RECT_F source{};
-    D2D1_RECT_F fraction{};
+    D2D1_RECT_F dest{};
     ~tile() {
         if (bitmap)
             bitmap->Release();
@@ -33,10 +34,22 @@ struct page {
         if (!count)
             return;
 
-        // Compare the projected page with the actual decoded pixels. An
-        // already reduced JPEG can be at 1:1 even when the canvas zoom is low.
+        // Map decoded pixels directly to the page, then apply the shared
+        // canvas transform. An already reduced JPEG can be at 1:1 too.
+        D2D1::Matrix3x2F original;
+        target->GetTransform(&original);
+        auto transform = D2D1::Matrix3x2F::Scale(width / decoded.width, height / decoded.height) *
+                         D2D1::Matrix3x2F::Translation(x, y) * original;
+        const float sx = width * scale / decoded.width, sy = height * scale / decoded.height;
+        if (sx == 1.f && sy == 1.f) {
+            // Odd client sizes and the vertical centering of a spread can
+            // land either page on a half pixel, smearing every texel.
+            transform._31 = std::floor(transform._31 + 0.5f);
+            transform._32 = std::floor(transform._32 + 0.5f);
+        }
+        target->SetTransform(transform);
+        const float ratio = std::min(sx, sy);
         ID2D1DeviceContext *context = nullptr;
-        const float ratio = std::min(width * scale / decoded.width, height * scale / decoded.height);
         if (ratio < 1.f)
             target->QueryInterface(IID_PPV_ARGS(&context));
 
@@ -44,19 +57,17 @@ struct page {
         // 1:1 it accentuates fine stripes. The two filters cross around 77%
         // in the one-pixel stripe test (testdata/downscale.cc).
         const auto filter = ratio < 0.77f ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
-                                         : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
+                                          : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
         for (size_t i = 0; i < count; ++i) {
             const auto &t = tiles[i];
-            const auto &r = t.fraction;
-            auto dest = D2D1::RectF(x + r.left * width, y + r.top * height, x + r.right * width,
-                                    y + r.bottom * height);
             if (context)
-                context->DrawBitmap(t.bitmap, &dest, 1.f, filter, &t.source, nullptr);
+                context->DrawBitmap(t.bitmap, &t.dest, 1.f, filter, &t.source, nullptr);
             else
-                target->DrawBitmap(t.bitmap, &dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &t.source);
+                target->DrawBitmap(t.bitmap, &t.dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &t.source);
         }
         if (context)
             context->Release();
+        target->SetTransform(original);
     }
 };
 
@@ -264,8 +275,8 @@ uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int
     page.tiles = new (std::nothrow) tile[count];
     if (!page.tiles)
         return E_OUTOFMEMORY;
-    auto props = D2D1::BitmapProperties(
-        D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    auto props =
+        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
     for (int y = 0; y < height; y += step) {
         for (int x = 0; x < width; x += step) {
             int x1 = std::min(width, x + step), y1 = std::min(height, y + step);
@@ -280,11 +291,25 @@ uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int
                 return hr;
             }
             t.source = D2D1::RectF(float(x - left), float(y - top), float(x1 - left), float(y1 - top));
-            t.fraction =
-                D2D1::RectF(float(x) / width, float(y) / height, float(x1) / width, float(y1) / height);
+            t.dest = D2D1::RectF(float(x), float(y), float(x1), float(y1));
         }
     }
     return S_OK;
+}
+
+static void draw_content(nv_window *w, ID2D1RenderTarget *t, float x, float y, float scale, int rotation,
+                         int width, int height, int leftWidth, int leftHeight, int rightWidth,
+                         int rightHeight) {
+    t->Clear(D2D1::ColorF(0x141414));
+    const bool odd = rotation % 180 != 0;
+    auto transform = D2D1::Matrix3x2F::Translation(-width / 2.f, -height / 2.f) *
+                     D2D1::Matrix3x2F::Rotation(float(rotation)) * D2D1::Matrix3x2F::Scale(scale, scale) *
+                     D2D1::Matrix3x2F::Translation(x + scale * (odd ? height : width) / 2.f,
+                                                   y + scale * (odd ? width : height) / 2.f);
+    t->SetTransform(transform);
+    w->pages[0].draw(t, 0, (height - leftHeight) / 2.f, float(leftWidth), float(leftHeight), scale);
+    w->pages[1].draw(t, float(width - rightWidth), (height - rightHeight) / 2.f, float(rightWidth),
+                     float(rightHeight), scale);
 }
 
 uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
@@ -293,17 +318,8 @@ uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int 
     if (SUCCEEDED(hr)) {
         auto t = w->target;
         t->BeginDraw();
-        t->Clear(D2D1::ColorF(0x141414));
-        const bool odd = rotation % 180 != 0;
-        auto transform = D2D1::Matrix3x2F::Translation(-width / 2.f, -height / 2.f) *
-                         D2D1::Matrix3x2F::Rotation(float(rotation)) *
-                         D2D1::Matrix3x2F::Scale(scale, scale) *
-                         D2D1::Matrix3x2F::Translation(x + scale * (odd ? height : width) / 2.f,
-                                                       y + scale * (odd ? width : height) / 2.f);
-        t->SetTransform(transform);
-        w->pages[0].draw(t, 0, (height - leftHeight) / 2.f, float(leftWidth), float(leftHeight), scale);
-        w->pages[1].draw(t, float(width - rightWidth), (height - rightHeight) / 2.f, float(rightWidth),
-                         float(rightHeight), scale);
+        draw_content(w, t, x, y, scale, rotation, width, height, leftWidth, leftHeight, rightWidth,
+                     rightHeight);
         hr = t->EndDraw();
     }
     if (hr == D2DERR_RECREATE_TARGET) {
