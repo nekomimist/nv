@@ -12,7 +12,7 @@ build (`make linux`) links libpng, libjpeg-turbo, libwebp, and libdeflate as
 
 Included in every build for JPEG XL decoding.
 
-Version: v0.2.0
+Version: v0.2.2
 
 License: BSD-3-Clause
 
@@ -72,7 +72,7 @@ rights granted to you under this License for this implementation of JPEG XL
 shall terminate as of the date such litigation is filed.
 ```
 
-Source: https://github.com/gen2brain/jxl (v0.2.0 `LICENSE` and `PATENTS`)
+Source: https://github.com/gen2brain/jxl (v0.2.2 `LICENSE` and `PATENTS`)
 
 ## libdeflate
 

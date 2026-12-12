@@ -2,6 +2,7 @@ package imgdecode
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"image"
 	"image/color"
@@ -74,6 +75,28 @@ func TestDecodeBytesJXLMatchesBoundsAndPixels(t *testing.T) {
 	}
 	if got := color.NRGBAModel.Convert(img.At(3, 4)).(color.NRGBA); got != wantPixel {
 		t.Fatalf("pixel = %+v, want %+v", got, wantPixel)
+	}
+}
+
+func TestJXLStopsAtFirstDisplayedFrame(t *testing.T) {
+	// First frame of a two-frame 8x8 black animation generated with
+	// gen2brain/jxl's layeredStream(t, 8, 2, true). The second frame
+	// is absent. A still-image reader need not read it.
+	data, err := hex.DecodeString("ff0a41040188090802010088003ba2b18661410000c410d7" +
+		"10317808ab922cac06006447394407c490030000300100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, info, err := DecodeBytesScaled(data, "page.jpg", Hint{MaxRGBABytes: 8 * 8 * 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info != (Info{Width: 8, Height: 8, SourceWidth: 8, SourceHeight: 8}) ||
+		color.RGBAModel.Convert(img.At(4, 4)) != (color.RGBA{A: 255}) {
+		t.Fatalf("unexpected first frame: %+v, pixel %v", info, img.At(4, 4))
+	}
+	if _, err := DecodeBytes(data[:len(data)-8], "short.jxl"); err == nil {
+		t.Fatal("accepted incomplete first frame")
 	}
 }
 
