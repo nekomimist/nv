@@ -16,6 +16,34 @@ import (
 	"nv/internal/imgdecode"
 )
 
+func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
+	return startWorker(paths, cacheBytes, pageWorker{decode: decode}, wake, closeCache)
+}
+
+func TestFitPage(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		page, other, viewport image.Point
+		want                  image.Point
+	}{
+		{"equal", image.Pt(1024, 1024), image.Pt(1024, 1024), image.Pt(1024, 768), image.Pt(510, 510)},
+		{"wide share", image.Pt(2049, 2049), image.Pt(1025, 1025), image.Pt(1000, 800), image.Pt(665, 665)},
+		{"narrow share", image.Pt(1025, 1025), image.Pt(2049, 2049), image.Pt(1000, 800), image.Pt(333, 333)},
+		{"shorter page", image.Pt(601, 801), image.Pt(1200, 1602), image.Pt(1000, 650), image.Pt(244, 325)},
+		{"no enlargement", image.Pt(64, 96), image.Pt(64, 96), image.Pt(1920, 1080), image.Pt(64, 96)},
+		{"minimum", image.Pt(1, 3), image.Pt(1024, 1024), image.Pt(1, 1), image.Pt(1, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := imgdecode.Hint{MaxWidth: tc.viewport.X, MaxHeight: tc.viewport.Y}
+			hint := fitPage(box, tc.page, CanvasSize(tc.page, tc.other))
+			w, h := imgdecode.ContainTarget(tc.page.X, tc.page.Y, hint)
+			if got := image.Pt(w, h); got != tc.want {
+				t.Fatalf("target %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestPlace(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

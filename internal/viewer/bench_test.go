@@ -60,7 +60,7 @@ func BenchmarkSpreadCandidate(b *testing.B) {
 }
 
 // Each 2560x3072 grayscale PNG takes 30 MiB as full-resolution RGBA
-// or 7.5 MiB with a native half-size preview.
+// or 1.875 MiB at quarter size when fitted to half of this window.
 // Read two adjacent spreads repeatedly in both directions. With preloading
 // off, the cost of re-decoding pages falls entirely inside the timing.
 func BenchmarkSpreadCache(b *testing.B) {
@@ -77,7 +77,7 @@ func BenchmarkSpreadCache(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	for _, mib := range []int64{32, 64, 96, 128} {
+	for _, mib := range []int64{8, 16, 32, 64, 96, 128} {
 		b.Run(strconv.FormatInt(mib, 10)+"MiB", func(b *testing.B) {
 			ready := make(chan struct{}, 1)
 			options := DefaultOptions()
@@ -105,6 +105,33 @@ func BenchmarkSpreadCache(b *testing.B) {
 				turn(i)
 				i = 3 - i
 			}
+		})
+	}
+}
+
+// Report both buffers that cross the upload boundary on a first encounter.
+// A 2048-square page alone needs a 1024-square JPEG/PNG decode in this
+// window. With a partner of the same size, 512-square pixels per page fit.
+func BenchmarkBookFit(b *testing.B) {
+	for _, kind := range []string{"JPEG", "PNG", "ZIP_JPEG"} {
+		b.Run(kind, func(b *testing.B) {
+			paths := benchmarkPair(b, kind)
+			ready := make(chan struct{}, 1)
+			loader := NewLoader(paths, func() { ready <- struct{}{} }, Options{})
+			defer loader.Close()
+			req := Request{Book: true, Hint: imgdecode.Hint{MaxWidth: 1024, MaxHeight: 768}}
+			var bytes int64
+			b.ReportAllocs()
+			for b.Loop() {
+				loader.Request(req)
+				<-ready
+				r := loader.Take()
+				if r == nil || r.Err != nil || r.SecondErr != nil || r.First.Pixels == nil || r.Second.Pixels == nil {
+					b.Fatalf("invalid pair: %+v", r)
+				}
+				bytes = r.First.bytes() + r.Second.bytes()
+			}
+			b.ReportMetric(float64(bytes)/(1<<20), "MiB/spread")
 		})
 	}
 }

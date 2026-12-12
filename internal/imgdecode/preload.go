@@ -7,6 +7,10 @@ import (
 	"golang.org/x/image/webp"
 )
 
+// CanReducePreview reports whether the codecs probed by PreviewDimensions
+// can decode at display size in this build.
+func CanReducePreview() bool { return nativeEnabled() }
+
 // FitsPreload checks the bytes rather than trusting the file name. Count
 // full-size RGBA even when a native codec normally honors the display hint.
 // The registered fallback may still need to decode the entire image.

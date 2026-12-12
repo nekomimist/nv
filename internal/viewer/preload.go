@@ -19,6 +19,7 @@ type preloadPlan struct {
 	owner                *ticket
 	first, step, visible int
 	pair                 bool
+	hint                 imgdecode.Hint
 }
 
 type preloadJob struct {
@@ -99,7 +100,7 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	if len(req.paths) < 2 || req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 {
 		return
 	}
-	plan := preloadPlan{owner: req, step: 1, pair: req.Book, visible: 1}
+	plan := preloadPlan{owner: req, step: 1, pair: req.Book, visible: 1, hint: req.Hint}
 	if spread {
 		plan.visible = 2
 	}
@@ -108,6 +109,14 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	if backward {
 		plan.first, plan.step = first-1, -1
 		plan.pair = req.Book && !singles[plan.first]
+	}
+	// Predict another similar spread without reading the second page
+	// ahead of the first. Foreground planning verifies the actual pair
+	// and rechecks both resolutions before accepting any cached pixels.
+	if other := plan.first + plan.step; imgdecode.CanReducePreview() && spread && plan.pair && !req.manual &&
+		other >= 0 && other < len(req.paths) &&
+		req.paths[plan.first].PreloadCandidate() && req.paths[other].PreloadCandidate() {
+		plan.hint.MaxWidth = 1 + (req.Hint.MaxWidth-1)/2
 	}
 	l.queuePlan(plan)
 }
@@ -126,7 +135,7 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode
 	if index < 0 || index >= len(req.paths) || !l.active(req) {
 		return navlogic.PageMetrics{}
 	}
-	page := pageRef{req, index}
+	page := pageRef{owner: req, index: index}
 	version, err := page.path().Version()
 	if err != nil {
 		return navlogic.PageMetrics{}
@@ -137,7 +146,7 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode
 		l.mu.Unlock()
 		return navlogic.PageMetrics{}
 	}
-	if p, hit := l.cache.get(index, version, req.Hint); hit {
+	if p, hit := l.cache.get(index, version, plan.hint); hit {
 		l.mu.Unlock()
 		return p.metrics()
 	}
@@ -155,7 +164,7 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode
 		defer l.mu.Unlock()
 		return job.owner != nil && job.owner == l.current
 	}
-	hint := req.Hint
+	hint := plan.hint
 	hint.MaxRGBABytes = limit
 	f, err := decode(page, hint, accept, wanted)
 	var p Page

@@ -26,6 +26,7 @@ type Request struct {
 	Hint   imgdecode.Hint
 	Reload bool
 	pair   pairing
+	manual bool // Hint describes one page at a fixed zoom, not a fit box.
 	// Session publishes an immutable snapshot with each request.
 	learned []float64
 }
@@ -79,6 +80,7 @@ type ticket struct {
 type pageRef struct {
 	owner *ticket
 	index int
+	input []byte // optional worker-local borrow for a preflighted spread
 }
 
 func (p pageRef) path() collection.ImagePath { return p.owner.paths[p.index] }
@@ -103,11 +105,20 @@ type Loader struct {
 
 func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
 	archives := collection.NewArchiveCache()
-	l := startLoader(paths, options.CacheBytes, func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+	decode := func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
 		hint.MaxRGBABytes = options.MaxRGBABytes
 		hint.FastJPEG = options.FastJPEG
+		if page.input != nil {
+			hint.DisplayRGBA = true
+			pix, info, err := imgdecode.DecodeBytesIf(page.input, page.path().Path, hint, accept)
+			if err != nil {
+				return Frame{}, fmt.Errorf("decoding %s: %w", page.path().Path, err)
+			}
+			return Frame{Pixels: pix, Info: info}, nil
+		}
 		return decodePage(archives, page.path(), hint, options.MaxInputBytes, accept, wanted)
-	}, wake, archives.CloseAll)
+	}
+	l := startWorker(paths, options.CacheBytes, pageWorker{decode, archives, options.MaxInputBytes}, wake, archives.CloseAll)
 	if options.Preload && options.CacheBytes > 0 {
 		l.enablePreload(options)
 	}
@@ -117,7 +128,13 @@ func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Load
 // Both workers recheck ownership after I/O and before decoding pixels.
 type decodeFunc func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error)
 
-func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFunc, wake, closeCache func()) *Loader {
+type pageWorker struct {
+	decode decodeFunc
+	inputs *collection.ArchiveCache
+	limit  int64
+}
+
+func startWorker(paths []collection.ImagePath, cacheBytes int64, worker pageWorker, wake, closeCache func()) *Loader {
 	l := &Loader{paths: paths, cache: pageCache{budget: cacheBytes}, pending: make(chan *ticket, 1)}
 	l.changed.L = &l.mu
 	l.workers.Go(func() {
@@ -133,7 +150,7 @@ func startLoader(paths []collection.ImagePath, cacheBytes int64, decode decodeFu
 				closeCache()
 				generation = req.generation
 			}
-			result := l.load(req, decode)
+			result := l.load(req, worker)
 			l.mu.Lock()
 			publish := l.current == req
 			if publish {
@@ -189,7 +206,7 @@ func (l *Loader) request(req Request, replacement []collection.ImagePath) {
 	if job := l.flight; job != nil {
 		// A turn to the predicted page can reuse the work in progress.
 		// Never wait on a different page or another resolution.
-		if !req.Reload && job.owner != nil && job.owner.Hint == req.Hint &&
+		if !req.Reload && job.owner != nil && job.owner.manual == req.manual && job.owner.Hint == req.Hint &&
 			(job.index == req.Index || job.index == req.neighbor()) {
 			job.owner = next
 		} else {
@@ -241,12 +258,13 @@ func (l *Loader) active(req *ticket) bool {
 func (l *Loader) wantsPage(req *ticket, index int) bool {
 	current := l.current
 	return current == req || (l.cache.budget > 0 && current != nil &&
-		current.generation == req.generation && current.Index == index && current.Hint == req.Hint)
+		current.generation == req.generation && current.Index == index &&
+		current.manual == req.manual && current.Hint == req.Hint)
 }
 
 // lookup borrows an immutable page or records the version to decode.
 // A prediction adopted by the current request is allowed to finish first.
-func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
+func (l *Loader) lookup(req *ticket, index int, hint imgdecode.Hint) (cachedPage, error) {
 	item := cachedPage{index: index}
 	if l.cache.budget <= 0 {
 		return item, nil
@@ -266,12 +284,12 @@ func (l *Loader) lookup(req *ticket, index int) (cachedPage, error) {
 		l.changed.Wait()
 	}
 	if l.current == req {
-		item.page, _ = l.cache.get(index, version, req.Hint)
+		item.page, _ = l.cache.get(index, version, hint)
 	}
 	return item, nil
 }
 
-func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc, accept imgdecode.SourceFilter) error {
+func (l *Loader) fill(req *ticket, item *pageLoad, decode decodeFunc, accept imgdecode.SourceFilter) error {
 	if item.page.Pixels != nil || !l.active(req) {
 		return nil
 	}
@@ -281,7 +299,7 @@ func (l *Loader) fill(req *ticket, item *cachedPage, decode decodeFunc, accept i
 		defer l.mu.Unlock()
 		return l.wantsPage(req, index)
 	}
-	f, err := decode(pageRef{req, index}, req.Hint, accept, wanted)
+	f, err := decode(pageRef{req, index, item.data}, item.hint, accept, wanted)
 	if err == nil && f.Pixels != nil && wanted() {
 		item.page = f.page()
 	}
@@ -308,20 +326,23 @@ func (l *Loader) storePage(index int, version fileVersion, p *Page) {
 	p.Overview = l.cache.put(index, version, *p)
 }
 
-func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
+func (l *Loader) load(req *ticket, worker pageWorker) *Result {
 	count := len(req.paths)
 	r := &Result{Request: req.Request}
 	if req.Index < 0 || req.Index >= count {
 		r.Err = fmt.Errorf("page %d out of range", req.Index)
 		return r
 	}
-	first, err := l.lookup(req, req.Index)
+	first, next, err := l.planPages(req, worker)
 	if err == nil {
-		err = l.fill(req, &first, decode, nil)
+		err = l.fill(req, &first, worker.decode, nil)
 	}
 	if err != nil {
 		r.Err = err
 		return r
+	}
+	if first.hint == req.Hint {
+		first.data = nil
 	}
 
 	// Borrow the partner before inserting the first page, which could
@@ -330,29 +351,38 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	neighbor := req.neighbor()
 	a := first.page.metrics()
 	wantPair := neighbor >= 0 && neighbor < count && navlogic.CanPairPage(a) && l.active(req)
-	var next cachedPage
-	if wantPair {
-		next, r.SecondErr = l.lookup(req, neighbor)
+	if wantPair && !next.checked {
+		next.cachedPage, next.err = l.lookup(req, neighbor, req.Hint)
 	}
-	l.remember(req, &first)
+	l.remember(req, &first.cachedPage)
 	r.First = first.page
+	r.SecondErr = next.err
 	if !wantPair || r.SecondErr != nil {
 		return r
 	}
 	// The codec already reads the original dimensions before allocating
 	// pixels. Ask it to stop there for an incompatible optional page.
 	if next.page.Pixels == nil {
-		r.SecondErr = l.fill(req, &next, decode, req.partnerFilter(a))
+		r.SecondErr = l.fill(req, &next, worker.decode, req.partnerFilter(a))
 	}
-	if r.SecondErr != nil || next.page.Pixels == nil {
-		return r
+	if r.SecondErr == nil && next.page.Pixels != nil {
+		l.remember(req, &next.cachedPage)
 	}
-	l.remember(req, &next)
 	// Cached or predicted pixels can arrive without passing the filter.
-	if req.canPair(a, next.page.Source.X, next.page.Source.Y) {
+	if r.SecondErr == nil && next.page.Pixels != nil && req.canPair(a, next.page.Source.X, next.page.Source.Y) {
 		r.Second = next.page
 		if req.pair == pairBackward {
 			r.First, r.Second = r.Second, r.First
+		}
+	} else if first.hint != req.Hint && !first.page.satisfies(req.Hint) && l.active(req) {
+		// A valid header cannot guarantee a decodable partner. Restore
+		// single-page detail using the primary bytes we still have.
+		first.hint, first.page = req.Hint, Page{}
+		if err := l.fill(req, &first, worker.decode, nil); err != nil {
+			r.Err = err
+		} else if first.page.Pixels != nil {
+			l.remember(req, &first.cachedPage)
+			r.First = first.page
 		}
 	}
 	return r

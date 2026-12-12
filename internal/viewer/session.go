@@ -58,8 +58,14 @@ type Session struct {
 	pair                pairing
 	singles             map[int]bool
 	learned             []float64
-	hint                imgdecode.Hint
-	residentHint        imgdecode.Hint
+	hint, residentHint  viewTarget
+}
+
+// Equal numeric dimensions can describe a whole spread, a single page
+// or a manual zoom. Only suppress a retry for the same interpretation.
+type viewTarget struct {
+	box            imgdecode.Hint
+	manual, spread bool
 }
 
 // Keep just enough information to reuse the surface's bitmap, even after
@@ -150,7 +156,8 @@ func (a *Session) showingCurrent() bool {
 
 // Keep the first page in reading order, including in an RTL spread.
 func (a *Session) keepFirst() {
-	a.loader.retain(Request{Index: a.index, Book: a.book, pair: standalone, Hint: a.residentHint, learned: a.learned})
+	a.loader.retain(Request{Index: a.index, Book: a.book, pair: standalone,
+		Hint: a.residentHint.box, manual: a.residentHint.manual, learned: a.learned})
 	if a.right.X != 0 {
 		if a.rtl {
 			a.swap()
@@ -224,20 +231,23 @@ func (a *Session) label() string {
 	return fmt.Sprintf("NV  [%d/%d]  %s", a.index+1, len(a.paths), a.paths[a.index].Path)
 }
 
-func (a *Session) target(size image.Point) imgdecode.Hint {
+func (a *Session) target(size image.Point) viewTarget {
 	size = RotatedSize(size, a.rotation)
 	if a.zoom == 0 {
 		// A minimized client must not turn an automatic fit into a
 		// full-resolution decode. Refine after the window is restored.
-		return imgdecode.Hint{MaxWidth: max(1, size.X), MaxHeight: max(1, size.Y)}
+		return viewTarget{
+			box:    imgdecode.Hint{MaxWidth: max(1, size.X), MaxHeight: max(1, size.Y)},
+			spread: a.right.X > 0,
+		}
 	}
 	if a.zoom >= 1 || a.left.X == 0 {
-		return imgdecode.Hint{}
+		return viewTarget{manual: true}
 	}
-	return imgdecode.Hint{
+	return viewTarget{manual: true, box: imgdecode.Hint{
 		MaxWidth:  int(math.Ceil(float64(max(a.left.X, a.right.X)) * a.zoom)),
 		MaxHeight: int(math.Ceil(float64(max(a.left.Y, a.right.Y)) * a.zoom)),
-	}
+	}}
 }
 
 func (a *Session) Reload() {
@@ -263,7 +273,7 @@ func (a *Session) load(kind loadKind) {
 		pair = standalone
 	}
 	req := Request{
-		Index: a.index, Book: a.book, pair: pair, Hint: hint,
+		Index: a.index, Book: a.book, pair: pair, Hint: hint.box, manual: hint.manual,
 		Reload: kind == reloadView, learned: a.learned,
 	}
 	if kind == openView {
@@ -370,6 +380,12 @@ func (a *Session) Receive() {
 		if a.rtl && right.Pixels != nil {
 			left, right = right, left
 		}
+		// The loader has resolved the optional partner. Record the
+		// actual layout before drawing can request another resolution.
+		a.residentHint = viewTarget{box: r.Hint, manual: r.manual, spread: !r.manual && right.Pixels != nil}
+		if kind != restoreView {
+			a.hint = a.residentHint
+		}
 		err = a.present(left, right)
 		if errors.Is(err, ErrSurfaceLost) && kind != restoreView {
 			// The pixels are still borrowed from the result. Recreate both
@@ -386,7 +402,6 @@ func (a *Session) Receive() {
 		}
 		return
 	}
-	a.residentHint = r.Hint
 	if a.pending == idle {
 		a.window.Title(a.label())
 		a.preload()
@@ -532,7 +547,8 @@ func (a *Session) draw() error {
 		// A zoom-out or resize made the resident preview sufficient
 		// again. Do not replace it with stale pixels or an error.
 		a.pending, a.hint = idle, a.residentHint
-		a.loader.retain(Request{Index: a.index, Book: a.book, pair: a.pair, Hint: a.hint, learned: a.learned})
+		a.loader.retain(Request{Index: a.index, Book: a.book, pair: a.pair,
+			Hint: a.hint.box, manual: a.hint.manual, learned: a.learned})
 		a.window.Title(a.label())
 		a.preload()
 	}
