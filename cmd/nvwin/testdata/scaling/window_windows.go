@@ -4,7 +4,7 @@ package scaling
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ld2d1 -ld3d11 -luser32 -lpsapi
+#cgo LDFLAGS: -ld2d1 -ld3d11 -luser32 -lshell32 -lpsapi
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include <stdint.h>
 void *measure_open(int warp);

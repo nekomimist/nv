@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ldxgi -ld2d1 -luser32
+#cgo LDFLAGS: -ldxgi -ld2d1 -luser32 -lshell32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "../../cmd/nvwin/window.h"
 int nv_gpu_usage(uint64_t *local, uint64_t *nonlocal);

@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <initguid.h>
 #include <d2d1_1.h>
 #include <new>
@@ -160,6 +161,7 @@ struct page {
 
 struct nv_window {
     HWND hwnd{};
+    HDROP drop{};
     ID2D1Factory *factory{};
     ID2D1HwndRenderTarget *target{};
     page pages[2]{};
@@ -200,11 +202,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_EXITSIZEMOVE:
     case WM_EXITMENULOOP:
         // A modal system loop may have consumed a completion notification.
+        if (w->drop)
+            PostMessageW(hwnd, notify, NV_DROP, 0);
         PostMessageW(hwnd, notify, NV_READY, 0);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_CLOSE:
         PostMessageW(hwnd, notify, NV_QUIT, 0);
+        return 0;
+    case WM_DROPFILES:
+        // Only the most recent pending drop can change the collection.
+        // Notifications carry no native pointer and can safely go stale.
+        nv_drop_finish(w);
+        w->drop = reinterpret_cast<HDROP>(wp);
+        if (!PostMessageW(hwnd, notify, NV_DROP, 0))
+            nv_drop_finish(w);
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -282,7 +294,7 @@ nv_window *nv_open(int hidden) {
     if (!w)
         return nullptr;
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &w->factory)) ||
-        !CreateWindowExW(0, wc.lpszClassName, L"NV", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        !CreateWindowExW(WS_EX_ACCEPTFILES, wc.lpszClassName, L"NV", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                          1100, 800, nullptr, nullptr, wc.hInstance, w)) {
         nv_close(w);
         return nullptr;
@@ -313,6 +325,7 @@ void nv_clear_slot(nv_window *w, int slot) {
 void nv_swap_pages(nv_window *w) { std::swap(w->pages[0], w->pages[1]); }
 
 void nv_close(nv_window *w) {
+    nv_drop_finish(w);
     nv_clear(w);
     release(w->target);
     release(w->factory);
@@ -330,6 +343,19 @@ void nv_error(const uint16_t *text) {
 }
 
 void nv_wake(nv_window *w) { PostMessageW(w->hwnd, notify, NV_READY, 0); }
+
+uint32_t nv_drop_query(nv_window *w, uint32_t index, uint16_t *text, uint32_t capacity) {
+    if (!w->drop)
+        return 0;
+    return DragQueryFileW(w->drop, index, reinterpret_cast<wchar_t *>(text), capacity);
+}
+
+void nv_drop_finish(nv_window *w) {
+    if (w->drop) {
+        DragFinish(w->drop);
+        w->drop = nullptr;
+    }
+}
 
 nv_event nv_next(nv_window *w) {
     MSG m;

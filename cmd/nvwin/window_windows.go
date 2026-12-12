@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ld2d1 -luser32
+#cgo LDFLAGS: -ld2d1 -luser32 -lshell32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "window.h"
 */
@@ -114,6 +114,30 @@ func (w *window) run(a *viewer.Session) {
 	}
 }
 
+// The shell owns the path list until DragFinish. Copy each name into Go
+// storage, reusing a single UTF-16 buffer without a MAX_PATH truncation.
+func (w *window) droppedPaths() ([]string, error) {
+	defer C.nv_drop_finish(w.ptr)
+	count := uint32(C.nv_drop_query(w.ptr, math.MaxUint32, nil, 0))
+	var buf []uint16
+	paths := make([]string, 0, count)
+	for i := range count {
+		index := C.uint32_t(i)
+		n := C.nv_drop_query(w.ptr, index, nil, 0)
+		if n == 0 || n == math.MaxUint32 {
+			return nil, fmt.Errorf("cannot read dropped path %d", i+1)
+		}
+		if len(buf) <= int(n) {
+			buf = make([]uint16, n+1)
+		}
+		if C.nv_drop_query(w.ptr, index, (*C.uint16_t)(&buf[0]), n+1) != n {
+			return nil, fmt.Errorf("incomplete dropped path %d", i+1)
+		}
+		paths = append(paths, windows.UTF16ToString(buf[:n]))
+	}
+	return paths, nil
+}
+
 // WHEEL_DELTA is 120 units per notch. Trackpads and precision wheels can
 // send fractions or several notches in a single message.
 func wheelFactor(delta int) float64 {
@@ -127,6 +151,12 @@ func (w *window) dispatch(a *viewer.Session) bool {
 		return false
 	case C.NV_READY:
 		a.Receive()
+	case C.NV_DROP:
+		if paths, err := w.droppedPaths(); err != nil {
+			w.Title("NV — " + err.Error())
+		} else {
+			a.Open(paths)
+		}
 	case C.NV_REDRAW:
 		a.Redraw()
 	case C.NV_WHEEL:

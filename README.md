@@ -133,9 +133,15 @@ for measurements, tradeoffs and reproduction steps.
 The Direct2D preview builds alongside the regular Linux and Windows applications.
 From Linux or WSL, use `make win32` for `nv-win32.exe` or
 `make win32 WINDOWS_ARCH=arm64` for `nv-win32-arm64.exe`. Open a folder,
-image, ZIP, RAR or 7z by dropping it onto the executable in Explorer, or run
-`./nv-win32.exe 'C:\Pictures\book.zip'` from PowerShell. Opening one image
-also lists its siblings in natural order.
+image, ZIP, RAR or 7z by dropping it onto the executable or an open window,
+or run `./nv-win32.exe 'C:\Pictures\book.zip'` from PowerShell. With no
+arguments the window waits for a drop. Opening one image also lists its
+siblings in natural order. Multiple inputs keep their supplied order.
+
+The preview builds the listing in the background. A new drop supersedes
+any unfinished listing. An empty or unreadable listing leaves the previous
+book open and reports the error in the title. A new book keeps the book
+mode and reading direction and resets zoom, rotation and learned ratios.
 
 | Control | Action |
 |---|---|

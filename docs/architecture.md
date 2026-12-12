@@ -63,7 +63,7 @@ The root Go package contains the Ebiten application. Its `Game` type in
 ## Event-driven frontends
 
 The default Ebiten application and the experimental Windows command share
-`collection.Collect`, `viewer.Decode`, `viewer.Place`, `navlogic` and the image
+collection enumeration, `viewer.Decode`, `viewer.Place`, `navlogic` and the image
 codecs. The existing Ebiten application retains its own event loop, navigation
 state and cache. The Win32 command has no Ebiten dependency.
 
@@ -74,6 +74,19 @@ sizes in device pixels. Only `Wake` runs on the worker. It must signal the
 event loop without waiting for the UI thread. Call `Session.Receive` there
 to consume the latest result and `Session.Redraw` on resize or exposure.
 Close the session before destroying the window so the last wakeup is safe.
+
+To open asynchronously, create the session with an empty listing and
+call `Session.Open` on the UI thread. Launch arguments and file drops
+use the same path. One worker coalesces pending opens and checks for
+cancellation between directory or archive entries. A filesystem call,
+sort or codec already running can finish. The UI installs the listing
+and initial page together. A failed listing preserves the current book.
+Requests carry an immutable listing. Replacing it advances the generation,
+flushes both workers' archive handles and invalidates old pixels, including
+when the first request for the new book is superseded before it runs.
+The workers stay alive across books. The Win32 adapter owns each pending
+`HDROP`, copies variable-length UTF-16 names into Go strings and calls
+`DragFinish` on consumption, replacement or close.
 
 In book mode a forward load starts at the requested page. A backward load
 ends immediately before the current view, including after an End jump.
@@ -109,7 +122,7 @@ decode lets it reuse a slot across book-mode changes without retaining the
 Go pixels. Reversing a spread swaps the two resources on the UI thread.
 
 The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
-index belongs to a fixed collection. File identity, size and modification
+index belongs to the current listing. File identity, size and modification
 time identify the backing file or archive. F5 drops the cache and reopens
 archives even when those fields match. A higher resolution can satisfy a smaller request.
 The reverse requires another decode. When opening a spread, the worker
@@ -189,7 +202,7 @@ GPU performance, swap chain creation or presentation.
 
 ```sh
 x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \
-  -ld2d1 -ld3d11 -luser32 -static -o /tmp/nv-resample.test.exe
+  -ld2d1 -ld3d11 -luser32 -lshell32 -static -o /tmp/nv-resample.test.exe
 /tmp/nv-resample.test.exe
 /tmp/nv-resample.test.exe --warp
 ```
