@@ -4,6 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
+#include <initguid.h>
 #include <d2d1_1.h>
 #include <new>
 #include <algorithm>
@@ -21,16 +22,75 @@ struct tile {
     }
 };
 
+template <class T> static void release(T *&p) {
+    if (p)
+        p->Release();
+    p = nullptr;
+}
+
+// Separable low-pass filter for modest reductions. Both symmetric kernels
+// preserve DC and cancel the alternating one-pixel signal. The sharper
+// one has unit gain at a four-pixel period. Direct2D's cubic sampler then
+// interpolates the filtered samples at the requested fractional positions.
+static HRESULT make_axis(ID2D1DeviceContext *context, bool horizontal, bool sharp, ID2D1Effect **axis) {
+    constexpr float mild[7] = {1, -6, 15, 44, 15, -6, 1};
+    constexpr float crisp[7] = {1, -4, 7, 24, 7, -4, 1};
+    HRESULT hr = context->CreateEffect(CLSID_D2D1ConvolveMatrix, axis);
+    if (FAILED(hr))
+        return hr;
+    auto effect = *axis;
+    hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_X, UINT32(horizontal ? 7 : 1));
+    if (SUCCEEDED(hr))
+        hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_SIZE_Y, UINT32(horizontal ? 1 : 7));
+    if (SUCCEEDED(hr))
+        hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_KERNEL_MATRIX,
+                              reinterpret_cast<const BYTE *>(sharp ? crisp : mild), sizeof(mild));
+    if (SUCCEEDED(hr))
+        hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_DIVISOR, sharp ? 32.f : 64.f);
+    if (SUCCEEDED(hr))
+        hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_BORDER_MODE, D2D1_BORDER_MODE_HARD);
+    if (SUCCEEDED(hr))
+        hr = effect->SetValue(D2D1_CONVOLVEMATRIX_PROP_CLAMP_OUTPUT, TRUE);
+    return hr;
+}
+
 struct page {
     tile *tiles{};
     size_t count{};
     D2D1_SIZE_U decoded{};
+    ID2D1Effect *filtered{};
+    bool sharp{}, unavailable{}, fast{};
+
+    bool prepare_filter(ID2D1DeviceContext *context, bool wantSharp) {
+        if (fast || unavailable)
+            return false;
+        if (filtered && sharp == wantSharp)
+            return true;
+        release(filtered);
+        ID2D1Effect *horizontal = nullptr;
+        HRESULT hr = make_axis(context, true, wantSharp, &horizontal);
+        if (SUCCEEDED(hr))
+            hr = make_axis(context, false, wantSharp, &filtered);
+        if (SUCCEEDED(hr)) {
+            horizontal->SetInput(0, tiles[0].bitmap);
+            filtered->SetInputEffect(0, horizontal);
+            sharp = wantSharp;
+        } else {
+            release(filtered);
+            unavailable = true;
+        }
+        release(horizontal);
+        return filtered != nullptr;
+    }
+
     void clear() {
+        release(filtered);
+        unavailable = false;
         delete[] tiles;
         tiles = nullptr;
         count = 0;
     }
-    void draw(ID2D1RenderTarget *target, float x, float y, float width, float height, float scale) const {
+    void draw(ID2D1RenderTarget *target, float x, float y, float width, float height, float scale) {
         if (!count)
             return;
 
@@ -53,17 +113,21 @@ struct page {
         if (ratio < 1.f)
             target->QueryInterface(IID_PPV_ARGS(&context));
 
-        // Cubic prefiltering suppresses aliasing at large reductions. Near
-        // 1:1 it accentuates fine stripes. The two filters cross around 77%
-        // in the one-pixel stripe test (testdata/downscale.cc).
-        const auto filter = ratio < 0.77f ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
-                                          : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
-        for (size_t i = 0; i < count; ++i) {
-            const auto &t = tiles[i];
-            if (context)
-                context->DrawBitmap(t.bitmap, &t.dest, 1.f, filter, &t.source, nullptr);
-            else
-                target->DrawBitmap(t.bitmap, &t.dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &t.source);
+        // A 7-tap kernel needs three neighbors. Keep the built-in path on
+        // tiled images with one-pixel gutters, and on older targets.
+        if (context && count == 1 && ratio >= 0.66f && prepare_filter(context, ratio >= 0.8f)) {
+            context->DrawImage(filtered, D2D1_INTERPOLATION_MODE_CUBIC);
+        } else {
+            const auto filter = ratio < 0.77f ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+                                              : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
+            for (size_t i = 0; i < count; ++i) {
+                const auto &t = tiles[i];
+                if (context)
+                    context->DrawBitmap(t.bitmap, &t.dest, 1.f, filter, &t.source, nullptr);
+                else
+                    target->DrawBitmap(t.bitmap, &t.dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                       &t.source);
+            }
         }
         if (context)
             context->Release();
@@ -79,12 +143,6 @@ struct nv_window {
     POINT drag{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 };
-
-template <class T> static void release(T *&p) {
-    if (p)
-        p->Release();
-    p = nullptr;
-}
 
 static void toggle_fullscreen(nv_window *w) {
     HWND hwnd = w->hwnd;
@@ -148,7 +206,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_F11) {
             if (!(lp & (1L << 30)))
                 toggle_fullscreen(w);
-        } else
+        } else if (wp != 'A' || !(lp & (1L << 30)))
             PostMessageW(hwnd, notify, NV_KEY, wp);
         return 0;
     case WM_MOUSEWHEEL:
@@ -198,6 +256,14 @@ nv_window *nv_open(int hidden) {
     if (!hidden)
         ShowWindow(w->hwnd, SW_SHOW);
     return w;
+}
+
+void nv_fast_scale(nv_window *w, int enabled) {
+    for (auto &p : w->pages) {
+        p.fast = enabled != 0;
+        if (p.fast)
+            release(p.filtered);
+    }
 }
 
 void nv_clear(nv_window *w) {
@@ -316,11 +382,23 @@ uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int 
                  int leftWidth, int leftHeight, int rightWidth, int rightHeight) {
     HRESULT hr = ensure_target(w);
     if (SUCCEEDED(hr)) {
-        auto t = w->target;
-        t->BeginDraw();
-        draw_content(w, t, x, y, scale, rotation, width, height, leftWidth, leftHeight, rightWidth,
-                     rightHeight);
-        hr = t->EndDraw();
+        auto draw = [&]() {
+            auto t = w->target;
+            t->BeginDraw();
+            draw_content(w, t, x, y, scale, rotation, width, height, leftWidth, leftHeight, rightWidth,
+                         rightHeight);
+            return t->EndDraw();
+        };
+        hr = draw();
+        // Drivers can report a deferred effect failure only at EndDraw.
+        // Retry once with the original bitmaps before giving up this view.
+        if (FAILED(hr) && hr != D2DERR_RECREATE_TARGET && (w->pages[0].filtered || w->pages[1].filtered)) {
+            for (auto &p : w->pages) {
+                release(p.filtered);
+                p.unavailable = true;
+            }
+            hr = draw();
+        }
     }
     if (hr == D2DERR_RECREATE_TARGET) {
         nv_clear(w);

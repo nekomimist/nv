@@ -134,8 +134,14 @@ also lists its siblings in natural order.
 | Left drag | Pan |
 | R / F11 | Rotate clockwise / toggle fullscreen |
 | B / T | Toggle book mode / reading direction |
+| A | Switch between normal and fast downscaling |
 | F5 | Flush cached pages and reload the current view |
 | Escape or Q | Quit |
+
+The preview suppresses fine moiré during downscaling. Press `A` to compare
+with the lighter Direct2D filters, or start with `-fast-scale`. The title
+shows `[Fast scaling]` in that mode. At 1:1 both modes align each page to
+physical pixels.
 
 The preview keeps up to 128 MiB of decoded pixels and 32 pages by default.
 To change the budget, put `-cache-mib 64` before the paths. Use `-cache-mib 0`

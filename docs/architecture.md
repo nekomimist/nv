@@ -122,15 +122,25 @@ window. `BenchmarkRevisit` in `internal/viewer` stops before upload.
 
 The preview chooses the sampling filter per page using the ratio of displayed
 pixels to decoded pixels. This accounts for JPEG and WebP decoders that already
-reduced the image. At 1:1 or above it retains linear interpolation. Below
-1:1 it uses multisample linear down to 77%, then high-quality cubic for
-stronger reductions. A target without an ID2D1DeviceContext falls back to
-linear sampling. The crossover is empirical and may vary with content.
+reduced the image. At 1:1 the translation of each page is snapped to device
+pixels after rotation and centering. At 66% to just below 100% a single
+bitmap is filtered horizontally and vertically with two Direct2D convolution
+effects before cubic interpolation. Both kernels cancel a one-pixel alternating
+signal. The sharper kernel above 80% preserves contrast at a four-pixel period.
+The effect graph is reused until the kernel or page changes.
+
+Fast mode (`A` or `-fast-scale`), tiled images and targets without the effects
+use multisample linear down to 77% and high-quality cubic below that.
+Stronger reductions always use high-quality cubic. A target without an
+ID2D1DeviceContext falls back to linear sampling. The thresholds were chosen
+using synthetic patterns. The filters increase GPU work on modest reductions.
 
 The standalone Windows test renders alternating black and white rows and
 columns into a Direct2D bitmap, reads it back and measures residual contrast.
-It also checks that the original pattern survives at 1:1. From WSL with
-Windows interop, run the following commands.
+It checks a lower-frequency signal and pixel alignment across four rotations
+of an odd-sized spread. Pass `--bench` for offscreen draw timings with a
+synchronous one-pixel readback. From WSL with Windows interop, run the following
+commands.
 
 ```sh
 x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \

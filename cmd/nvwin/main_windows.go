@@ -24,8 +24,13 @@ func main() {
 	}
 }
 
-func parseOptions(args []string) (viewer.Options, []string, error) {
-	options := viewer.DefaultOptions()
+type launchOptions struct {
+	viewer.Options
+	fastScale bool
+}
+
+func parseOptions(args []string) (launchOptions, []string, error) {
+	options := launchOptions{Options: viewer.DefaultOptions()}
 	flags := flag.NewFlagSet("nv-win32", flag.ContinueOnError)
 	var usage strings.Builder
 	flags.SetOutput(&usage)
@@ -33,6 +38,7 @@ func parseOptions(args []string) (viewer.Options, []string, error) {
 	input := flags.Int64("max-input-mib", options.MaxInputBytes>>20, "maximum file or extracted entry size in MiB")
 	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
 	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
+	flags.BoolVar(&options.fastScale, "fast-scale", false, "use the lightweight downscaling filter")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return options, nil, fmt.Errorf("%s", usage.String())
@@ -83,7 +89,8 @@ func run(args []string) error {
 		return err
 	}
 	defer w.close()
-	session := viewer.NewSessionWithOptions(w, paths, index, options)
+	w.setFastScale(options.fastScale)
+	session := viewer.NewSessionWithOptions(w, paths, index, options.Options)
 	defer session.Close()
 	w.run(session)
 	return nil

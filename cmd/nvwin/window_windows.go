@@ -20,7 +20,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-type window struct{ ptr *C.nv_window }
+type window struct {
+	ptr       *C.nv_window
+	title     string
+	fastScale bool
+}
 
 func openWindow(hidden bool) (*window, error) {
 	var hide C.int
@@ -31,7 +35,7 @@ func openWindow(hidden bool) (*window, error) {
 	if ptr == nil {
 		return nil, fmt.Errorf("cannot create Direct2D window")
 	}
-	return &window{ptr}, nil
+	return &window{ptr: ptr}, nil
 }
 
 func wide(s string) *C.uint16_t {
@@ -39,11 +43,30 @@ func wide(s string) *C.uint16_t {
 	return (*C.uint16_t)(unsafe.Pointer(p))
 }
 
-func showError(err error)        { C.nv_error(wide(err.Error())) }
-func (w *window) Title(s string) { C.nv_title(w.ptr, wide(s)) }
-func (w *window) close()         { C.nv_close(w.ptr) }
-func (w *window) Wake()          { C.nv_wake(w.ptr) }
-func (w *window) Clear()         { C.nv_clear(w.ptr) }
+func showError(err error) { C.nv_error(wide(err.Error())) }
+func (w *window) Title(s string) {
+	w.title = s
+	if w.fastScale {
+		s += "  [Fast scaling]"
+	}
+	C.nv_title(w.ptr, wide(s))
+}
+
+func (w *window) setFastScale(enabled bool) {
+	w.fastScale = enabled
+	var fast C.int
+	if enabled {
+		fast = 1
+	}
+	C.nv_fast_scale(w.ptr, fast)
+	if w.title != "" {
+		w.Title(w.title)
+	}
+}
+
+func (w *window) close() { C.nv_close(w.ptr) }
+func (w *window) Wake()  { C.nv_wake(w.ptr) }
+func (w *window) Clear() { C.nv_clear(w.ptr) }
 func (w *window) Size() image.Point {
 	var x, y C.int
 	C.nv_size(w.ptr, &x, &y)
@@ -118,6 +141,9 @@ func (w *window) dispatch(a *viewer.Session) bool {
 			a.ActualSize()
 		case 0x74: // F5
 			a.Reload()
+		case 'A':
+			w.setFastScale(!w.fastScale)
+			a.Redraw()
 		case 'R':
 			a.Rotate()
 		case 'B':

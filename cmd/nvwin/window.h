@@ -16,6 +16,7 @@ void nv_wake(nv_window *w);
 nv_event nv_next(nv_window *w);
 void nv_size(nv_window *w, int *width, int *height);
 void nv_clear(nv_window *w);
+void nv_fast_scale(nv_window *w, int enabled);
 uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int height, int stride);
 uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int width, int height,
                  int leftWidth, int leftHeight, int rightWidth, int rightHeight);
