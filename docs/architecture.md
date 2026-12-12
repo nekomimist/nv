@@ -87,6 +87,26 @@ native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
 for hidden-window tests. Add `-bench BenchmarkDirect2DUpload -benchmem` to
 measure CPU-side bitmap creation, excluding GPU completion and presentation.
 
+### Direct2D downscaling
+
+The preview chooses the sampling filter per page using the ratio of displayed
+pixels to decoded pixels. This accounts for JPEG and WebP decoders that already
+reduced the image. At 1:1 or above it retains linear interpolation. Below
+1:1 it uses multisample linear down to 77%, then high-quality cubic for
+stronger reductions. A target without an ID2D1DeviceContext falls back to
+linear sampling. The crossover is empirical and may vary with content.
+
+The standalone Windows test renders alternating black and white rows and
+columns into a Direct2D bitmap, reads it back and measures residual contrast.
+It also checks that the original pattern survives at 1:1. From WSL with
+Windows interop, run the following commands.
+
+```sh
+x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \
+  -ld2d1 -luser32 -static -o /tmp/nv-resample.test.exe
+/tmp/nv-resample.test.exe
+```
+
 ## Startup Flow
 
 The application startup path in `startup.go` is:

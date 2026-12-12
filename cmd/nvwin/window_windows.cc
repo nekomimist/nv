@@ -4,7 +4,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <windowsx.h>
-#include <d2d1.h>
+#include <d2d1_1.h>
 #include <new>
 #include <algorithm>
 #include "window.h"
@@ -23,19 +23,40 @@ struct tile {
 struct page {
     tile *tiles{};
     size_t count{};
+    D2D1_SIZE_U decoded{};
     void clear() {
         delete[] tiles;
         tiles = nullptr;
         count = 0;
     }
-    void draw(ID2D1RenderTarget *target, float x, float y, float width, float height) const {
+    void draw(ID2D1RenderTarget *target, float x, float y, float width, float height, float scale) const {
+        if (!count)
+            return;
+
+        // Compare the projected page with the actual decoded pixels. An
+        // already reduced JPEG can be at 1:1 even when the canvas zoom is low.
+        ID2D1DeviceContext *context = nullptr;
+        const float ratio = std::min(width * scale / decoded.width, height * scale / decoded.height);
+        if (ratio < 1.f)
+            target->QueryInterface(IID_PPV_ARGS(&context));
+
+        // Cubic prefiltering suppresses aliasing at large reductions. Near
+        // 1:1 it accentuates fine stripes. The two filters cross around 77%
+        // in the one-pixel stripe test (testdata/downscale.cc).
+        const auto filter = ratio < 0.77f ? D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+                                         : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
         for (size_t i = 0; i < count; ++i) {
             const auto &t = tiles[i];
             const auto &r = t.fraction;
             auto dest = D2D1::RectF(x + r.left * width, y + r.top * height, x + r.right * width,
                                     y + r.bottom * height);
-            target->DrawBitmap(t.bitmap, &dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &t.source);
+            if (context)
+                context->DrawBitmap(t.bitmap, &dest, 1.f, filter, &t.source, nullptr);
+            else
+                target->DrawBitmap(t.bitmap, &dest, 1.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, &t.source);
         }
+        if (context)
+            context->Release();
     }
 };
 
@@ -232,6 +253,7 @@ uint32_t nv_upload(nv_window *w, int slot, const uint8_t *pixels, int width, int
         return hr;
     auto &page = w->pages[slot];
     page.clear();
+    page.decoded = D2D1::SizeU(width, height);
     const int limit = int(w->target->GetMaximumBitmapSize());
     if (limit <= 2 || width <= 0 || height <= 0)
         return E_INVALIDARG;
@@ -279,9 +301,9 @@ uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int 
                          D2D1::Matrix3x2F::Translation(x + scale * (odd ? height : width) / 2.f,
                                                        y + scale * (odd ? width : height) / 2.f);
         t->SetTransform(transform);
-        w->pages[0].draw(t, 0, (height - leftHeight) / 2.f, float(leftWidth), float(leftHeight));
+        w->pages[0].draw(t, 0, (height - leftHeight) / 2.f, float(leftWidth), float(leftHeight), scale);
         w->pages[1].draw(t, float(width - rightWidth), (height - rightHeight) / 2.f, float(rightWidth),
-                         float(rightHeight));
+                         float(rightHeight), scale);
         hr = t->EndDraw();
     }
     if (hr == D2DERR_RECREATE_TARGET) {
