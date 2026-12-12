@@ -16,6 +16,18 @@ type ImagePath struct {
 	EntryPath   string // Empty for regular files, path within archive for entries
 }
 
+// PreloadCandidate avoids speculative reads of unsupported formats and
+// archives with sequential extraction. The decoder must still check the
+// signature and dimensions of the bytes it receives.
+func (p ImagePath) PreloadCandidate() bool {
+	if p.ArchivePath != "" && !strings.EqualFold(filepath.Ext(p.ArchivePath), ".zip") {
+		return false
+	}
+	ext := filepath.Ext(p.Path)
+	return strings.EqualFold(ext, ".jpg") || strings.EqualFold(ext, ".jpeg") ||
+		strings.EqualFold(ext, ".png") || strings.EqualFold(ext, ".webp")
+}
+
 func IsArchive(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {

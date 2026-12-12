@@ -336,6 +336,21 @@ current decode falls short of the aspect-preserving display target.
 Visible pages keep their textures across LRU eviction, including both
 pages of a spread when the configured cache size is one.
 
+The regular viewer enqueues the visible pages before computing a bounded
+set of nearby indices. The worker wakes on a coalesced signal and selects
+visible misses, then visible refinements, then predictions. Moving to a new
+view trims queued reads for pages that left the screen. A running codec
+call can finish. Promoting a queued prediction issues a foreground request
+with a new ID. A running prediction can instead satisfy the foreground
+request or wake the display to retry if the speculative limits are too low.
+Offscreen results do not normally trigger a redraw.
+
+Both viewers restrict speculative reads to JPEG, PNG and WebP in regular
+files and ZIP archives with at most 8 MiB of input and 32 MiB of full-size
+RGBA per image. File extensions reject ineligible candidates early and the
+decoder checks the signature and dimensions again. RAR, 7z and JPEG XL
+are loaded on demand. Speculative failures never populate an error card.
+
 Page planning reads source dimensions recorded during decode. Sorting
 reuses those dimensions and cached images. An explicit open starts a
 new collection generation so replaced files and archives are read again

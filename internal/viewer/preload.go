@@ -1,6 +1,8 @@
 package viewer
 
 import (
+	"time"
+
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
@@ -27,23 +29,40 @@ type preloadFunc func(index int, hint imgdecode.Hint, limit int64, wanted func()
 
 func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
-	inputLimit := int64(maxPreloadInput)
+	l.startPreload(func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error) {
+		hint.MaxRGBABytes = limit
+		return DecodeAhead(archives, l.paths[index], hint, options, wanted)
+	}, archives.CloseAll)
+}
+
+// DecodeAhead limits speculative work before reading and again before
+// decoding. A nil image means to leave the page for a foreground request.
+// The caller must not cache an error or a skipped prediction as a failure.
+func DecodeAhead(archives *collection.ArchiveCache, path collection.ImagePath, hint imgdecode.Hint, options Options, wanted func() bool) (Frame, error) {
+	if !path.PreloadCandidate() {
+		return Frame{}, nil
+	}
+	inputLimit, limit := int64(maxPreloadInput), int64(maxPreloadRGBA)
 	if options.MaxInputBytes > 0 {
 		inputLimit = min(inputLimit, options.MaxInputBytes)
 	}
-	l.startPreload(func(index int, hint imgdecode.Hint, limit int64, wanted func() bool) (Frame, error) {
-		path := l.paths[index]
-		if options.MaxRGBABytes > 0 {
-			limit = min(limit, options.MaxRGBABytes)
-		}
-		hint.MaxRGBABytes = limit
-		data, err := archives.ReadAhead(path, inputLimit)
-		if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit) {
-			return Frame{}, err
-		}
-		pixels, info, err := imgdecode.DecodeBytesScaled(data, path.Path, hint)
-		return Frame{Pixels: pixels, Info: info}, err
-	}, archives.CloseAll)
+	if options.MaxRGBABytes > 0 {
+		limit = min(limit, options.MaxRGBABytes)
+	}
+	if hint.MaxRGBABytes > 0 {
+		limit = min(limit, hint.MaxRGBABytes)
+	}
+	hint.MaxRGBABytes = limit
+	start := time.Now()
+	data, err := archives.ReadAhead(path, inputLimit)
+	if err != nil || !wanted() || !imgdecode.FitsPreload(data, limit) {
+		return Frame{}, err
+	}
+	f := Frame{Read: time.Since(start)}
+	start = time.Now()
+	f.Pixels, f.Info, err = imgdecode.DecodeBytesScaled(data, path.Path, hint)
+	f.Decode = time.Since(start)
+	return f, err
 }
 
 func (l *Loader) startPreload(decode preloadFunc, closeCache func()) {

@@ -264,7 +264,7 @@ Settings are automatically saved to OS-standard configuration directories:
 - `fit_height_align_left`: When `true`, FitHeight shows the image's left edge (align left) instead of center
 - `transition_frames`: Force redraw frames after fullscreen transitions (default: 0)
 - `preload_enabled`: Enable automatic image preloading (default: true)
-- `preload_count`: Number of images to preload ahead (1–16, default: 4)
+- `preload_count`: Number of nearby pages to consider for preloading (1–16, default: 4)
 - `keybindings`: Custom keyboard shortcuts for actions. Use `"KeyA"`, `"Space"`, `"Shift+KeyB"` format
 - `mousebindings`: Custom mouse bindings. Use `"LeftClick"`, `"WheelUp"`, `"Ctrl+MiddleClick"`
 - `mouse_settings`: Mouse behavior (drag-to-pan, sensitivity, thresholds)
@@ -272,6 +272,11 @@ Settings are automatically saved to OS-standard configuration directories:
   - `drag_sensitivity`: Drag movement sensitivity multiplier (default: 1.0)
   - `drag_threshold`: Minimum pixel movement to start drag (default: 5)
   - `drag_pan_inverted`: Invert drag pan direction (default: false). `false` = mouse/trackball、`true` = natural scrolling
+
+The regular viewer preloads JPEG, PNG and WebP files from disk and ZIP
+archives, up to 8 MiB of input and 32 MiB of full-size RGBA per page.
+Other pages load on demand. In particular, a large JPEG XL image may need
+several GiB during decoding even when its final pixel buffer is smaller.
 
 Notes:
 - Default config location can be overridden with `-c <path>`.
