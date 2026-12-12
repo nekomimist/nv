@@ -147,8 +147,9 @@ Neither worker holds the shared lock across file reads, codecs or UI callbacks.
 
 The preview checks the encoded length of ordinary files and the unpacked
 length of ZIP, 7z and RAR entries before allocating. Unknown-size entries
-use a bounded stream. The decode limit applies to the actual resolution
-in RGBA bytes. Registered decoders must pass a full-size header check before
+use a bounded stream. The decode limit uses the reduced resolution for
+native JPEG and WebP and the full canvas for PNG and JPEG XL. Registered
+decoders must pass a full-size header check before
 fallback. These checks do not account for codec scratch space, high bit
 depth intermediates, archive dictionaries, multiple frames or the GPU.
 The regular viewer keeps its existing per-file size policy.
@@ -160,7 +161,7 @@ measure CPU-side bitmap creation, excluding GPU completion and presentation.
 `BenchmarkWindowRevisit` includes the worker handoff and EndDraw on a hidden
 window. `BenchmarkRevisit` and `BenchmarkSpreadCache` in `internal/viewer`
 stop before upload. The latter varies the cache budget across two spreads
-with 30 MiB of RGBA per page.
+with 30 MiB of full-resolution RGBA per page or 7.5 MiB per native preview.
 
 `testdata/viewperf` measures both applications on an interactive Windows
 desktop. Pass the two EXEs via `-regular` and `-preview`. The test copies
@@ -173,7 +174,7 @@ dispatch, composition and sampling. It does not measure display scanout.
 ### Direct2D downscaling
 
 The preview chooses the sampling filter per page using the ratio of displayed
-pixels to decoded pixels. This accounts for JPEG and WebP decoders that already
+pixels to decoded pixels. This accounts for decoders that already
 reduced the image. At 1:1 the translation of each page is snapped to device
 pixels after rotation and centering. At 61% to just below 100% a single
 bitmap is filtered horizontally and vertically with two Direct2D convolution
@@ -415,12 +416,16 @@ With native decode enabled:
 - The native PNG fast path accepts 8-bit grayscale or RGB, each with or
   without alpha, when the image is non-interlaced and has no `tRNS` chunk.
   A single IDAT can be borrowed. Multiple payloads use one joined allocation.
-  Libdeflate inflates into the end of the output buffer. Each row is expanded
-  at the front after the next row has finished using its original samples for
-  prediction. The allocation is the larger of the filtered data and dense
-  RGBA. Only RGBA input needs one extra byte per row. Indexed-color PNGs,
-  other unsupported layouts and fast-path failures fall back to libpng on
-  Linux or WIC on Windows.
+  At full size, libdeflate inflates into the end of the output buffer.
+  Each row is expanded at the front after the next row has finished using
+  its original samples for prediction. The allocation is the larger of the
+  filtered data and dense RGBA. Only RGBA input needs one extra byte per row.
+  With a smaller display target, the decoder keeps the original filtered rows
+  in a separate workspace and writes only the reduced RGBA output. Indexed
+  PNGs, other unsupported layouts and fast-path failures fall back to libpng
+  on Linux or WIC on Windows. Filter reversal specializes by channel count.
+  SSE2 and NEON routines process complete groups of pixels. Scalar code
+  covers partial groups and platforms without these instructions.
 - WebP decodes through a shared libwebp path
   (`internal/imgdecode/native_webp.go`) on both platforms; Windows does not
   use WIC for WebP, so there is no dependency on an installed WIC WebP
@@ -460,14 +465,22 @@ full-tier refinement does not replace an already usable budget-tier image.
 
 `imgdecode.Hint` names the box an image will be displayed in, and
 `imgdecode.Info` reports what was actually produced. Native JPEG and WebP
-can decode smaller on both platforms. PNG and Go decoders always return
-the full image. A reduced output retains the original dimensions for
-navigation, zoom and resolution changes.
+can decode smaller on both platforms. Registered Go decoders and the PNG
+fallbacks return the full image. A reduced output retains the original
+dimensions for navigation, zoom and resolution changes.
 
-For JPEG XL sources of at least one megapixel, NV chooses the largest
-of 2, 4, 8 and 16 that still covers the requested size on both axes.
-If none fits, it requests full resolution. On reduction, libjxl still
-reconstructs source pixels, so the pixel limit uses the original canvas.
+For native PNG and JPEG XL sources of at least one megapixel, NV chooses
+the largest of 2, 4, 8 and 16 that covers the requested size on both axes.
+If none fits, it requests full resolution. For PNG, NV averages each
+block of premultiplied samples as soon as all its rows are unfiltered.
+Partial blocks use their actual pixel counts. A reduced page retains
+only its display buffer. The workspace during decode is still
+`(channels × width + 1) × height` bytes, so an RGBA reduction temporarily
+requires more space than full-size decoding. The pixel limit always
+checks the original canvas.
+
+On reduction, libjxl still reconstructs source pixels, so the pixel
+limit uses the original canvas.
 NV consumes [partial scanlines](https://github.com/libjxl/libjxl/blob/v0.13.0/lib/include/jxl/decode.h#L1094-L1107)
 without progressive flushing. Each sample contributes once to a block,
 even when rows arrive out of order from several workers. Four 16-bit

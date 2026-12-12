@@ -196,7 +196,7 @@ files. These limits do not bound total process memory.
 | Flag | Default | Applies to |
 |---|---:|---|
 | `-max-input-mib` | 256 | An image file or one extracted archive entry |
-| `-max-image-mib` | 1024 | Width × height × 4, after supported JPEG or WebP reduction. JPEG XL always uses the full canvas for this check. |
+| `-max-image-mib` | 1024 | Width × height × 4, after supported JPEG or WebP reduction. PNG and JPEG XL always use the full canvas for this check. |
 
 When two images are already scans of entire spreads, press `J` to separate
 them. Both viewers remember their original proportions for the current
@@ -250,7 +250,18 @@ another decode. Full-size samples still have to be reconstructed, and
 very large JPEG XL files can require significant working memory,
 particularly with the Go decoder.
 
-The Makefile enables the `native_decode` build tag and CGO for every application build. JPEG and WebP use the native decoder by default. PNG uses the native decoder only for images of at least 1 megapixel, because small PNG files are often faster with Go's standard decoder. PNG tries a libdeflate-backed fast path before falling back to libpng (Linux) or WIC (Windows) for the PNG shapes it doesn't cover (16-bit, palette, interlaced, or `tRNS`-bearing). WebP decodes through libwebp on both platforms. JPEG, PNG and WebP have Go fallbacks. JPEG XL uses a single decoder per build to avoid a second large allocation after a failure. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed dependencies' licence terms.
+The Makefile enables `native_decode` and CGO for application builds.
+JPEG and WebP use the native decoders by default. Both platforms use
+libwebp. PNG uses the native decoder from one megapixel up. The libdeflate
+path can average blocks of 2×2 through 16×16 samples for a smaller display.
+This reduces retained pixels and upload size. The original rows still need
+workspace during decoding. Indexed, 16-bit, interlaced and `tRNS` images
+use libpng on Linux or WIC on Windows at full size.
+
+JPEG, PNG and WebP have Go fallbacks. JPEG XL uses a single decoder per
+build to avoid a second large allocation after a failure.
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed
+dependencies' licence terms.
 
 `make test`, `make test-gui`, `make vet`, and `make lint` also enable native
 decode. Untagged Go commands still select the Go decoders for testing and

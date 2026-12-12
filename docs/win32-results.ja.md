@@ -7,7 +7,7 @@
 - **Windows で順に読み進める場合**は `nv-win32.exe` を試す価値がある。31 ページの合成 ZIP では、表示後 50 ms で次へ進む操作の中央値が通常版 24.34 ms、Win32 版 7.83 ms だった。画像の再利用と先読みの影響が大きい。Win32 版のワーキングセットはこの条件では大きかった。
 - **設定、ヘルプ、二重起動の転送、Linux が必要な場合**は通常版を使う。見開き学習は両版で `J`、見開きの位置調整は `Shift` とページ移動キーで行える。
 - **モアレ**には、JPEG を小さくデコードする段階と GPU で画面に合わせる段階の両方が寄与した。Windows では両版で JPEG の縮小品質を優先した。元画像に焼き付いた縞や、すべての倍率での干渉を除去する保証はない。
-- **省メモリ**を優先する Win32 版では、まず `-cache-mib 32` を試す。大きな見開き 2 組の往復には既定の 128 MiB が効く。指定値は保持する画素の予算であり、プロセス全体の上限ではない。
+- **省メモリ**を優先する Win32 版では、まず `-cache-mib 32` を試す。今回の見開き 2 組は縮小デコード後には 32 MiB に収まった。原寸で往復するときは 120 MiB 必要なので、既定の 128 MiB が効く。指定値は保持する画素の予算であり、プロセス全体の上限ではない。
 - **巨大な JPEG XL** では両版の共通デコーダーが効く。10944² の 1 枚を Windows x64 で読んだ際、ピークワーキングセットは旧版の 6,175 MiB から原寸で 892 MiB、1000² の枠向けで 453 MiB に減った。描画と GPU 転送はこの数字に含まない。
 
 ### 比較条件
@@ -90,6 +90,17 @@ Windows x64、2048²、要求 1280×960、2 枚の交互表示。測定範囲は
 | 128 MiB | 0.057 ms | 768 B |
 
 96 MiB のときは 3 枚が残る。修正前は先に展開したページを登録すると相方が追い出され、約 14.70 ms、59,013,515 B/op かかっていた。相方の参照を先に取得し、必要な場合だけその後にデコードするようにした。LRU から追い出されても呼び出し中の不変データは有効である。
+
+次に、PNG の縮小デコードを入れた 9c3427a とその直前の f971445 を両機で比較した。各ページに 1280×960 の枠を指定すると、1280×1536 の RGBA が返る。1 枚あたり 30 MiB → 7.5 MiB となり、4 枚分が 32 MiB に収まる。2 組を一度ずつ開いてから、同じ条件で 8 回 × 5 組測定した。値は見開き 1 組の要求から受け取りまでの中央値。初回表示と GPU 転送を含まない。
+
+| キャッシュ | x64 | ARM64 | Go 割り当ての変化 |
+|---|---:|---:|---:|
+| 32 MiB | 14.441 → 0.049 ms | 23.612 → 0.083 ms | 約 60 MiB → 1 KiB 未満 |
+| 64 MiB | 15.219 → 0.053 ms | 23.660 → 0.083 ms | 約 60 MiB → 1 KiB 未満 |
+| 96 MiB | 8.017 → 0.050 ms | 14.684 → 0.083 ms | 約 30 MiB → 1 KiB 未満 |
+| 128 MiB | 0.064 → 0.051 ms | 0.090 → 0.083 ms | 両方とも 1 KiB 未満 |
+
+原寸や 1/2 を超える表示サイズを要求したときは全画素が必要になる。縮小後に 1:1 へ切り替えた場合も、原寸で再デコードし、同じページの縮小版をキャッシュから外す。
 
 先読み対象は通常ファイルと ZIP の JPEG、PNG、WebP。1 枚あたり入力 8 MiB、原寸 RGBA 換算 32 MiB までに制限し、Win32 版は進行方向に次の 1 画面だけを候補にする。実行中のデコード自体は途中で止められない。表示したいページが予測と一致すれば処理を引き継ぎ、別方向の入力では待ち合わせを解除する。
 
@@ -180,6 +191,30 @@ Windows の JPEG は、寸法取得と出力に同じフレームを使う。入
 | グレー | 4.26 → 3.94 ms | 20,979,777 → 16,777,292 B | 3 → 2 |
 | RGB | 21.61 → 19.31 ms | 29,581,712 → 16,990,272 B | 7 → 3 |
 | RGBA | 33.43 → 30.47 ms | 33,850,128 → 17,072,192 B | 8 → 3 |
+
+### PNG の表示用縮小と行復元
+
+9c3427a で、両版とも表示枠に必要な解像度を保てる範囲で、1/2、1/4、1/8、1/16 を選べるようにした。対象は 100 万画素以上、8 ビット、非インターレース、グレーまたは RGB（α の有無は不問）で `tRNS` がないもの。行を復元しながらアルファ乗算後の画素を平均し、端数部分は実際の画素数で割る。32aca56 では PNG の差分予測を復元する処理をチャンネル数別にした。Paeth の計算は、隣接する 3 成分の取り得る全 16,777,216 通りで元の式と照合した。行の先頭、末尾、半透明、割り切れない寸法は両機で画素を比較した。
+
+`BenchmarkPNGDisplay` で f971445 相当のデコーダーに同じベンチマークを追加し、32aca56 と比較した。3072×2560、IDAT は 2 個、行ごとに 5 種類のフィルターを順に使う合成画像。メモリからの展開時間（ms）、5 回 × 5 組の中央値。各列は要求した倍率を示す。旧版は要求にかかわらず原寸を返す。画像ごとの圧縮率やフィルターの割合で所要時間が変わる。
+
+| 入力 | x64 原寸 | x64 半分 | x64 1/4 | ARM64 原寸 | ARM64 半分 | ARM64 1/4 |
+|---|---:|---:|---:|---:|---:|---:|
+| グレー | 15.44 → 9.78 | 16.17 → 7.55 | 15.81 → 7.35 | 49.60 → 23.77 | 49.69 → 22.39 | 49.39 → 21.90 |
+| グレー＋α | 22.57 → 16.41 | 23.62 → 14.53 | 22.67 → 13.68 | 66.42 → 35.36 | 66.34 → 35.28 | 65.88 → 37.20 |
+| RGB | 23.97 → 14.86 | 23.07 → 13.02 | 23.04 → 13.15 | 68.98 → 41.91 | 68.87 → 41.56 | 68.30 → 41.56 |
+| RGBA | 37.82 → 12.70 | 38.12 → 12.97 | 37.90 → 13.10 | 98.67 → 50.56 | 99.57 → 50.02 | 101.92 → 49.48 |
+
+出力が保持する画素は原寸約 30 MiB、半分 7.5 MiB、1/4 で 1.875 MiB。縮小時に原寸の RGBA をアップロードする必要もなくなる。一方、libdeflate による展開中は元の全行が必要になる。原寸では作業領域と出力領域を重ねて使える。縮小時はキャッシュが作業領域を抱え込まないよう、出力を別に確保する。入力の上限判定には引き続き原寸の幅 × 高さ × 4 を使う。
+
+| Go 割り当て / デコード（x64、MiB） | 変更前 | 変更後の原寸 | 半分 | 1/4 |
+|---|---:|---:|---:|---:|
+| グレー | 30.47 | 30.47 | 15.48 | 9.85 |
+| グレー＋α | 30.51 | 30.51 | 23.02 | 17.39 |
+| RGB | 30.55 | 30.55 | 30.55 | 24.93 |
+| RGBA | 30.59 | 30.59 | 38.09 | 32.46 |
+
+縮小時の割り当ては 3 回から 4 回に増える。RGBA を半分にすると、解放可能な一時領域も含む累積割り当ては約 7.5 MiB 増える。この表はキャッシュの占有量やプロセスのピーク使用量とは異なる。
 
 ### 表示前の画素変換
 
@@ -350,12 +385,13 @@ go test -tags native_decode -c -o /tmp/nv-archives.exe ./internal/collection
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestArchive' -test.bench BenchmarkArchiveCacheRead -test.benchmem -test.benchtime=400ms -test.count=6)
 (cd internal/collection && /tmp/nv-archives.exe -test.run '^TestNativeZIP' -test.bench '^Benchmark(ImageInput|ZIPPayload)$' -test.benchmem -test.benchtime=31x -test.count=5)
 /tmp/nv-pages.exe -test.run '^$' -test.bench '^BenchmarkSpreadCandidate$' -test.benchmem -test.benchtime=8x -test.count=5
-/tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=3
+/tmp/nv-pages.exe -test.run '^TestPNG' -test.bench BenchmarkSpreadCache -test.benchmem -test.benchtime=8x -test.count=5
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkRevisit -test.benchmem -test.benchtime=1000x -test.count=3
 /tmp/nv-pages.exe -test.run '^$' -test.bench BenchmarkPreparePixels -test.benchmem -test.benchtime=5x -test.count=3
 go test -tags native_decode -c -o /tmp/nv-codecs.exe ./internal/imgdecode
 /tmp/nv-codecs.exe -test.run '^$' -test.bench BenchmarkWICJPEG -test.benchtime=500ms -test.count=3
 /tmp/nv-codecs.exe -test.run '^$' -test.bench BenchmarkPNGFastPath -test.benchmem -test.benchtime=10x -test.count=3
+/tmp/nv-codecs.exe -test.run '^TestPNG' -test.bench '^BenchmarkPNGDisplay$' -test.benchmem -test.benchtime=5x -test.count=5
 /tmp/nv-codecs.exe -test.run '^TestJXL' -test.bench '^BenchmarkJXLDisplay$' -test.benchtime=5x -test.count=3
 # ローカルの巨大 JPEG XL がある場合のみ。ピーク値をリセットするため毎回プロセスを分ける。
 (
