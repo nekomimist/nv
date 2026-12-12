@@ -121,6 +121,7 @@ func TestPreloadPlan(t *testing.T) {
 		{"previous", 3, false, true, false, 64, []int{2}},
 		{"spread", 2, true, false, false, 64, []int{4, 5}},
 		{"previous spread", 3, true, true, false, 64, []int{2, 1}},
+		{"backward pair", 3, true, true, false, 64, []int{1, 0}},
 		{"end", 7, false, false, false, 64, nil},
 		{"end spread", 5, true, false, false, 64, []int{7}},
 		{"no room", 2, true, false, false, 32, nil},
@@ -143,6 +144,9 @@ func TestPreloadPlan(t *testing.T) {
 					return syntheticPage(), nil
 				}, func() {})
 				req := Request{Index: tc.index, Book: tc.book}
+				if tc.name == "backward pair" {
+					req.pair = pairBackward
+				}
 				if !tc.full {
 					req.Hint = imgdecode.Hint{MaxWidth: 20, MaxHeight: 20}
 				}

@@ -105,9 +105,10 @@ func (l *Loader) preload(backward, spread bool) {
 	if req.Book {
 		plan.count = 2
 	}
-	plan.first = req.Index + plan.visible
+	first := req.firstIndex(spread)
+	plan.first = first + plan.visible
 	if backward {
-		plan.first, plan.step = req.Index-1, -1
+		plan.first, plan.step = first-1, -1
 	}
 	select {
 	case <-l.plans:

@@ -10,12 +10,39 @@ import (
 	"nv/navlogic"
 )
 
-// Request describes a single page or a potential spread in reading order.
+type pairing uint8
+
+const (
+	pairForward pairing = iota
+	pairBackward
+	standalone
+)
+
+// Index is the required page, even if its optional neighbor fails to
+// decode. A backward spread ends at Index, a forward one starts there.
 type Request struct {
 	Index  int
 	Book   bool
 	Hint   imgdecode.Hint
 	Reload bool
+	pair   pairing
+}
+
+func (r Request) neighbor() int {
+	if !r.Book || r.pair == standalone {
+		return -1
+	}
+	if r.pair == pairBackward {
+		return r.Index - 1
+	}
+	return r.Index + 1
+}
+
+func (r Request) firstIndex(spread bool) int {
+	if spread && r.pair == pairBackward {
+		return r.Index - 1
+	}
+	return r.Index
 }
 
 type Page struct {
@@ -116,7 +143,7 @@ func (l *Loader) Request(req Request) {
 		// A turn to the predicted page can reuse the work in progress.
 		// Never wait on a different page or another resolution.
 		if !req.Reload && job.owner != nil && job.owner.Hint == req.Hint &&
-			(job.index == req.Index || req.Book && job.index == req.Index+1) {
+			(job.index == req.Index || job.index == req.neighbor()) {
 			job.owner = next
 		} else {
 			job.owner = nil
@@ -222,10 +249,11 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 		return r
 	}
 	r.First = first
-	if !req.Book || req.Index+1 >= count {
+	neighbor := req.neighbor()
+	if neighbor < 0 || neighbor >= count {
 		return r
 	}
-	next, err := l.read(req, req.Index+1, decode)
+	next, err := l.read(req, neighbor, decode)
 	if err != nil || !l.active(req) {
 		r.SecondErr = err
 		return r
@@ -234,6 +262,9 @@ func (l *Loader) load(req *ticket, decode decodeFunc) *Result {
 	b := navlogic.PageMetrics{Width: next.Source.X, Height: next.Source.Y}
 	if navlogic.ShouldUseBookMode(a, b, 1.5, nil) {
 		r.Second = next
+		if req.pair == pairBackward {
+			r.First, r.Second = r.Second, r.First
+		}
 	}
 	return r
 }

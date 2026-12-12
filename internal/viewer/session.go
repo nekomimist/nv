@@ -52,7 +52,8 @@ type Session struct {
 	left, right         image.Point
 	revisions           [2]uint64
 	resolution          float64
-	previous            map[int]int
+	pair                pairing
+	singles             map[int]bool
 	hint                imgdecode.Hint
 	residentHint        imgdecode.Hint
 }
@@ -82,7 +83,6 @@ func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index 
 		paths:     paths,
 		index:     index,
 		loader:    NewLoader(paths, surface.Wake, options),
-		previous:  make(map[int]int),
 	}
 	a.load(loadView)
 	return a
@@ -109,7 +109,8 @@ func (a *Session) Rotate() {
 
 func (a *Session) ToggleBook() {
 	a.book = !a.book
-	clear(a.previous)
+	a.pair = pairForward
+	a.singles = nil
 	a.load(loadView)
 }
 
@@ -127,9 +128,9 @@ func (a *Session) swap() {
 	a.revisions[0], a.revisions[1] = a.revisions[1], a.revisions[0]
 }
 
-func (a *Session) First() { a.goTo(0) }
+func (a *Session) First() { a.goTo(0, pairForward) }
 
-func (a *Session) Last() { a.goTo(len(a.paths) - 1) }
+func (a *Session) Last() { a.goTo(len(a.paths)-1, pairForward) }
 
 func (a *Session) label() string {
 	return fmt.Sprintf("NV  [%d/%d]  %s", a.index+1, len(a.paths), a.paths[a.index].Path)
@@ -151,7 +152,10 @@ func (a *Session) target(size image.Point) imgdecode.Hint {
 	}
 }
 
-func (a *Session) Reload() { a.load(reloadView) }
+func (a *Session) Reload() {
+	a.singles = nil
+	a.load(reloadView)
+}
 
 func (a *Session) load(kind loadKind) {
 	a.pending = kind
@@ -161,7 +165,7 @@ func (a *Session) load(kind loadKind) {
 		a.hint = a.target(a.window.Size())
 		hint = a.hint
 	}
-	a.loader.Request(Request{Index: a.index, Book: a.book, Hint: hint, Reload: kind == reloadView})
+	a.loader.Request(Request{Index: a.index, Book: a.book, pair: a.pair, Hint: hint, Reload: kind == reloadView})
 }
 
 func (a *Session) clear() {
@@ -234,6 +238,15 @@ func (a *Session) Receive() {
 		}
 	}
 	if err == nil {
+		if r.pair == pairBackward {
+			// Normalize a backward result before drawing. Any subsequent
+			// refinement or restore must cover the same pages.
+			a.index = r.firstIndex(r.Second.Pixels != nil)
+			a.pair = standalone
+			if r.Second.Pixels != nil {
+				a.pair = pairForward
+			}
+		}
 		// The direction may have changed while the worker was decoding.
 		left, right := r.First, r.Second
 		if a.rtl && right.Pixels != nil {
@@ -264,30 +277,47 @@ func (a *Session) Receive() {
 	}
 }
 
-func (a *Session) goTo(i int) {
-	if i < 0 || i >= len(a.paths) || i == a.index {
+func (a *Session) goTo(i int, pair pairing) {
+	if i < 0 || i >= len(a.paths) || i == a.index && pair == a.pair {
 		return
 	}
 	a.backward = i < a.index
 	a.index = i
+	a.pair = pair
 	a.zoom, a.panX, a.panY = 0, 0, 0
 	a.load(loadView)
 }
 
 func (a *Session) Move(step int) {
+	if step == 0 {
+		return
+	}
+	if !a.book {
+		a.goTo(a.index+step, pairForward)
+		return
+	}
 	if step < 0 {
-		if prev, ok := a.previous[a.index]; ok {
-			a.goTo(prev)
-			return
+		pair := pairBackward
+		if a.singles[a.index-1] {
+			pair = standalone
 		}
-	} else if step > 0 && a.displayed == a.index && a.right.X > 0 {
-		step = 2
+		a.goTo(a.index-1, pair)
+		return
 	}
-	next := a.index + step
-	if step > 0 && next < len(a.paths) {
-		a.previous[next] = a.index
+	if a.displayed == a.index {
+		if a.right.X > 0 {
+			step = 2
+			delete(a.singles, a.index+1)
+		} else if a.index+1 < len(a.paths) {
+			// Only a single page can be ambiguous on the way back.
+			// A collection of ordinary pairs needs no history.
+			if a.singles == nil {
+				a.singles = make(map[int]bool)
+			}
+			a.singles[a.index] = true
+		}
 	}
-	a.goTo(next)
+	a.goTo(a.index+step, pairForward)
 }
 
 func (a *Session) Fit() {

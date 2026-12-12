@@ -37,7 +37,7 @@ func testSession(w *faultSurface, decode decodeFunc) *Session {
 	w.ready = make(chan struct{}, 4)
 	w.size = image.Pt(16, 16)
 	paths := make([]collection.ImagePath, 5)
-	a := &Session{window: w, paths: paths, displayed: -1, book: true, previous: make(map[int]int)}
+	a := &Session{window: w, paths: paths, displayed: -1, book: true}
 	a.loader = startLoader(paths, 0, decode, w.Wake, func() {})
 	a.load(loadView)
 	return a
@@ -173,6 +173,90 @@ func TestRefinementKeepsVisibleSpread(t *testing.T) {
 					receiveView(t, a, w)
 					if a.pending != idle || a.displayed != 0 || a.resolution != 0.5 || w.slots[1] == nil {
 						t.Fatal("restore used the failed refinement hint")
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestSessionPreviousSpreadEndsBeforeCurrentView(t *testing.T) {
+	for _, mode := range []string{"end", "rtl", "incompatible", "broken", "single boundary"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				a := testSession(w, func(index int, hint imgdecode.Hint) (Frame, error) {
+					if mode == "broken" && index == 2 {
+						return Frame{}, errors.New("damaged optional page")
+					}
+					width := 32
+					if mode == "incompatible" && index == 2 || mode == "single boundary" && index >= 3 {
+						width = 64
+					}
+					scale := 1
+					if hint.MaxWidth != 0 {
+						scale = 4
+					}
+					p := image.NewRGBA(image.Rect(0, 0, width/scale, 32/scale))
+					p.Pix[0] = byte(index)
+					return Frame{Pixels: p, Info: imgdecode.Info{SourceWidth: width, SourceHeight: 32}}, nil
+				})
+				defer a.Close()
+				check := func(first, second int) {
+					t.Helper()
+					receiveView(t, a, w)
+					if a.index != first || a.displayed != first || a.pending != idle {
+						t.Fatalf("wanted first %d, index %d, displayed %d, pending %v", first, a.index, a.displayed, a.pending)
+					}
+					if a.rtl && second >= 0 {
+						first, second = second, first
+					}
+					for i, want := range [2]int{first, second} {
+						got := -1
+						if w.slots[i] != nil {
+							got = int(w.slots[i].Pix[0])
+						}
+						if got != want {
+							t.Fatalf("slot %d = %d, want %d", i, got, want)
+						}
+					}
+				}
+				check(0, 1)
+				if mode == "single boundary" {
+					a.Move(1)
+					check(2, -1)
+					a.Move(1)
+					check(3, 4)
+					a.Move(-1)
+					check(2, -1)
+					a.Move(-1)
+					check(0, 1)
+					return
+				}
+				a.Last()
+				check(4, -1)
+				a.Move(-1)
+				if mode == "rtl" {
+					a.ToggleDirection()
+				}
+				first, second := 2, 3
+				if mode == "incompatible" || mode == "broken" {
+					first, second = 3, -1
+				}
+				check(first, second)
+				a.ActualSize()
+				check(first, second)
+				a.Reload()
+				check(first, second)
+				a.Move(1)
+				check(4, -1)
+				if mode == "end" {
+					a.Move(-1)
+					check(2, 3)
+					a.Move(-1)
+					check(0, 1)
+					if a.singles != nil {
+						t.Fatal("paired reading accumulated history")
 					}
 				}
 			})
