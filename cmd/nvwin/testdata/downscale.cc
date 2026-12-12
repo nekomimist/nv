@@ -118,7 +118,9 @@ struct readback {
     }
 };
 
-static int check_size(fixture &scene, int size, int original, bool horizontal, bool detail = false) {
+enum class pattern { stripes, detail, screen };
+static int check_size(fixture &scene, int size, int original, bool horizontal,
+                      pattern signal = pattern::stripes) {
     readback surface;
     if (surface.open(scene.target(), D2D1::SizeU(size, size)))
         return 1;
@@ -139,7 +141,9 @@ static int check_size(fixture &scene, int size, int original, bool horizontal, b
         const int x = horizontal ? size / 2 : i;
         const int y = horizontal ? i : size / 2;
         double expected = size == original ? (i % 2 ? 255 : 0) : 127.5;
-        if (detail) {
+        if (signal == pattern::screen)
+            expected = 128;
+        if (signal == pattern::detail) {
             // Four pixels per cycle remains below Nyquist at these scales.
             const double xSource = (i + 0.5) / ratio - 0.5;
             expected = 128 + 100 * std::cos(xSource * 1.5707963267948966);
@@ -149,9 +153,11 @@ static int check_size(fixture &scene, int size, int original, bool horizontal, b
     }
     CHECK(surface.pixels->Unmap());
     const double rmse = std::sqrt(error / (size - 8));
-    std::printf("%s %s %d -> %d RMSE %.2f\n", detail ? "detail" : "stripes",
-                horizontal ? "horizontal" : "vertical", original, size, rmse);
-    const double limit = detail ? 16 : (size == original ? 1 : 5);
+    const char *name =
+        signal == pattern::detail ? "detail" : (signal == pattern::screen ? "screen" : "stripes");
+    std::printf("%s %s %d -> %d RMSE %.2f\n", name, horizontal ? "horizontal" : "vertical", original, size,
+                rmse);
+    const double limit = signal == pattern::detail ? 16 : (size == original ? 1 : 5);
     return rmse > limit;
 }
 
@@ -229,7 +235,7 @@ static int benchmark(fixture &scene) {
             return 1;
         auto rt = surface.target;
         auto sample = D2D1::RectU(n / 2, h / 2, n / 2 + 1, h / 2 + 1);
-        for (float scale : {0.89f, 0.72f, 0.5f}) {
+        for (float scale : {0.89f, 0.72f, 0.64f, 0.5f}) {
             for (bool fast : {true, false}) {
                 nv_fast_scale(scene.w, fast);
                 std::vector<double> times;
@@ -276,16 +282,27 @@ int main(int argc, char **argv) {
             for (int x = 0; x < n; x++)
                 pixels[y * n + x] = (horizontal ? y : x) % 2 ? 0xffffffff : 0xff000000;
         CHECK(scene.upload(0, reinterpret_cast<const uint8_t *>(pixels.data()), n, n, n * 4));
-        for (int size : {1024, 1019, 907, 811, 777, 683, 381, 217, 97})
+        for (int size : {1024, 1019, 907, 811, 777, 717, 716, 683, 682, 674, 650, 640, 639,
+                         633,  625,  624, 610, 552, 513, 512, 511, 417, 381, 217, 97})
             failed += check_size(scene, size, n, horizontal);
+
+        // Two cycles in five source pixels. A filter designed only to
+        // cancel exactly alternating samples can still alias this pattern.
+        constexpr int screen[] = {228, 47, 159, 159, 47};
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+                pixels[y * n + x] = 0xff000000 | screen[(horizontal ? y : x) % 5] * 0x10101;
+        CHECK(scene.upload(0, reinterpret_cast<const uint8_t *>(pixels.data()), n, n, n * 4));
+        for (int size : {682, 674, 650, 640, 625})
+            failed += check_size(scene, size, n, horizontal, pattern::screen);
 
         constexpr int shades[] = {228, 128, 28, 128};
         for (int y = 0; y < n; y++)
             for (int x = 0; x < n; x++)
                 pixels[y * n + x] = 0xff000000 | shades[(horizontal ? y : x) % 4] * 0x10101;
         CHECK(scene.upload(0, reinterpret_cast<const uint8_t *>(pixels.data()), n, n, n * 4));
-        for (int size : {1019, 907, 811, 777, 683})
-            failed += check_size(scene, size, n, horizontal, true);
+        for (int size : {1019, 907, 811, 777, 717, 716, 683, 682, 674, 650, 640, 625})
+            failed += check_size(scene, size, n, horizontal, pattern::detail);
         if (!scene.w->pages[0].filtered)
             failed++;
         nv_fast_scale(scene.w, 1);

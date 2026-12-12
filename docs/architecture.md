@@ -123,10 +123,12 @@ window. `BenchmarkRevisit` in `internal/viewer` stops before upload.
 The preview chooses the sampling filter per page using the ratio of displayed
 pixels to decoded pixels. This accounts for JPEG and WebP decoders that already
 reduced the image. At 1:1 the translation of each page is snapped to device
-pixels after rotation and centering. At 66% to just below 100% a single
+pixels after rotation and centering. At 61% to just below 100% a single
 bitmap is filtered horizontally and vertically with two Direct2D convolution
-effects before cubic interpolation. Both kernels cancel a one-pixel alternating
-signal. The sharper kernel above 80% preserves contrast at a four-pixel period.
+effects before cubic interpolation. All kernels cancel a one-pixel alternating
+signal. Below two thirds, nine samples also attenuate two cycles per five
+pixels. At higher ratios seven samples suffice. The sharpest kernel, used
+from 80%, preserves contrast at a four-pixel period.
 The effect graph is reused until the kernel or page changes.
 
 Fast mode (`A` or `-fast-scale`), tiled images and targets without the effects
