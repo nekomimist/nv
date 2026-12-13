@@ -19,6 +19,8 @@ See the [architecture notes](docs/architecture.md) for subsystem details and the
 ## Repository conventions
 
 - Use standard Go tests and prefer table-driven cases. Wrap errors with `%w` when preserving the cause and avoid panics in application code.
-- Ask for approval before destructive operations or network actions.
+- Use the configured approval policy for routine network reads. Obtain user
+  authorization before destructive actions, publishing changes, or sending
+  private data externally. Honor authorization already given for the task.
 - Keep secrets and generated binaries out of commits. Prefer Git LFS for assets over 10 MB.
 - Write commit messages in English using Conventional Commits.
