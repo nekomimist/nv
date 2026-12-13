@@ -15,38 +15,85 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"nv/internal/actions"
 	"nv/internal/collection"
 	"nv/internal/viewer"
 )
 
 func TestControls(t *testing.T) {
-	help := controlHelp()
-	seen := map[int]bool{}
-	for _, group := range controlGroups {
-		if group.title == "" || strings.ContainsAny(group.title, "\t\r\n") || len(group.rows) == 0 {
-			t.Fatalf("empty or invalid help section %q", group.title)
+	b := compileBindings(actions.Overrides{})
+	help := b.help()
+	if err := actions.ValidateKeys(b.keys); err != nil {
+		t.Fatal(err)
+	}
+	codes := map[string]int{}
+	for key, name := range keyNames {
+		if name != "" {
+			codes[name] = key
 		}
-		for _, c := range group.rows {
-			if c.input == "" || c.action == "" || strings.ContainsAny(c.input+c.action, "\t\r\n") ||
-				!strings.Contains(help, c.input+"\t"+c.action+"\r\n") {
-				t.Errorf("invalid or missing help row %q", c.input)
-			}
-			for _, k := range c.keys {
-				if seen[k] {
-					t.Fatalf("duplicate binding %#x", k)
+	}
+	for _, name := range actions.KeyNames() {
+		if codes[name] == 0 {
+			t.Errorf("missing virtual key for %s", name)
+		}
+	}
+	for _, g := range controlGroups {
+		if !strings.Contains(help, g.title+"\r\n") {
+			t.Errorf("missing section %s", g.title)
+		}
+		for _, c := range g.rows {
+			for _, raw := range b.keys[c.id] {
+				if !strings.Contains(help, shortcut(raw)) || !strings.Contains(help, "\t"+c.caption+"\r\n") {
+					t.Errorf("missing help for %q", raw)
 				}
-				seen[k] = true
-				key, shift := k&255, k&shifted != 0
-				if command(key, shift, false) != c.keys[0] || (command(key, shift, true) != 0) != c.repeat {
-					t.Errorf("wrong binding or autorepeat for %#x", k)
+				ch, err := actions.Parse(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				flags := 0
+				if ch.Shift {
+					flags |= shiftFlag
+				}
+				if ch.Ctrl {
+					flags |= ctrlFlag
+				}
+				if ch.Alt {
+					flags |= altFlag
+				}
+				if key := codes[ch.Name]; b.command(key, flags) != c.id || (b.command(key, flags|repeatFlag) != "") != c.repeat {
+					t.Errorf("wrong binding or autorepeat: %s", raw)
 				}
 			}
 		}
 	}
-	if command('B', true, false) != 'T' || command('B', false, false) != 'B' ||
-		command(0x22, true, true) != 'N' || command(0x25, true, true) != 'P' ||
-		command(0x0d, false, true) != 0 || command(0xbc, false, false) != 0 {
-		t.Fatal("modifier or repeat handling changed")
+	for _, tc := range []struct {
+		key, flags int
+		want       string
+	}{
+		{'B', shiftFlag, "toggle_reading_direction"}, {'B', 0, "toggle_book_mode"},
+		{0x22, repeatFlag | shiftFlag, "next_single"}, {0x25, 0, "previous"}, {0x25, ctrlFlag, "pan_left"}, {0x0d, repeatFlag, ""},
+		{0xbc, 0, ""}, {'Q', ctrlFlag, ""}, {'S', shiftFlag, "cycle_sort"}, {'F', 0, "zoom_fit"}, {0x70, 0, "help"},
+	} {
+		if got := b.command(tc.key, tc.flags); got != tc.want {
+			t.Errorf("%v: %q", tc, got)
+		}
+	}
+}
+
+func TestCustomKeys(t *testing.T) {
+	b := compileBindings(actions.Overrides{Keys: map[string][]string{
+		"next": {"Ctrl+Alt+KeyY"}, "previous": {}, "rotate_left": {"F1"}, "zoom_reset": {"Key0"}, "fullscreen": {"NumpadEnter"},
+	}})
+	if b.command('Y', ctrlFlag|altFlag) != "next" || b.command('Y', ctrlFlag) != "" || b.command('N', 0) != "" || b.command(0x25, 0) != "" ||
+		b.command(0x70, 0) != "rotate_left" || b.command('0', 0) != "zoom_reset" || b.command(numEnter, 0) != "fullscreen" || b.command(0xd, 0) != "" {
+		t.Fatal("incorrect custom bindings")
+	}
+	help := b.help()
+	if !strings.Contains(help, "Ctrl + Alt + Y\tNext page") || strings.Contains(help, "\tPrevious page") || !strings.Contains(help, "F1\tRotate left") {
+		t.Fatal(help)
+	}
+	if n := testing.AllocsPerRun(1000, func() { b.command('Y', ctrlFlag|altFlag) }); n != 0 {
+		t.Fatalf("allocated %g per event", n)
 	}
 }
 
@@ -143,7 +190,7 @@ func TestWindowPageDialog(t *testing.T) {
 	s := viewer.NewSession(w, paths, 0)
 	defer s.Close()
 	w.await(t, s, "[1/70001]", 1)
-	w.key(s, 'G', false, false)
+	w.key(s, 'G', 0)
 	dlg, edit, text := panelField(t, "Go to page")
 	if text != "1" {
 		t.Fatalf("initial page %q", text)
@@ -181,8 +228,8 @@ func TestWindowPageDialog(t *testing.T) {
 	if findPanel("Go to page") != 0 {
 		t.Fatal("cancel did not dismiss the dialog")
 	}
-	w.key(s, 0x70, false, false)
-	help := checkHelp(t, controlHelp())
+	w.key(s, 0x70, 0)
+	help := checkHelp(t, w.bindings.help())
 	s.First()
 	w.await(t, s, "[1/70001]", 3)
 	if findPanel("Controls") != help {
@@ -218,8 +265,8 @@ func TestDialogControls(t *testing.T) {
 	if findPanel("Go to page") != 0 {
 		t.Fatal("failed to close page input")
 	}
-	w.showHelp(controlHelp())
-	checkHelp(t, controlHelp())
+	w.showHelp(w.bindings.help())
+	checkHelp(t, w.bindings.help())
 }
 
 // Exercise the narrow layout independently of the test machine's screen
@@ -238,7 +285,7 @@ func TestHelpNavigation(t *testing.T) {
 	send := user.NewProc("SendMessageW")
 	post := user.NewProc("PostMessageW")
 	field := user.NewProc("GetDlgItem")
-	content := strings.Repeat(controlHelp(), 12)
+	content := strings.Repeat(w.bindings.help(), 12)
 	w.showHelp(content)
 	dlg := checkHelp(t, content)
 	list, _, _ := field.Call(dlg, 101)
@@ -294,8 +341,8 @@ func TestHelpNavigation(t *testing.T) {
 		if findPanel("Controls") != 0 {
 			t.Fatalf("key %#x did not dismiss help", k)
 		}
-		w.showHelp(controlHelp())
-		dlg = checkHelp(t, controlHelp())
+		w.showHelp(w.bindings.help())
+		dlg = checkHelp(t, w.bindings.help())
 		closeButton, _, _ = field.Call(dlg, 1)
 	}
 }

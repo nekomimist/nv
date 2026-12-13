@@ -146,13 +146,13 @@ func TestWindowFullscreenFit(t *testing.T) {
 		}
 	}
 	check(false, true)
-	w.key(s, 0x7a, false, false) // F11
+	w.key(s, 0x7a, 0) // F11
 	check(true, true)
-	w.key(s, '1', false, false)
+	w.key(s, '1', 0)
 	check(true, false)
-	w.key(s, '0', false, false)
+	w.key(s, '0', 0)
 	check(true, true)
-	w.key(s, 0x0d, false, false) // Enter
+	w.key(s, 0x0d, 0) // Enter
 	check(false, true)
 }
 
@@ -203,7 +203,7 @@ func TestWindowWakeAndUpload(t *testing.T) {
 		{'H', "[Flip H]  "}, {'V', "[Flip H+V]  "},
 		{'H', "[Flip V]  "}, {'V', ""},
 	} {
-		if !w.key(s, tc.key, false, false) || w.uploaded != 2 || w.title != "NV  [1/2]  "+tc.label+path {
+		if !w.key(s, tc.key, 0) || w.uploaded != 2 || w.title != "NV  [1/2]  "+tc.label+path {
 			t.Fatalf("flip %c: title %q, uploads %d", tc.key, w.title, w.uploaded)
 		}
 	}
@@ -227,7 +227,7 @@ func TestWindowWakeAndUpload(t *testing.T) {
 	if w.uploaded != 2 {
 		t.Fatalf("learned spread was uploaded again: %d", w.uploaded)
 	}
-	movePage(s, 1, true)
+	w.key(s, 'N', shiftFlag)
 	for strings.HasPrefix(w.title, "Loading") {
 		if !w.dispatch(s) || w.failure != nil {
 			t.Fatalf("moving one page: %v", w.failure)

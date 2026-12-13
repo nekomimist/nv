@@ -17,6 +17,7 @@ import (
 	"math"
 	"unsafe"
 
+	"nv/internal/config"
 	"nv/internal/launch"
 	"nv/internal/viewer"
 
@@ -24,6 +25,7 @@ import (
 )
 
 type window struct {
+	bindings      bindings
 	profile       profile
 	log           *slog.Logger
 	ptr           *C.nv_window
@@ -36,6 +38,10 @@ type window struct {
 }
 
 func openWindow(hidden bool) (*window, error) {
+	return openWithProfile(hidden, profile{active: config.Defaults()})
+}
+
+func openWithProfile(hidden bool, p profile) (*window, error) {
 	var hide C.int
 	if hidden {
 		hide = 1
@@ -44,7 +50,7 @@ func openWindow(hidden bool) (*window, error) {
 	if ptr == nil {
 		return nil, fmt.Errorf("cannot create Direct2D window")
 	}
-	return &window{ptr: ptr, partialUpload: true}, nil
+	return &window{ptr: ptr, partialUpload: true, profile: p, bindings: compileBindings(p.overrides)}, nil
 }
 
 func wide(s string) *C.uint16_t {
@@ -289,15 +295,7 @@ func (w *window) dispatch(a *viewer.Session) bool {
 	case C.NV_DRAG:
 		a.Drag(float64(e.x), float64(e.y))
 	case C.NV_KEY:
-		return w.key(a, int(e.x), e.y&1 != 0, e.y&2 != 0)
+		return w.key(a, int(e.x), int(e.y))
 	}
 	return true
-}
-
-func movePage(a *viewer.Session, step int, shift bool) {
-	if shift {
-		a.MoveOne(step)
-	} else {
-		a.Move(step)
-	}
 }

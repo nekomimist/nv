@@ -252,6 +252,13 @@ int nv_show(nv_window *w, int fullscreen) {
     return active;
 }
 
+// Snapshot the input state before posting an event, including while
+// the UI thread is busy uploading a page. Bits match actions_windows.go.
+static int modifiers() {
+    return (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) |
+           (GetKeyState(VK_MENU) < 0 ? 4 : 0);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE) {
         auto w = static_cast<nv_window *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
@@ -309,12 +316,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
     }
+    case WM_SYSKEYDOWN:
+        if (wp == VK_F4 || wp == VK_SPACE || wp == VK_MENU)
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        [[fallthrough]];
     case WM_KEYDOWN: {
-        // Capture Shift and autorepeat before queueing the notification.
-        int flags = (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (lp & (1L << 30) ? 2 : 0);
-        PostMessageW(hwnd, notify, NV_KEY, MAKELPARAM(wp, flags));
+        int flags = modifiers() | (lp & (1L << 30) ? 8 : 0);
+        int key = wp == VK_RETURN && (lp & (1L << 24)) ? 0x10d : int(wp);
+        PostMessageW(hwnd, notify, NV_KEY, MAKELPARAM(key, flags));
         return 0;
     }
+    case WM_SYSCHAR:
+        if (wp == VK_SPACE)
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        return 0;
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (!ScreenToClient(hwnd, &p))

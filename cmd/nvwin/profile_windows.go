@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"nv/internal/actions"
 	"nv/internal/collection"
 	"nv/internal/config"
 	"nv/internal/viewer"
@@ -17,6 +18,7 @@ import (
 // disk is the last saved configuration. initial includes one-shot CLI
 // overrides. Only changes made in the viewer should reach the file.
 type profile struct {
+	overrides             actions.Overrides
 	path                  string
 	disk, initial, active config.Config
 	warnings              []string
@@ -32,7 +34,7 @@ func loadProfile(path string) (profile, error) {
 		return profile{}, fmt.Errorf("resolve config: %w", err)
 	}
 	r := config.Load(path)
-	return profile{path: path, disk: r.Config, initial: r.Config, active: r.Config, warnings: r.Warnings, invalid: r.HasError}, nil
+	return profile{path: path, overrides: r.Overrides, disk: r.Config, initial: r.Config, active: r.Config, warnings: r.Warnings, invalid: r.HasError}, nil
 }
 
 func (p *profile) save(next config.Config) error {

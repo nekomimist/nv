@@ -138,13 +138,12 @@ func run(args []string) (runErr error) {
 			}
 		}()
 	}
-	w, err := openWindow(true)
+	w, err := openWithProfile(true, options.profile)
 	if err != nil {
 		return err
 	}
 	defer w.close()
 	w.log = logger
-	w.profile = options.profile
 	c := w.profile.active
 	w.resize(c.WindowWidth, c.WindowHeight)
 	w.show(c.Fullscreen)
