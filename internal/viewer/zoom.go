@@ -109,9 +109,6 @@ func (a *Session) placement(screen image.Point) Placement {
 				x = math.Inf(1)
 			}
 		}
-		if !upscale {
-			zoom = min(1, zoom)
-		}
 	}
 	p := Place(screen, size, zoom, x, y, upscale)
 	p.Flip = a.flip

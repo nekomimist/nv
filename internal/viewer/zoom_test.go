@@ -69,8 +69,8 @@ func TestInitialZoomAndResize(t *testing.T) {
 	}
 	a.left = image.Pt(100, 200)
 	a.Redraw()
-	if w.drawn.Scale != 1 {
-		t.Fatal("unexpected windowed upscale")
+	if w.drawn.Scale != 6 {
+		t.Fatal("explicit fit to width did not fill the client")
 	}
 	w.upscale = true
 	a.Redraw()

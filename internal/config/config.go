@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,10 +15,11 @@ import (
 
 // Window size constants
 const (
-	DefaultWidth  = 800
-	DefaultHeight = 600
-	MinWidth      = 400
-	MinHeight     = 300
+	DefaultCacheMiB = 128
+	DefaultWidth    = 800
+	DefaultHeight   = 600
+	MinWidth        = 400
+	MinHeight       = 300
 )
 
 // Sort method constants
@@ -73,6 +75,8 @@ type Config struct {
 	BookMode             bool                `json:"book_mode"`
 	Fullscreen           bool                `json:"fullscreen"`
 	CacheSize            int                 `json:"cache_size"`
+	CacheMiB             int64               `json:"cache_mib"`
+	FastScale            bool                `json:"fast_scale"`
 	MaxImageDimension    int                 `json:"max_image_dimension"`
 	TransitionFrames     int                 `json:"transition_frames"`
 	PreloadEnabled       bool                `json:"preload_enabled"`
@@ -122,10 +126,11 @@ func Defaults() Config {
 		BookMode:             false,         // Default to single page mode
 		Fullscreen:           false,         // Default to windowed mode
 		CacheSize:            16,            // Default cache size for images
-		MaxImageDimension:    0,             // Default: use the built-in tiling threshold
-		TransitionFrames:     0,             // Default: no forced transition frames
-		PreloadEnabled:       true,          // Default: enable preloading
-		InitialZoomMode:      "fit_window",  // Default: fit to window
+		CacheMiB:             DefaultCacheMiB,
+		MaxImageDimension:    0,            // Default: use the built-in tiling threshold
+		TransitionFrames:     0,            // Default: no forced transition frames
+		PreloadEnabled:       true,         // Default: enable preloading
+		InitialZoomMode:      "fit_window", // Default: fit to window
 		FitWidthAlignTop:     false,
 		FitHeightAlignLeft:   false,
 		PreloadCount:         4,                      // Default: preload up to 4 images
@@ -202,6 +207,9 @@ func validate(cfg Config) Result {
 	cfg.AspectRatioThreshold = AspectRatioThresholdBound.Normalize(cfg.AspectRatioThreshold)
 	cfg.FontSize = FontSizeBound.Normalize(cfg.FontSize)
 	cfg.CacheSize = CacheSizeBound.Normalize(cfg.CacheSize)
+	if cfg.CacheMiB < 0 || cfg.CacheMiB > math.MaxInt64>>20 {
+		cfg.CacheMiB = DefaultCacheMiB
+	}
 	cfg.MaxImageDimension = MaxImageDimensionBound.Normalize(cfg.MaxImageDimension)
 	cfg.TransitionFrames = TransitionFramesBound.Normalize(cfg.TransitionFrames)
 	cfg.PreloadCount = PreloadCountBound.Normalize(cfg.PreloadCount)

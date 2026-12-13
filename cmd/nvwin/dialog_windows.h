@@ -45,7 +45,7 @@ struct panel {
             SetDlgItemInt(dlg, field, args.current, FALSE);
             SendDlgItemMessageW(dlg, field, EM_SETSEL, 0, -1);
         } else {
-            SetWindowTextW(dlg, L"NV - Error");
+            SetWindowTextW(dlg, kind == NV_WARNING ? L"NV - Configuration" : L"NV - Error");
             if (!control(dlg, field, L"EDIT", WS_TABSTOP | ES_READONLY | ES_MULTILINE | WS_VSCROLL,
                          args.text, 10, 9, 284, 80) ||
                 !control(dlg, IDOK, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, L"Close", 242, 98, 52, 16))

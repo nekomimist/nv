@@ -174,6 +174,7 @@ struct nv_window {
     ID2D1HwndRenderTarget *target{};
     page pages[2]{};
     POINT drag{};
+    nv_extent normal{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 };
 
@@ -198,6 +199,57 @@ int nv_fullscreen(nv_window *w) {
     // Fit can change even if the client dimensions happen to match.
     InvalidateRect(hwnd, nullptr, FALSE);
     return !(GetWindowLongW(hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW);
+}
+
+template <class T> static T user32_proc(const char *name) {
+    auto p = GetProcAddress(GetModuleHandleW(L"user32.dll"), name);
+    return reinterpret_cast<T>(reinterpret_cast<void (*)()>(p));
+}
+
+// File settings store the normal client area in 96-DPI units. Draw and
+// decode requests always use physical pixels, including on mixed-DPI setups.
+static int window_dpi(HWND hwnd) {
+    static const auto getDpi = user32_proc<UINT(WINAPI *)(HWND)>("GetDpiForWindow");
+    UINT dpi = getDpi ? getDpi(hwnd) : 96;
+    return dpi ? int(dpi) : 96;
+}
+
+nv_extent nv_normal_size(nv_window *w) { return w->normal; }
+
+void nv_resize(nv_window *w, int width, int height) {
+    HWND hwnd = w->hwnd;
+    if (IsZoomed(hwnd) || IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    int dpi = window_dpi(hwnd);
+    RECT r{0, 0, MulDiv(width, dpi, 96), MulDiv(height, dpi, 96)};
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE), ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    static const auto adjust =
+        user32_proc<BOOL(WINAPI *)(LPRECT, DWORD, BOOL, DWORD, UINT)>("AdjustWindowRectExForDpi");
+    if (!adjust || !adjust(&r, style, FALSE, ex, dpi))
+        AdjustWindowRectEx(&r, style, FALSE, ex);
+    int cx = r.right - r.left, cy = r.bottom - r.top;
+    MONITORINFO mon{sizeof(MONITORINFO)};
+    RECT pos{};
+    if (!GetWindowRect(hwnd, &pos) ||
+        !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mon))
+        return;
+    RECT area = mon.rcWork;
+    cx = std::min(cx, int(area.right - area.left));
+    cy = std::min(cy, int(area.bottom - area.top));
+    int x = std::clamp(pos.left, area.left, area.right - cx);
+    int y = std::clamp(pos.top, area.top, area.bottom - cy);
+    SetWindowPos(hwnd, nullptr, x, y, cx, cy, SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT client{};
+    if (GetClientRect(hwnd, &client))
+        w->normal = {MulDiv(client.right, 96, dpi), MulDiv(client.bottom, 96, dpi)};
+}
+
+int nv_show(nv_window *w, int fullscreen) {
+    int active = fullscreen && nv_fullscreen(w);
+    if (active)
+        w->placement.showCmd = SW_SHOWNORMAL;
+    ShowWindow(w->hwnd, SW_SHOW);
+    return active;
 }
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -239,11 +291,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_ERASEBKGND:
         return 1;
     case WM_SIZE:
+        if (wp == SIZE_RESTORED && (GetWindowLongW(hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW)) {
+            int dpi = window_dpi(hwnd);
+            w->normal = {MulDiv(LOWORD(lp), 96, dpi), MulDiv(HIWORD(lp), 96, dpi)};
+        }
         if (wp != SIZE_MINIMIZED)
             InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_DPICHANGED: {
         RECT r = *reinterpret_cast<RECT *>(lp);
+        if (!(GetWindowLongW(hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW)) {
+            MONITORINFO m{sizeof(MONITORINFO)};
+            if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &m))
+                r = m.rcMonitor;
+        }
         SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
         return 0;
@@ -283,8 +344,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 nv_window *nv_open(int hidden) {
     // A dedicated UI thread uses physical client pixels throughout.
-    auto setDPI = reinterpret_cast<HANDLE(WINAPI *)(HANDLE)>(
-        GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetThreadDpiAwarenessContext"));
+    auto setDPI = user32_proc<HANDLE(WINAPI *)(HANDLE)>("SetThreadDpiAwarenessContext");
     if (setDPI)
         setDPI(reinterpret_cast<HANDLE>(-4));
     WNDCLASSW wc{};

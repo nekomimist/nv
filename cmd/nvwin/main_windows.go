@@ -17,6 +17,8 @@ import (
 	"nv/internal/viewer"
 )
 
+var version, buildDate = "dev", "unknown"
+
 func main() {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -29,6 +31,9 @@ type launchOptions struct {
 	viewer.Options
 	fastScale, partialUpload bool
 	singleInstance           bool
+	profile                  profile
+	debug                    bool
+	logPath, message         string
 }
 
 func parseOptions(args []string) (launchOptions, []string, error) {
@@ -36,6 +41,11 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	flags := flag.NewFlagSet("nv-win32", flag.ContinueOnError)
 	var usage strings.Builder
 	flags.SetOutput(&usage)
+	var configPath string
+	flags.StringVar(&configPath, "c", "", "load and save this JSON configuration")
+	flags.StringVar(&options.logPath, "log-file", "", "append diagnostic logs to this file")
+	flags.BoolVar(&options.debug, "d", false, "log page titles and runtime details")
+	showVersion := flags.Bool("version", false, "show version information")
 	cache := flags.Int64("cache-mib", options.CacheBytes>>20, "memory for decoded pages in MiB")
 	input := flags.Int64("max-input-mib", options.MaxInputBytes>>20, "maximum file or extracted entry size in MiB")
 	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
@@ -46,16 +56,38 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	flags.BoolVar(&options.FastJPEG, "fast-jpeg", false, "use faster, less filtered WIC JPEG reduction")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
-			return options, nil, fmt.Errorf("%s", usage.String())
+			options.message = usage.String()
+			return options, nil, nil
 		}
 		return options, nil, err
+	}
+	if *showVersion {
+		options.message = fmt.Sprintf("nv version v%s (built on %s, windows/%s)", version, buildDate, runtime.GOARCH)
+		return options, nil, nil
 	}
 	for _, mib := range []int64{*cache, *input, *pixels} {
 		if mib < 0 || mib > math.MaxInt64>>20 {
 			return options, nil, fmt.Errorf("invalid memory limit: %d MiB", mib)
 		}
 	}
-	options.CacheBytes = *cache << 20
+	p, err := loadProfile(configPath)
+	if err != nil {
+		return options, nil, err
+	}
+	flags.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "cache-mib":
+			p.active.CacheMiB = *cache
+		case "fast-scale":
+			p.active.FastScale = options.fastScale
+		case "preload":
+			p.active.PreloadEnabled = options.Preload
+		}
+	})
+	p.initial = p.active
+	options.profile = p
+	applyPreferences(&options.Options, p.active)
+	options.fastScale = p.active.FastScale
 	options.MaxInputBytes = *input << 20
 	options.MaxRGBABytes = *pixels << 20
 	return options, flags.Args(), nil
@@ -66,6 +98,28 @@ func run(args []string) (runErr error) {
 	if err != nil {
 		return err
 	}
+	if options.message != "" {
+		if _, err := fmt.Fprintln(os.Stdout, options.message); err != nil {
+			showMessage(options.message)
+		}
+		return nil
+	}
+	logger, logFile, err := options.logger()
+	if err != nil {
+		return err
+	}
+	if logFile != nil {
+		defer func() {
+			if err := logFile.Close(); err != nil && runErr == nil {
+				runErr = fmt.Errorf("close log: %w", err)
+			}
+		}()
+	}
+	logger.Info("starting NV", "version", version, "arch", runtime.GOARCH, "inputs", len(args))
+	logger.Debug("configuration", "path", options.profile.path, "cache_mib", options.CacheBytes>>20, "preload", options.Preload, "fast_scale", options.fastScale)
+	for _, warning := range options.profile.warnings {
+		logger.Warn(warning)
+	}
 	var inbox *launch.Inbox
 	if options.singleInstance {
 		identity, err := instanceIdentity()
@@ -73,7 +127,7 @@ func run(args []string) (runErr error) {
 			return err
 		}
 		inbox = &launch.Inbox{}
-		manager := launch.New(identity, nil)
+		manager := launch.New(options.profile.endpoint(identity), func(event string, err error) { logger.Warn(event, "error", err) })
 		primary, err := manager.AcquireOrForward(args, inbox.Handle)
 		if err != nil || !primary {
 			return err
@@ -84,11 +138,16 @@ func run(args []string) (runErr error) {
 			}
 		}()
 	}
-	w, err := openWindow(false)
+	w, err := openWindow(true)
 	if err != nil {
 		return err
 	}
 	defer w.close()
+	w.log = logger
+	w.profile = options.profile
+	c := w.profile.active
+	w.resize(c.WindowWidth, c.WindowHeight)
+	w.show(c.Fullscreen)
 	w.partialUpload = options.partialUpload
 	w.setFastScale(options.fastScale)
 	session := viewer.NewSessionWithOptions(w, nil, 0, options.Options)
@@ -102,8 +161,15 @@ func run(args []string) (runErr error) {
 	} else {
 		session.Open(args)
 	}
+	if len(w.profile.warnings) > 0 {
+		w.warn(strings.Join(w.profile.warnings, "\n"))
+	}
 	w.run(session)
-	return nil
+	logger.Info("closing NV")
+	if w.profile.invalid {
+		return nil
+	}
+	return w.profile.save(w.currentSettings())
 }
 
 func instanceIdentity() (string, error) {

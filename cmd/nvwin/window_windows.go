@@ -13,6 +13,7 @@ import "C"
 import (
 	"fmt"
 	"image"
+	"log/slog"
 	"math"
 	"unsafe"
 
@@ -23,6 +24,8 @@ import (
 )
 
 type window struct {
+	profile       profile
+	log           *slog.Logger
 	ptr           *C.nv_window
 	title         string
 	isFullscreen  bool
@@ -49,8 +52,34 @@ func wide(s string) *C.uint16_t {
 	return (*C.uint16_t)(unsafe.Pointer(p))
 }
 
+func showMessage(message string) {
+	text, _ := windows.UTF16PtrFromString(message)
+	title, _ := windows.UTF16PtrFromString("NV")
+	_, _ = windows.MessageBox(0, text, title, windows.MB_ICONINFORMATION)
+}
+
+func (w *window) warn(message string) { C.nv_show_panel(w.ptr, C.NV_WARNING, wide(message), 0, 0) }
+
+func (w *window) resize(width, height int) { C.nv_resize(w.ptr, C.int(width), C.int(height)) }
+
+func (w *window) normalSize() image.Point {
+	size := C.nv_normal_size(w.ptr)
+	return image.Pt(int(size.width), int(size.height))
+}
+
+func (w *window) show(fullscreen bool) {
+	var start C.int
+	if fullscreen {
+		start = 1
+	}
+	w.isFullscreen = C.nv_show(w.ptr, start) != 0
+}
+
 func showError(err error) { C.nv_error(wide(err.Error())) }
 func (w *window) Title(s string) {
+	if w.log != nil {
+		w.log.Debug("window title", "text", s)
+	}
 	w.title = s
 	if w.fastScale {
 		s += "  [Fast scaling]"
@@ -59,6 +88,9 @@ func (w *window) Title(s string) {
 }
 
 func (w *window) ReportError(err error) {
+	if w.log != nil {
+		w.log.Error("viewer", "error", err)
+	}
 	w.Title("NV — " + err.Error())
 	// In fullscreen the title bar is hidden.
 	C.nv_show_panel(w.ptr, C.NV_ERROR, wide(err.Error()), 0, 0)

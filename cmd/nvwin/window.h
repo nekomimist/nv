@@ -5,7 +5,7 @@ extern "C" {
 #endif
 typedef struct nv_window nv_window;
 enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP };
-enum { NV_PAGE, NV_HELP, NV_ERROR };
+enum { NV_PAGE, NV_HELP, NV_ERROR, NV_WARNING };
 // Bit values shared with viewer.Flip.
 enum { NV_FLIP_HORIZONTAL = 1, NV_FLIP_VERTICAL = 2 };
 typedef struct {
@@ -16,6 +16,9 @@ typedef struct {
 } nv_extent;
 nv_window *nv_open(int hidden);
 void nv_close(nv_window *w);
+void nv_resize(nv_window *w, int width, int height);
+int nv_show(nv_window *w, int fullscreen);
+nv_extent nv_normal_size(nv_window *w);
 void nv_title(nv_window *w, const uint16_t *text);
 void nv_error(const uint16_t *text);
 void nv_wake(nv_window *w);
