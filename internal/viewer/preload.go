@@ -51,7 +51,7 @@ func (l *Loader) configureCache(options Options) {
 	if l.paused && l.plans != nil {
 		l.queuePlan(preloadPlan{}) // release idle archive handles
 	} else if !l.paused && l.plans == nil {
-		l.enablePreload(options)
+		l.enablePreload(l.launch)
 	}
 }
 

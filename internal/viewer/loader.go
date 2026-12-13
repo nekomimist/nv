@@ -93,6 +93,7 @@ type Loader struct {
 	pending chan *ticket
 	plans   chan preloadPlan
 	workers sync.WaitGroup
+	launch  Options // immutable decode policy for a worker started later
 
 	// Protect descriptors only. I/O, decoding and callbacks run unlocked.
 	mu           sync.Mutex
@@ -122,6 +123,7 @@ func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Load
 		return decodePage(archives, page.path(), hint, options.MaxInputBytes, accept, wanted)
 	}
 	l := startWorker(paths, options.CacheBytes, pageWorker{decode, archives, options.MaxInputBytes}, wake, archives.CloseAll)
+	l.launch = options
 	l.configureCache(options)
 	return l
 }

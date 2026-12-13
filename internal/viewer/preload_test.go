@@ -1,6 +1,7 @@
 package viewer
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/png"
@@ -392,4 +393,52 @@ func TestDisablePreloadWhileBusy(t *testing.T) {
 			t.Fatalf("preload count ignored: %d", predictions)
 		}
 	})
+}
+
+func TestEnablePreloadHonorsLaunchLimits(t *testing.T) {
+	dir := t.TempDir()
+	var paths []collection.ImagePath
+	var firstBytes int64
+	for _, side := range []int{8, 64} {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, side, side))); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "small.png")
+		if side == 8 {
+			firstBytes = int64(buf.Len())
+		} else {
+			path = filepath.Join(dir, "larger.png")
+			if int64(buf.Len()) <= firstBytes {
+				t.Fatal("expected a larger encoded input")
+			}
+		}
+		if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, collection.ImagePath{Path: path})
+	}
+	for _, tc := range []struct {
+		name        string
+		input, rgba int64
+		want        bool
+	}{{"input", firstBytes, 0, false}, {"pixels", 0, 8 * 8 * 4, false}, {"allowed", 0, 0, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				w := &faultSurface{}
+				w.size, w.ready = image.Pt(120, 120), make(chan struct{}, 2)
+				s := NewSessionWithOptions(w, paths, 0, Options{
+					MaxInputBytes: tc.input, MaxRGBABytes: tc.rgba, CacheBytes: DefaultCacheBytes,
+				})
+				defer s.Close()
+				receiveView(t, s, w)
+				// The settings dialog supplies only the new cache preferences.
+				s.SetCacheOptions(Options{CacheBytes: DefaultCacheBytes, Preload: true})
+				synctest.Wait()
+				if got := s.loader.cache.find(1) >= 0; got != tc.want {
+					t.Fatalf("prefetched page 2 = %t, want %t", got, tc.want)
+				}
+			})
+		})
+	}
 }
