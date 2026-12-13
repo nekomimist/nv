@@ -96,19 +96,19 @@ func openArchiveHandle(archivePath string) (archiveHandle, error) {
 // The directory already holds an ordered slice. Collected paths can
 // address it directly, even when two members have the same name. Confirm
 // the name before using a position from a possibly older listing.
-func member[T any](files []*T, path ImagePath, name func(*T) string) *T {
+func member[T any](files []*T, path ImagePath, name func(*T) string) (*T, int) {
 	if n := path.EntryNumber; n != 0 {
 		if n > 0 && n <= len(files) && name(files[n-1]) == path.EntryPath {
-			return files[n-1]
+			return files[n-1], n
 		}
-		return nil
+		return nil, 0
 	}
-	for _, f := range files {
+	for i, f := range files {
 		if name(f) == path.EntryPath {
-			return f
+			return f, i + 1
 		}
 	}
-	return nil
+	return nil, 0
 }
 
 func (a archiveFile) missing(path ImagePath) error {
@@ -139,7 +139,8 @@ func (h *zipArchiveHandle) Entries(yield func(archiveEntry) bool) {
 }
 
 func (h *zipArchiveHandle) entry(path ImagePath) *zip.File {
-	return member(h.files, path, func(f *zip.File) string { return f.Name })
+	f, _ := member(h.files, path, func(f *zip.File) string { return f.Name })
+	return f
 }
 
 func (h *zipArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error) {
@@ -171,7 +172,8 @@ func readStandardZIP(f *zip.File, dst []byte) ([]byte, error) {
 // Each sevenzip.File retains its reader and its decompressed-stream pool.
 type sevenZipArchiveHandle struct {
 	archiveFile
-	files []*sevenzip.File
+	files  []*sevenzip.File
+	cursor int // last nonempty member in an unfinished stream, one-based
 }
 
 func newSevenZipArchiveHandle(src archiveFile) (archiveHandle, error) {
@@ -179,7 +181,7 @@ func newSevenZipArchiveHandle(src archiveFile) (archiveHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sevenZipArchiveHandle{src, r.File}, nil
+	return &sevenZipArchiveHandle{archiveFile: src, files: r.File}, nil
 }
 
 func (h *sevenZipArchiveHandle) EntryCount() int { return len(h.files) }
@@ -192,19 +194,57 @@ func (h *sevenZipArchiveHandle) Entries(yield func(archiveEntry) bool) {
 	}
 }
 
+func (h *sevenZipArchiveHandle) entry(path ImagePath) (*sevenzip.File, int) {
+	return member(h.files, path, func(f *sevenzip.File) string { return f.Name })
+}
+
 func (h *sevenZipArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error) {
-	f := member(h.files, path, func(f *sevenzip.File) string { return f.Name })
+	f, n := h.entry(path)
 	if f == nil {
 		return nil, h.missing(path)
 	}
 	if err := checkInputSize(f.UncompressedSize, limit); err != nil {
 		return nil, err
 	}
+	// sevenzip keeps up to NumCPU decompressor dictionaries per solid
+	// stream. One reader per worker needs at most one forward cursor.
+	// Drop an unusable pool by rebuilding the directory on the same file.
+	if h.cursor < 0 || h.cursor > 0 && (n <= h.cursor || f.Stream != h.files[h.cursor-1].Stream) {
+		r, err := sevenzip.NewReader(h.file, h.version.Size)
+		if err != nil {
+			return nil, err
+		}
+		h.files, h.cursor = r.File, 0
+		f, n = h.entry(path)
+		if f == nil {
+			return nil, h.missing(path)
+		}
+		if err := checkInputSize(f.UncompressedSize, limit); err != nil {
+			return nil, err
+		}
+	}
 	rc, err := f.Open()
 	if err != nil {
+		h.cursor = -1
 		return nil, err
 	}
-	return readAndCloseEntry(rc, f.UncompressedSize, dst)
+	data, err := readAndCloseEntry(rc, f.UncompressedSize, dst)
+	if err != nil {
+		h.cursor = -1
+	} else if f.UncompressedSize > 0 {
+		// Closing the last member of a stream releases its decoder.
+		// Empty members and directories do not advance it.
+		h.cursor = 0
+		for _, next := range h.files[n:] {
+			if next.UncompressedSize != 0 {
+				if f.Stream == next.Stream {
+					h.cursor = n
+				}
+				break
+			}
+		}
+	}
+	return data, err
 }
 
 // A RAR cursor can advance only. For a numbered page, the current position
