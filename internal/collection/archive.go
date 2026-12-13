@@ -394,15 +394,25 @@ func readSizedEntry(r io.Reader, size uint64, dst []byte) ([]byte, error) {
 	return readExact(r, size, dst)
 }
 
+// Previous contents are disposable. A small amount of headroom on growth
+// avoids allocating a whole new buffer for each slightly larger photo.
+// First reads, owned results and oversized inputs use the exact request.
+func inputStorage(buf []byte, size int) []byte {
+	if size <= cap(buf) {
+		return buf[:size]
+	}
+	capacity := size
+	if cap(buf) > 0 && size <= maxBufferedInput {
+		capacity = max(size, min(maxBufferedInput, cap(buf)+cap(buf)/8))
+	}
+	return make([]byte, size, capacity)
+}
+
 func readExact(r io.Reader, size uint64, buf []byte) ([]byte, error) {
 	if size > math.MaxInt {
 		return nil, ErrInputTooLarge
 	}
-	if size > uint64(cap(buf)) {
-		buf = make([]byte, int(size))
-	} else {
-		buf = buf[:int(size)]
-	}
+	buf = inputStorage(buf, int(size))
 	// ReadFull can suppress an error returned alongside the final bytes.
 	// Preserve that error, and always let the archive reader validate EOF.
 	off := 0

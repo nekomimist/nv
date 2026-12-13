@@ -480,6 +480,22 @@ func TestNumberedArchiveReads(t *testing.T) {
 	}
 }
 
+func TestInputStorageGrowth(t *testing.T) {
+	const page = 600 << 10
+	first := inputStorage(nil, page)
+	grown := inputStorage(first, page+1)
+	next := inputStorage(grown, page+4096)
+	if cap(first) != page || len(grown) != page+1 || len(next) != page+4096 ||
+		&first[0] == &grown[0] || &grown[0] != &next[0] {
+		t.Fatal("unexpected allocation for similarly sized entries")
+	}
+	nearLimit := make([]byte, maxBufferedInput-1024)
+	if cap(inputStorage(nearLimit, maxBufferedInput-1)) != maxBufferedInput ||
+		cap(inputStorage(nearLimit, maxBufferedInput+1)) != maxBufferedInput+1 {
+		t.Fatal("excess capacity near the worker budget")
+	}
+}
+
 func TestBorrowedInputLifetime(t *testing.T) {
 	dir := t.TempDir()
 	book := filepath.Join(dir, "pages.zip")

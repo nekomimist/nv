@@ -73,9 +73,7 @@ func (h *zipArchiveHandle) readNativeZIP(f *zip.File, dst []byte) ([]byte, error
 			return nil, err
 		}
 	}
-	if uint64(cap(dst)) < space {
-		dst = make([]byte, space)
-	}
+	dst = inputStorage(dst, int(space))
 	// Stored entries read into the final buffer. DEFLATE reads into a
 	// disjoint tail of the same allocation, reusable on the next borrow.
 	out := dst[:size]
