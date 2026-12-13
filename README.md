@@ -1,267 +1,198 @@
 # NV - Image Viewer
 
-A simple image viewer built with Go and Ebiten, featuring seamless archive support and intelligent book mode for manga reading.
+NV reads images, folders and ZIP, RAR or 7z archives. It supports PNG, JPEG,
+JPEG XL, WebP, BMP and GIF. Book mode pairs compatible pages and remembers
+whether a pair should be shown separately.
 
-## Features
-
-- Multiple Format Support: PNG, JPEG, JPEG XL, WebP, BMP, GIF
-- Archive Integration: Direct ZIP, RAR, and 7Z file viewing
-- Book Mode: Side-by-side image display with configurable reading direction
-- Manual Zoom & Pan: Zoom in/out with mouse wheel or keyboard, pan with mouse drag or arrow keys
-- Fullscreen Support: Toggle between windowed and fullscreen modes
-- Page Jump: Direct navigation to specific pages
-- Mouse Support: Full mouse navigation with configurable bindings and drag-to-pan
-- Customizable Controls: Configure keyboard shortcuts and mouse bindings via JSON settings
-
-The regular viewer aligns pages to device pixels at actual size. From 50%
-to just below 100% of the decoded dimensions it uses a GPU filter to reduce
-moiré in fine patterns. Stronger reductions use Ebitengine's mipmaps.
-
-On Windows the regular viewer limits the image cache by both `cache_size`
-(16 entries by default) and an estimated 512 MiB of base textures. Visible
-pages can outlive eviction. Decoder buffers, mipmaps and other graphics
-resources use additional memory.
+**Windows x64 and ARM64 use Win32 and Direct2D by default.** Linux keeps
+the Ebitengine viewer. A separate Ebitengine build is available on Windows.
+See the [Windows measurements](docs/windows-default.ja.md) and the
+[image quality and performance study](docs/win32-results.ja.md) in Japanese.
 
 ## Usage
 
-```bash
-# View images in current directory
-./nv .
+Drop images, folders or archives onto `nv.exe` or its window. You can also
+run these commands from PowerShell, with options before the paths.
 
-# View specific images
-./nv image1.png image2.jpg
-
-# View images from archive
-./nv manga.zip photos.rar collection.7z
-
-# View images from multiple sources
-./nv ./photos/ manga.zip single_image.png
-
-# Enable debug logging and also append logs to a file
-./nv -d -log-file /tmp/nv-debug.log ./photos/
+```powershell
+.\nv.exe
+.\nv.exe 'C:\Pictures\book.zip'
+.\nv.exe .\photos .\collection.7z .\cover.png
+.\nv.exe -single-instance=false -cache-mib 64 .\book.rar
+.\nv.exe -c .\reading.json -d -log-file .\nv.log .\book.zip
 ```
 
-### Command-Line Options
+The first Windows launch without paths waits for a drop. Opening a single
+image also lists its siblings. Multiple inputs retain their argument order.
+A new drop supersedes a pending listing. If the new listing is empty or
+unreadable, the old book stays open. A successful open keeps book mode and
+reading direction and resets zoom to the configured starting mode, clears
+flips and rotation, and forgets learned page ratios.
 
-- `-c <path>`: Load and save config using the specified JSON file
-- `-d`: Enable debug logging
-- `-log-file <path>`: Append logs to the given file as well as the console
-- `--version`: Print version information and exit
+By default, launching NV again with the same configuration activates the
+existing window and opens any new paths there. With no paths it restores
+the current view, including a minimized window. The first process keeps
+its options. A second process exits after the request is queued. Profiles,
+Windows users, sessions and elevation levels are separate. Use
+`-single-instance=false` for an independent window.
+
+On Linux use `./nv .`, `./nv image.png` or `./nv folder book.zip`.
+Both viewers accept `-c <file>` for a JSON profile, `-d` for debug logging,
+`-log-file <file>` for an append-only log and `-version` for build details.
+Win32 sends diagnostics to the specified file or to standard error.
+The console build is convenient for command-line use.
 
 ## Controls
 
-### Navigation
-- `Space` / `N` - Move past the current page or two-page spread
-- `Backspace` / `P` - Show the previous page or two-page spread
-- `Shift+Space` / `Shift+N` - Single page forward
-- `Shift+Backspace` / `Shift+P` - Single page backward
-- `G` - Jump to specific page
-- `Home` / `<` - First page
-- `End` / `>` - Last page
+### Windows
 
-### Display Modes
-- `B` - Toggle book mode (side-by-side view)
-- `Shift+B` - Toggle reading direction (LTR ↔ RTL)
-- `J` - Mark current image(s) as already-joined spreads for this session
-- `H` - Flip horizontally
-- `V` - Flip vertically
-- `L` / `R` - Rotate left / right
-- `Enter` - Toggle fullscreen
-
-### Zoom and Pan
-- `=` / `Shift+=` - Zoom in (25%-400%)
-- `-` - Zoom out (25%-400%)
-- `0` - Reset to 100% zoom
-- `F` - Cycle zoom modes (Window/Width/Height/Manual)
-- `Arrow Keys` - Pan image (width/height/manual zoom modes)
-
-### Mouse Controls
-- `Left Click` - Next image (or drag to pan in width/height/manual zoom modes)
-- `Right Click` - Previous image
-- `Double Left Click` - Toggle fullscreen
-- `Mouse Wheel` - Navigate images (or zoom with Ctrl modifier)
-- `Mouse Drag` - Pan image (width/height/manual zoom modes)
-
-### Other
-- `Shift+/` (`?`) - Show/hide help overlay
-- `Escape` / `Q` - Quit
-
-## Book Mode
-
-Book mode displays two images side-by-side, perfect for reading manga or viewing photo spreads:
-
-- Flexible Start: Can be enabled from any page
-- Smart Pairing: Automatically handles aspect ratio compatibility
-- Session Learning: If two wide images are actually pre-joined spreads, press `J` to teach NV not to pair similar images again during the current session
-- Reading Direction: Supports both left-to-right and right-to-left modes
-- Automatic Fallback: Falls back to single page when needed
-
-## Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/nekomimist/nv.git
-cd nv
-
-# Build for Linux (nv)
-make linux
-
-# Cross-build for Windows x64 from Linux/WSL (nv.exe)
-make windows
-
-# Cross-build for Windows ARM64 with Zig (nv-arm64.exe)
-make windows-arm64
-
-# Windows build with a console (nv-debug.exe)
-make debug
-
-# ARM64 build with a console (nv-debug-arm64.exe)
-make debug WINDOWS_ARCH=arm64
-
-# Or run directly
-CGO_ENABLED=1 go run -tags native_decode . [image_files_or_directories...]
-```
-
-All application targets use CGO-backed PNG/JPEG/WebP decoding. `make` (or
-`make all`) builds Linux and Windows x64 GUI binaries. The former
-`linux-native` / `windows-native` targets are now `linux` / `windows`, and
-the output names are `nv` / `nv.exe` instead of `nv-native` / `nv-native.exe`.
-
-## Experimental Win32 viewer
-
-See the [Windows performance and image quality results (Japanese)](docs/win32-results.ja.md)
-for measurements, tradeoffs and reproduction steps.
-
-The Direct2D preview builds alongside the regular Linux and Windows applications.
-From Linux or WSL, use `make win32` for `nv-win32.exe` or
-`make win32 WINDOWS_ARCH=arm64` for `nv-win32-arm64.exe`. Open a folder,
-image, ZIP, RAR or 7z by dropping it onto the executable or an open window,
-or run `./nv-win32.exe 'C:\Pictures\book.zip'` from PowerShell. With no
-arguments the window waits for a drop. Opening one image also lists its
-siblings in natural order. Multiple inputs keep their supplied order.
-
-The preview builds the listing in the background. A new drop supersedes
-any unfinished listing. An empty or unreadable listing leaves the previous
-book open and reports the error in the title. A new book keeps the book
-mode and reading direction and resets zoom, rotation, flips and learned ratios.
-
-To reuse a preview window, start it with `-single-instance` and include
-the flag on subsequent launches, for example
-`./nv-win32.exe -single-instance 'C:\Pictures\book.zip'`. A launch with
-the flag alone requests activation. The first process owns the window
-and its options. Later processes send absolute paths and exit as soon
-as the request is queued. The primary shows any listing error in its title.
-Launches without the flag still open independent windows.
+These are the defaults for a fresh Win32 profile. **Existing JSON bindings
+take priority**, including wheel paging, arrow-key panning or `0` for actual
+size. Check the Controls dialog for the active shortcuts.
 
 | Control | Action |
 |---|---|
-| Right, Page Down, Space, N / Left, Page Up, Backspace, P | Next / previous |
-| Shift + any next / previous key | Move exactly one page to adjust the pairing in book mode |
-| Home or < / End or > | First / last |
-| G | Jump to a page by number. Enter confirms and Escape cancels. |
-| Wheel | Zoom around the pointer, including partial wheel steps |
-| + / − | Zoom around the center |
-| 0 / 1 | Fit / actual size |
-| Left drag | Pan |
+| Right, Page Down, Space, N / Left, Page Up, Backspace, P | Next / previous page or spread |
+| Shift + any of those keys | Move by one page to adjust a spread |
+| Home or `<` / End or `>` | First / last page |
+| G | Go to a page. Enter confirms and Escape cancels. |
+| S / Shift+S | Rescan the folder of a single opened image / cycle natural, simple and entry order |
+| B / T or Shift+B | Toggle book mode / reverse the reading direction |
+| J | Remember the visible proportions as already joined spreads |
+| F | Cycle fit to window, fit width, fit height and actual size |
+| 0 / 1 | Fit to window / actual size |
+| + or = / − | Zoom in / out around the center |
+| Up, Down, Ctrl+Left, Ctrl+Right | Pan |
 | L / R | Rotate left / right |
 | H / V | Flip horizontally / vertically |
-| F11 or Enter | Toggle fullscreen |
-| B / T or Shift+B | Toggle book mode / reading direction |
-| J | Treat the visible pages as already joined spreads for this session |
-| A | Switch between normal and fast downscaling |
-| F5 | Flush cached pages and reload the current view |
+| A | Toggle fast downscaling |
+| F5 | Clear cached pages and reload the current view |
+| F11 or Enter / Ctrl+D | Toggle fullscreen / restore the default window size |
+| I | Toggle page information, zoom, original and decoded dimensions |
+| O | Edit and save settings |
 | F1 or ? | Show controls |
-| Escape or Q | Quit |
+| Escape or Q | Quit from the main window |
+| Left / right click, forward / back button | Next / previous |
+| Left drag | Pan |
+| Double left click | Toggle fullscreen |
+| Wheel or Ctrl+wheel | Zoom around the pointer, including partial wheel steps |
+| Shift+wheel or Shift+left / right click | Move by one page |
+| Middle click / Ctrl+middle click | Toggle book mode / reverse the reading direction |
 
-The controls dialog groups keyboard and mouse actions by task. On smaller
-screens, scroll the list with the wheel, arrow keys, Page Up or Page Down.
-Press Ctrl+C to copy the full list, or Escape to close it.
+Use the wheel, arrow keys or Page Up and Page Down to scroll the grouped
+Controls list. Ctrl+C copies it. In Settings, Ctrl+Tab or Ctrl+Shift+Tab
+changes section, Ctrl+S saves and Escape discards the draft. Reading,
+Window, Mouse and Memory settings apply after a successful save. Keyboard
+and mouse assignments remain editable in [JSON](#configuration).
 
-The page dialog accepts numbers from 1 to the last page. In book mode,
-the selected page starts the spread in the current reading direction.
-The controls and page dialogs leave the main window responsive. Opening
-another collection dismisses them. In fullscreen, errors normally shown
-in the title also appear in a dialog when no other dialog is open.
+In fit-to-window mode, small images stay at original size in a window
+and enlarge to fill the available space in fullscreen. Aspect ratio is
+preserved. Manual zoom, including actual size, survives a fullscreen toggle.
+Flips apply to the whole spread before rotation and preserve the reading
+direction. Sorting keeps the same file or numbered archive member selected
+when it is still present.
 
-Fit (`0`) keeps small images at their original size in a window. In
-fullscreen it enlarges the whole image or spread to fit the screen,
-preserving its aspect ratio. Switching fullscreen on or off preserves
-manual zoom, including actual size (`1`).
+### Ebitengine on Linux and Windows
 
-Flips apply to the whole spread before rotation. They keep the reading
-direction, zoom and pan unchanged. The title shows the active flips.
-Press the same key again to undo a flip.
+Use N or Space and P or Backspace for paging, Shift for one page, G for
+page input, B for book mode, Shift+B for direction and J for spreads.
+Enter toggles fullscreen, F cycles zoom modes, `0` selects actual size and
+the arrow keys pan. The wheel turns pages and Ctrl+wheel zooms. Left drag
+pans. Use `?` for Help, O for Settings, I for information and Q or Escape
+to quit. The root application has its own UI and rendering loop.
 
-The preview suppresses fine moiré during downscaling. Press `A` to compare
-with the lighter Direct2D filters, or start with `-fast-scale`. The title
-shows `[Fast scaling]` in that mode. At 1:1 both modes align each page to
-physical pixels.
+## Book mode
 
-Both Windows builds ask WIC to filter reduced JPEGs before the pixels reach
-the renderer. On slower CPUs the preview's `-fast-jpeg` option trades some
-moiré suppression for faster JPEG decoding. This applies to foreground and
-preloaded pages throughout the session. The `A` key controls only the
-Direct2D filter, so switching it never requires reloading a page.
+Start on any page. NV checks the original aspect ratios when deciding
+whether to pair two pages. In book mode the page chosen with G starts
+the spread. If two images are already scans of entire spreads, press J.
+Future pairs stay separate when both images match learned proportions.
+Turning book mode off and on preserves this rule for the current collection.
 
-The preview keeps up to 128 MiB of decoded pixels and 32 pages by default.
-To change the budget, put `-cache-mib 64` before the paths. Use `-cache-mib 0`
-to disable it. The current view, decoder scratch space and in-flight images
-use additional memory. A page larger than the cache budget can still be
-displayed.
+## Installation
 
-In book mode, fit uses the space each page occupies in the spread. The
-preview can check both headers before decoding JPEG, PNG or WebP files
-on disk or in ZIP archives. It can decode two pages concurrently when
-each needs at most 32 MiB of full-size RGBA. The input limit for this
-optimization is 8 MiB per page for a JPEG pair and 8 MiB combined for
-other pairs. Leaving book mode keeps the first page visible
-while a higher-resolution copy loads if needed.
+Install the [requirements](#requirements) on Linux or WSL. For a fresh
+checkout, run the following commands.
 
-For decoded pages of 128 MiB or more, the preview can keep the current
-pixels in RAM and transfer only the visible area to Direct2D while zoomed
-in. This reduces GPU memory and UI stalls. The window may retain one
-full decoded buffer per visible page, even with the cache disabled. Use
-`-partial-upload=false` to always upload whole pages and leave CPU pixel
-retention to the cache.
+```bash
+git clone https://github.com/nekomimist/nv.git
+cd nv
+```
 
-Each image worker can keep up to 8 MiB for encoded input, separate from
-the pixel cache. Two pages share this input budget in book mode. An
-extra buffer of up to 8 MiB can be reused until garbage collection.
-The regular viewer has one worker. The preview can use
-two with preloading enabled. Both viewers use libdeflate to check stored
-ZIP entries and expand DEFLATE entries when the output is at least 64 KiB
-and the working buffer fits in 8 MiB. Larger entries use the standard ZIP
-reader.
+| Command | Output | Viewer |
+|---|---|---|
+| `make linux` | `nv` | Linux Ebitengine |
+| `make windows` | `nv.exe` | Win32 x64 |
+| `make windows-arm64` | `nv-arm64.exe` | Win32 ARM64 |
+| `make debug` | `nv-debug.exe` | Win32 with console |
+| `make windows-ebiten` | `nv-ebiten.exe` | Windows Ebitengine |
+| `make win32` | `nv-win32.exe` | Same Win32 viewer with the previous filename |
 
-In fit mode, the preview prepares the next view in the direction of travel.
-It considers JPEG, PNG and WebP files on disk and in ZIP archives, up to
-8 MiB of input and 32 MiB of full-size RGBA per page, subject to available
-cache space. Use `-preload=false` to skip this work. Disabling the cache
-also disables preloading. Other formats and archives load on demand.
+`make` builds Linux and Windows x64. Append `WINDOWS_ARCH=arm64` to any
+Windows target to build the corresponding `-arm64.exe`. The Windows
+entry point is `./cmd/nvwin`. Running `CGO_ENABLED=1 go run -tags native_decode .`
+from the repository root starts Ebitengine.
 
-Two independent limits apply to foreground loads in the preview. Both are
-per page. Set either flag to zero to remove that specific limit for trusted
-files. These limits do not bound total process memory.
+## Windows image quality and memory
 
-| Flag | Default | Applies to |
+Both Windows viewers ask WIC to filter reduced JPEGs before upload. Win32
+also filters fine patterns at display time. Press A to compare the lighter
+Direct2D filters without decoding again. The title shows `[Fast scaling]`
+when active. At 1:1 both settings align pages to physical pixels. Some
+patterns can still produce moiré.
+
+The following switches apply to Win32. Memory values are in MiB.
+
+| Switch | Default for a fresh profile | Effect |
 |---|---:|---|
-| `-max-input-mib` | 256 | An image file or one extracted archive entry |
-| `-max-image-mib` | 1024 | Width × height × 4, after supported JPEG or WebP reduction. PNG and JPEG XL always use the full canvas for this check. |
+| `-cache-mib` | 128 | Retain decoded pages up to this budget and `cache_size` (16 pages). Zero disables caching and preloading. |
+| `-preload` | true | Prepare the next view in fit mode. |
+| `-fast-scale` | false | Use lighter Direct2D filters. |
+| `-fast-jpeg` | false | Use faster, less filtered WIC reduction for foreground and preloaded JPEGs. |
+| `-partial-upload` | true | Keep very large zoomed pages in RAM and transfer only the visible region when possible. |
+| `-max-input-mib` | 256 | Limit each encoded file or unpacked archive member. |
+| `-max-image-mib` | 1024 | Limit width × height × 4 per page after supported JPEG or WebP reduction. PNG and JPEG XL use the full canvas for this check. |
 
-When two images are already scans of entire spreads, press `J` to separate
-them. Both viewers remember their original proportions for the current
-collection. Future pairs stay separate if both images match learned
-proportions. Turning book mode off and on preserves the rule.
+Use `-preload=false` or `-partial-upload=false` to turn either feature off.
+Setting a per-page limit to zero removes that limit. Large pages can be
+displayed even when they exceed the cache budget. The visible view, in-flight
+results, decoder workspace and GPU allocations add to the process footprint.
+A decoded page of 128 MiB or more can stay in RAM for partial uploads even
+with the cache off. Whole uploads can increase GPU use substantially.
 
-This preview uses fixed controls and a separate event loop. It does not read or
-write the regular viewer's settings.
+For spreads, the fit calculation uses the area each page will occupy.
+Win32 can inspect both headers before decoding JPEG, PNG or WebP files on
+disk or in ZIP archives. Two pages can decode concurrently when each needs
+at most 32 MiB of full-size RGBA. The encoded input allowance for this
+optimization is 8 MiB per page for a JPEG pair and 8 MiB combined for
+other pairs. Leaving book mode keeps the first page visible while a
+higher-resolution copy loads if needed.
+
+Preloading considers JPEG, PNG and WebP files on disk and in ZIP archives,
+up to 8 MiB of input and 32 MiB of full-size RGBA per page, subject to cache
+space and the launch limits. Win32 predicts at most the next view in the
+direction of travel. A `preload_count` of 1 permits a single page. A higher
+value also permits a compatible partner in book mode.
+
+Each worker retains up to 8 MiB of encoded input. The two sides of a spread
+share the budget. A spare buffer can be reused until garbage collection.
+Reading backwards in a solid archive can reuse up to eight earlier images
+from the same budget. A jump may still require extracting an entire prefix.
+Win32 can run a foreground and a preload worker. Ebitengine uses one worker.
+Both use libdeflate for supported stored and DEFLATE ZIP entries of at least
+64 KiB when the working buffer fits in 8 MiB.
+
+On Windows, Ebitengine limits the image cache by `cache_size` and an estimated
+512 MiB of base textures. Visible pages, mipmaps and other graphics resources
+can use more. Its GPU filter handles reductions from 50% to just below 100%
+of decoded dimensions. Stronger reductions use mipmaps.
 
 ## Requirements
 
 - Go 1.26 or later
 - Platform support: Windows, Linux (macOS untested)
 
-Application builds require CGO and the following decode dependencies:
+Application builds require CGO and platform dependencies.
 
 - Linux: `libpng-dev`, `libturbojpeg0-dev`, `libwebp-dev`, `libdeflate-dev`, and a C compiler
 - Windows x64 cross-build from Linux/WSL: `gcc-mingw-w64`, `g++-mingw-w64`, `rsrc`, and `cmake`
@@ -271,7 +202,7 @@ Windows application builds automatically run `make windows-deps` for their archi
 It fetches and cross-builds static libdeflate, libwebp and libjxl libraries into
 `third_party/mingw` for x64 and `third_party/zig-arm64` for ARM64, reusing
 existing installations. ARM64 uses `zig cc` / `zig c++` with
-`-target aarch64-windows-gnu`; `make windows WINDOWS_ARCH=arm64` is equivalent
+`-target aarch64-windows-gnu`. Running `make windows WINDOWS_ARCH=arm64` is equivalent
 to `make windows-arm64`. Windows icon resources are also architecture-specific.
 Builds remove the legacy generated `nv.syso` to prevent duplicate or mismatched
 resources when switching architectures.
@@ -312,12 +243,29 @@ build to avoid a second large allocation after a failure.
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed
 dependencies' licence terms.
 
-`make test`, `make test-gui`, `make vet`, and `make lint` also enable native
-decode. Untagged Go commands still select the Go decoders for testing and
-benchmark comparisons; the `native_decode` build tag remains available for
-direct Go commands.
+## Tests and benchmarks
 
-Decode benchmarks:
+```bash
+# Shared packages, no desktop or C toolchain required
+make test-pure
+
+# Linux, with a display for Ebitengine
+make test vet lint
+
+# Windows vet and golangci-lint from Linux or WSL
+make check-windows
+make check-windows WINDOWS_ARCH=arm64
+
+# Execute the Windows tests under WSL on a matching desktop
+make test-windows
+```
+
+`make test`, `make test-gui`, `make vet` and `make lint` use native decode.
+Untagged Go commands use the Go decoders. The [architecture notes](docs/architecture.md)
+cover the [frontend contract](docs/architecture.md#event-driven-frontends).
+The [Linux backend plan](docs/linux-backend.md) describes the proposed port.
+
+### Decode benchmarks
 
 ```bash
 make bench-decode
@@ -333,70 +281,65 @@ make bench-decode-windows
 
 ## Configuration
 
-Settings are automatically saved to OS-standard configuration directories:
-- Linux: `~/.config/nekomimist/nv/config.json` (or `$XDG_CONFIG_HOME/nekomimist/nv/config.json`)
-- Windows: `%APPDATA%/nekomimist/nv/config.json`
+The default file on Windows is `%APPDATA%\nekomimist\nv\config.json`.
+On Linux it is `~/.config/nekomimist/nv/config.json`. If set, `XDG_CONFIG_HOME`
+takes priority on both platforms. Pass `-c <path>` to use a different file.
+Use a new filename to try the Win32 defaults without touching an older profile.
+
+Win32 saves changed settings on exit and when saving the Settings dialog.
+An unchanged new profile may have no file yet. Unknown properties and
+unrelated changes from other NV windows survive saves. A conflicting edit
+to the same setting can stop a save. Close and reopen NV to pick up external
+edits. A malformed file is left intact. The `-cache-mib`, `-preload` and
+`-fast-scale` switches override the profile for one launch. Changing the
+corresponding setting inside the viewer can persist the new value.
+
+A partial file is sufficient. For example, this profile starts in book mode,
+aligns fit-width pages to the top and binds plain wheel steps to paging.
 
 ```json
 {
-  "window_width": 800,
-  "window_height": 600,
-  "aspect_ratio_threshold": 1.5,
-  "right_to_left": false,
-  "font_size": 24.0,
-  "transition_frames": 0,
+  "book_mode": true,
+  "right_to_left": true,
+  "initial_zoom_mode": "fit_width",
+  "fit_width_align_top": true,
+  "cache_mib": 128,
+  "cache_size": 16,
   "preload_enabled": true,
   "preload_count": 4,
-  "initial_zoom_mode": "fit_window",
-  "fit_width_align_top": false,
-  "fit_height_align_left": false,
   "keybindings": {
-    "exit": ["Escape", "KeyQ"],
-    "help": ["Shift+Slash"],
-    "next": ["Space", "KeyN"],
-    "previous": ["Backspace", "KeyP"],
-    "fullscreen": ["Enter"],
+    "help": ["F1", "Shift+Slash"],
     "page_input": ["KeyG"]
   },
   "mousebindings": {
     "next": ["LeftClick", "WheelDown"],
-    "previous": ["RightClick", "WheelUp"],
-    "fullscreen": ["DoubleLeftClick"]
+    "previous": ["RightClick", "WheelUp"]
   },
   "mouse_settings": {
     "enable_drag_pan": true,
     "drag_sensitivity": 1.0,
-    "drag_threshold": 5,
-    "drag_pan_inverted": false
+    "drag_threshold": 5
   }
 }
 ```
 
-- `aspect_ratio_threshold`: Controls book mode compatibility (default: 1.5)
-- `right_to_left`: Reading direction for book mode (default: false)
-- `font_size`: UI/help overlay font size (default: 24.0)
-- `initial_zoom_mode`: `"fit_window"` (default), `"fit_width"`, `"fit_height"`, or `"actual_size"`
-- `fit_width_align_top`: When `true`, FitWidth shows the image's top edge (align top) instead of center
-- `fit_height_align_left`: When `true`, FitHeight shows the image's left edge (align left) instead of center
-- `transition_frames`: Force redraw frames after fullscreen transitions (default: 0)
-- `preload_enabled`: Enable automatic image preloading (default: true)
-- `preload_count`: Number of nearby pages to consider for preloading (1–16, default: 4)
-- `keybindings`: Custom keyboard shortcuts for actions. Use `"KeyA"`, `"Space"`, `"Shift+KeyB"` format
-- `mousebindings`: Custom mouse bindings. Use `"LeftClick"`, `"WheelUp"`, `"Ctrl+MiddleClick"`
-- `mouse_settings`: Mouse behavior (drag-to-pan, sensitivity, thresholds)
-  - `enable_drag_pan`: Enable drag-to-pan (default: true)
-  - `drag_sensitivity`: Drag movement sensitivity multiplier (default: 1.0)
-  - `drag_threshold`: Minimum pixel movement to start drag (default: 5)
-  - `drag_pan_inverted`: Invert drag pan direction (default: false). `false` = mouse/trackball、`true` = natural scrolling
-
-The regular viewer preloads JPEG, PNG and WebP files from disk and ZIP
-archives, up to 8 MiB of input and 32 MiB of full-size RGBA per page.
-Other pages load on demand. In particular, a large JPEG XL image may need
-several GiB during decoding even when its final pixel buffer is smaller.
-
-Notes:
-- Default config location can be overridden with `-c <path>`.
-- Use `-d` together with `-log-file <path>` when you want verbose debug logs preserved for later analysis.
+- `initial_zoom_mode` accepts `fit_window`, `fit_width`, `fit_height` or
+  `actual_size`. Use `fit_width_align_top` and `fit_height_align_left` to
+  start at an edge.
+- `sort_method` selects natural (0), simple (1) or input entry order (2).
+  `aspect_ratio_threshold` controls book-mode compatibility (default 1.5).
+- Window and default sizes are in logical pixels. `font_size` controls the
+  Win32 information overlay and Ebitengine UI. `fast_scale` and `cache_mib`
+  apply to Win32. `transition_frames` and `max_image_dimension` apply to Ebitengine.
+- `cache_size` accepts 1–64 pages. `preload_count` accepts 1–16.
+- An explicit list replaces that action's bindings. Use `[]` to disable
+  them or remove the property to restore defaults. Explicit assignments
+  override implicit shortcuts. For example, a saved `"zoom_reset": ["Key0"]`
+  takes the Win32 fit shortcut. Use `"fit_window": ["Key0"]` and
+  `"zoom_reset": ["Key1"]` to select both explicitly.
+- See the [shared action names](internal/actions/actions.go), [binding syntax](internal/actions/binding.go)
+  and [Win32 additions](cmd/nvwin/actions_windows.go) for available mappings.
+  The [settings schema](internal/config/config.go) lists all JSON names.
 
 ## License
 

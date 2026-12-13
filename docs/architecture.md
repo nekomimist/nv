@@ -2,15 +2,26 @@
 
 ## Summary
 
-The root Go package contains the Ebiten application. Its `Game` type in
-`game_state.go` coordinates input, rendering, and image loading.
-`navlogic/` plans navigation and book-mode layouts, and
-`internal/imgdecode/` decodes images. Both packages run independently of Ebiten.
+The Windows executable starts in `cmd/nvwin/main_windows.go`. Its UI
+thread dispatches Win32 messages, presents Direct2D bitmaps and owns the
+native dialogs. The event-driven session in `internal/viewer` owns the
+collection, navigation and decoding schedule. On Linux, and in the optional
+Windows Ebitengine build, the root package runs an Ebitengine game loop.
+Both use the same settings file, action names, collection readers, codecs
+and book-mode decisions.
+
+| Build | Entry point | Display state | Graphics |
+|---|---|---|---|
+| `make windows` or `make windows-arm64` | `./cmd/nvwin` | `viewer.Session` | Direct2D, DirectWrite |
+| `make linux` or `make windows-ebiten` | `.` | `Game` | Ebitengine, EbitenUI |
+
+The [Linux backend plan](linux-backend.md) identifies what a new frontend
+can reuse and how to test its behavior independently of Win32.
 
 ## Current Layout
 
 - `startup.go`
-  - Application entrypoint
+  - Ebitengine entry point
   - Flag parsing
   - Config load and launch wiring
 - `game_state.go`
@@ -37,10 +48,12 @@ The root Go package contains the Ebiten application. Its `Game` type in
   - Frame-by-frame input coordination
   - Keyboard and mouse mode switching
   - Drag/click conflict handling
-- `actions.go`
-  - Central action catalog
-  - Default key and mouse bindings
-  - Shared action execution dispatch
+- `internal/actions/`
+  - Action catalog, key and mouse chord parsing, validation and explicit overrides
+- `internal/config/`
+  - Shared JSON model, defaults, bounds, draft editor fields and conflict-aware updates
+- `actions.go` and `config.go`
+  - Root-package adapters for Ebitengine dispatch, logging and persistence
 - `image.go`
   - Ebiten textures, async loading, preload queue, resolution-tiered LRU cache
 - `internal/collection/`
@@ -51,23 +64,18 @@ The root Go package contains the Ebiten application. Its `Game` type in
   - Local process ownership, path forwarding and acknowledgement
 - `internal/viewer/`
   - Shared file and archive decoding, device-pixel placement and pan limits
-  - Event-driven session and latest-request loader for the Win32 preview
+  - Event-driven session, action dispatch, latest-request loader and decoded page cache
 - `cmd/nvwin/`
-  - Win32 messages, Direct2D resources and the Windows entry point
-- `config.go`
-  - JSON config load/save
-  - Default filling and validation
-- `bounds.go`
-  - Shared numeric bounds used by config validation and settings UI
+  - Win32 messages, input bindings, profile selection, Direct2D and native dialogs
 - `sort_strategy.go`
   - Sort strategy abstraction and implementations
 
 ## Event-driven frontends
 
-The default Ebiten application and the experimental Windows command share
-collection enumeration, `viewer.Decode`, `viewer.Place`, `navlogic` and the image
-codecs. The existing Ebiten application retains its own event loop, navigation
-state and cache. The Win32 command has no Ebiten dependency.
+The Win32 command has no Ebitengine dependency. The Ebitengine application
+uses `viewer.Decode` and `viewer.Place` but retains its own navigation state,
+event loop and texture cache. Both use `internal/collection`, `navlogic` and
+`internal/imgdecode`.
 
 An additional event-driven frontend can implement `viewer.Surface` and map
 its own input events to `viewer.Session` methods. Keep window handles, key
@@ -76,6 +84,15 @@ sizes in device pixels. Only `Wake` runs on the worker. It must signal the
 event loop without waiting for the UI thread. Call `Session.Receive` there
 to consume the latest result and `Session.Redraw` on resize or exposure.
 Close the session before destroying the window so the last wakeup is safe.
+`internal/viewer/frontend_test.go` implements this contract from outside
+the package and handles device loss through `viewer.ErrSurfaceLost`.
+
+Pass resolved action IDs to `Session.HandleAction`. Navigation, transforms,
+spreads, sorting, reload, fit and keyboard zoom are portable. A false return
+leaves the action to the frontend. Use `ZoomAt` for pointer-centered wheel
+zoom and `Drag` for relative movement in device pixels. `Session.Info`
+reports the active book preferences and page metadata independently of the
+underlying graphics resources.
 
 `Surface.AllowFitUpscale` controls whether a small canvas can grow to
 fill the viewport. Win32 uses the resulting window style after each
@@ -93,14 +110,27 @@ and returns zeros for an empty or changing listing. `Session.JumpToPage`
 checks the number again before resetting the pairing history and selecting
 the new anchor.
 
-The shortcut table in `cmd/nvwin/actions_windows.go` also supplies the
-grouped controls list. Opening the dialog copies the rows into native
-storage. `cmd/nvwin/help_windows.h` measures the keys and descriptions
+Win32 applies the native aliases to `internal/actions` defaults, then
+`actions.Resolve` gives authored bindings priority, including empty lists.
+The resulting chord map in `cmd/nvwin/actions_windows.go` handles key repeat
+and mouse actions. The help dialog uses the same effective lists. Opening
+the dialog copies the rows into native storage.
+`cmd/nvwin/help_windows.h` measures the keys and descriptions
 with the dialog font, then draws the rows in two native list boxes or one
 scrolling list when space is limited. The list boxes retain the text for
 accessibility. DPI and display settings changes trigger a new layout.
 Closing the dialog releases its rows, icon and fonts. The shared viewer
 and image renderer have no dependency on these controls.
+
+The native settings window renders `config.Sections` using common controls.
+On Save, only fields changed since opening the dialog are applied to a
+fresh snapshot of the live settings. This preserves keyboard changes and
+resizes while the dialog is open. Validation errors select the affected
+field. Disk errors leave the draft open. A successful write updates the
+view, mouse, sort order, cache and window on the UI thread. The information
+overlay compares the current page metadata, scale, angle, flip and font
+before rebuilding its DirectWrite layout. Moving an unchanged view can
+reuse the same layout.
 
 To open asynchronously, create the session with an empty listing and
 call `Session.Open` on the UI thread. Launch arguments and file drops
@@ -123,7 +153,8 @@ result is in reading order. The UI applies the current reading direction
 when presenting it. An incompatible or unreadable neighbor leaves the
 required page visible. Only single-page boundaries need navigation history.
 Shift with a navigation key changes the anchor by one page and resets that
-history. The frontend samples Shift when handling the original key message.
+history. The resolved single-page action determines the step, including
+with custom bindings.
 The worker gets an immutable snapshot of the session's learned spread
 ratios. Both the optional decoder and the cache-hit path use the same rule.
 On a miss, `imgdecode.DecodeBytesIf` gives the worker the neighbor's source
@@ -192,7 +223,9 @@ can avoid uploading the full bitmap when returning to fit. The cache
 never retains the overview through another entry. The surface may keep
 it after eviction until it releases the large page.
 
-The preview loader keeps a byte-bounded LRU of immutable RGBA pages. Each
+The event-driven loader keeps an LRU of immutable RGBA pages. Win32
+starts with `cache_mib` (128) and `cache_size` (16) from the shared
+profile. A zero MiB budget disables both retention and preloading. Each
 index belongs to the current listing. File identity, size and modification
 time identify the backing file or archive. F5 drops the cache and reopens
 archives even when those fields match. A higher resolution can satisfy a smaller request.
@@ -238,15 +271,19 @@ RAR and 7z reads stay on the foreground worker. A matching request
 can take over a prediction in progress. A jump, reload or change of resolution
 releases that wait. Speculative completion never posts a window message.
 Neither worker holds the shared lock across file reads, codecs or UI callbacks.
+Shrinking the budget evicts excess pages immediately. Pausing preloads
+withdraws the current prediction and queues a release of idle handles.
+A worker first enabled from Settings inherits the launch-time JPEG mode and
+input and output limits. A preload count of 1 omits the speculative partner.
 
-The preview checks the encoded length of ordinary files and the unpacked
+Win32 checks the encoded length of ordinary files and the unpacked
 length of ZIP, 7z and RAR entries before allocating. Unknown-size entries
 use a bounded stream. The decode limit uses the reduced resolution for
 native JPEG and WebP and the full canvas for PNG and JPEG XL. Registered
 decoders must pass a full-size header check before
 fallback. These checks do not account for codec scratch space, high bit
 depth intermediates, archive dictionaries, multiple frames or the GPU.
-The regular viewer keeps its existing per-file size policy.
+The Ebitengine viewer keeps its existing per-file size policy.
 
 Run `make test-pure` to exercise the portable packages. On Windows with the
 native dependencies installed, run `go test -tags native_decode ./cmd/nvwin`
@@ -262,16 +299,20 @@ page or 1.875 MiB per fitted native preview. Run the Windows-only
 working set and commit for cache misses.
 
 `testdata/viewperf` measures both applications on an interactive Windows
-desktop. Pass the two EXEs via `-regular` and `-preview`. The test copies
-each to a temporary directory with a synthetic ZIP. It checks the center
+desktop. Pass Ebitengine via `-regular` and Win32 via `-preview`.
+The test copies each to a temporary directory with a private profile and
+synthetic ZIP. It checks the center
 pixel of its child window after launch and on every page change. Keep the
 center visible. Use `-pages 31 -turns 1` for 30 forward turns and 30 back,
 or the default two pages for warm revisits. The measurement includes message
 dispatch, composition and sampling. It does not measure display scanout.
+Use `-check-restore` to verify forwarding to a minimized window. See
+[Windows measurements](windows-default.ja.md) for longer runs and the
+scope of process, graphics and cache counters.
 
 ### Direct2D downscaling
 
-The preview chooses the sampling filter per page using the ratio of displayed
+Win32 chooses the sampling filter per page using the ratio of displayed
 pixels to decoded pixels. This accounts for decoders that already
 reduced the image. At 1:1 the translation of each page is snapped to device
 pixels after rotation and centering. At 61% to just below 100% a single
@@ -318,7 +359,14 @@ The test also accepts divisors 1, 4 and 8.
 
 ## Startup Flow
 
-The application startup path in `startup.go` is:
+Win32 parses the command line and loads the profile before opening any
+window. The first instance creates the native window, restores its saved
+client size in logical pixels, then constructs an empty `viewer.Session`.
+Opening arguments is asynchronous. Shutdown detaches the inbox and closes
+the listener before persisting changed preferences. The session drains its
+workers before native resources are destroyed.
+
+The Ebitengine startup sequence in `startup.go` follows these steps.
 
 1. Parse flags and configure log output.
 2. Load config from the default path or `-c`.
@@ -331,7 +379,7 @@ The application startup path in `startup.go` is:
    the game, and configure the window.
 8. Run `ebiten.RunGame`.
 
-### Forwarding launches to the regular viewer
+### Forwarding launches to Ebitengine
 
 On Windows a local, overlapped named pipe keeps a pending instance open
 across handoffs. Shutdown cancels a pending connect, waits until Windows has
@@ -350,12 +398,15 @@ still omit this field. An acknowledgement means the request is queued.
 Enumeration remains serial and a blocked filesystem operation can run
 past the deadline.
 
-### Forwarding launches to the Windows preview
+### Forwarding launches to Win32
 
-The preview opts in with `-single-instance`. It derives a separate key
-from the user SID, Windows session ID and elevation state. A secondary
-process forwards its absolute paths or requests activation before creating
-any window or Direct2D resources. Only the primary's options apply.
+Win32 uses a separate endpoint by default. Its key includes the application
+identity, user SID, Windows session ID, elevation state and lowercased
+absolute configuration path. `-single-instance=false` skips the endpoint.
+A secondary process forwards its absolute paths or requests activation
+before creating any window or Direct2D resources. Only the primary's
+options apply. Activation restores a minimized window without reopening
+the current collection.
 
 `launch.Inbox` accepts the latest selection even during window creation.
 An activation request preserves any queued paths. Acknowledgement means
@@ -364,7 +415,7 @@ a decode completion brings the UI thread back to `Session.Open`. Errors
 appear in the primary's title. The inbox detaches its nonblocking wake
 callback under a lock before the session and window shut down.
 
-## Main Design Boundaries
+## Ebitengine design boundaries and shared image loading
 
 ### `Game` is still the orchestration hub
 
@@ -398,7 +449,7 @@ This is one of the cleaner boundaries in the current codebase.
 
 ### Input is action-driven with special modes
 
-Most input flows through the action table in `actions.go`:
+The root action adapter in `actions.go` uses `actions.Definitions()`.
 
 - key strings are interpreted by `KeybindingManager`
 - mouse strings are interpreted by `MousebindingManager`
@@ -437,7 +488,7 @@ without parsing fixed-width integers. Padding differences break ties
 only after all other components compare equal. Both frontends match an
 opened file to its siblings by cleaned name, then check file identity
 before accepting a case variant. Sibling enumeration filters files before
-sorting. The regular viewer keeps lexical directory order in entry mode.
+sorting. The Ebitengine viewer keeps lexical directory order in entry mode.
 
 An archive entry's `EntryPath` shares storage with the suffix of its
 display path. Each collected archive page carries its one-based position in
@@ -459,7 +510,25 @@ The cache clears its reuse key before overwriting the
 buffer, even if the read fails. An identical foreground archive request can
 reuse the last entry after checking the file version and current size limit.
 This avoids reopening a solid RAR after checking a prospective partner.
-Ordinary files are reread. `ReadImage` returns independent bytes. The regular
+An input that outgrows its buffer can reserve up to 12.5% over the previous
+capacity, capped at the 8 MiB worker budget. The previous bytes are discarded.
+
+A 7z handle retains at most one useful position in an unfinished solid
+stream. On a rewind or a switch away from that stream it rebuilds the
+directory on the open file. This discards decoder dictionaries retained
+by the upstream reader at unusable offsets. Sequential reads continue to
+reuse the current dictionary.
+
+When moving backwards by a short distance, `solid.go` can save up to
+eight earlier image members from a prefix that must be decoded anyway.
+This uses the remaining input budget, including any spare for a spread.
+7z requires the same stream. RAR checks a short main-header hint only
+on a rewind. Unknown header layouts use the ordinary read. The archive
+library still validates the data. A hit requires the same file version,
+member number and name and rechecks the current input limit. No page
+beyond the requested member is read speculatively.
+
+Ordinary files are reread. `ReadImage` returns independent bytes. The Ebitengine
 viewer's `read_ms` now includes buffered file reads and archive extraction.
 When a Go decoder streams a file, its decode time includes file I/O.
 
@@ -477,10 +546,10 @@ On Windows, cached ZIP, 7z and RAR handles allow delete sharing so that
 Explorer can rename or replace a book. Each worker checks the opened
 handle's volume, file index, size and write time against the current path
 before reusing it. Other platforms use `os.SameFile` for identity. A change
-invalidates the handle. Already uploaded pages in the regular viewer are
+invalidates the handle. Already uploaded pages in the Ebitengine viewer are
 refreshed on an explicit open. Directory listings remain snapshots.
 
-The regular Windows viewer selects storage through `internal/textureplan`.
+The Windows Ebitengine viewer selects storage through `internal/textureplan`.
 The DirectX driver in Ebitengine 2.8 rounds each texture axis to a power
 of two. An atlas also needs a padding pixel. A dedicated bitmap avoids
 the padding at a power-of-two edge of at least 1024 pixels and avoids
@@ -488,12 +557,12 @@ atlas growth for a base texture of at least 32 MiB that is at least
 three quarters full. In automatic mode a single base texture of at least
 128 MiB can be split when the estimated tiled base area is at most half
 as large. The estimate includes the eight-pixel gutters and rounding of
-each tile. The regular viewer still tiles above 8192 pixels by default.
+each tile. The Ebitengine viewer still tiles above 8192 pixels by default.
 A positive `max_image_dimension` selects the explicit tiling threshold.
 The Windows heuristic also applies when a user overrides the graphics
 driver. Other platforms keep dimension-based splitting.
 
-On Windows the regular viewer also trims the LRU at an estimated 512 MiB
+On Windows the Ebitengine viewer also trims the LRU at an estimated 512 MiB
 of base textures, alongside the configured entry limit. It charges each
 uploaded tile once using its actual core and gutters with DirectX rounding.
 Atlas sharing, mipmaps, staging and driver overhead are outside the estimate.
@@ -523,8 +592,8 @@ With native decode enabled:
   fetched by `make windows-deps` with the matching `WINDOWS_ARCH`; see
   `THIRD_PARTY_NOTICES.md` for their licence terms) for PNG and WebP, and
   the Windows Imaging Component (WIC) for JPEG and as the PNG fallback.
-- Each image worker in the regular viewer and the foreground worker in the
-  preview hold a COM multithreaded apartment reference during their lifetime.
+- Each image worker in the Ebitengine viewer and the foreground worker in the
+  Win32 viewer hold a COM multithreaded apartment reference during their lifetime.
   Individual WIC decodes lock their OS thread, open a single frame, resolve
   the display hint and copy directly into Go-owned RGBA. The input stays
   pinned until the WIC memory stream closes. No COM frame survives a decode.
@@ -533,7 +602,7 @@ With native decode enabled:
 - WIC JPEG output uses the smallest of the full, half, quarter and eighth
   sizes covering the requested fit. When reducing, the scaler uses high
   quality cubic interpolation to suppress aliasing before upload. A failed
-  scaler initialization or the preview's `-fast-jpeg` switch selects Fant
+  scaler initialization or the Win32 `-fast-jpeg` switch selects Fant
   interpolation. The output dimensions and cache accounting stay the same.
 - Windows x64 uses MinGW-w64 GCC; ARM64 uses Zig's C/C++ cross-compiler
   targeting `aarch64-windows-gnu`. The decode implementation is shared.
@@ -632,7 +701,7 @@ before averaging and counts only real samples at partial edges. The
 temporary sums cost eight bytes per output pixel during decoding. The
 retained RGBA buffer costs four. libjxl's own working memory is additional.
 
-The regular viewer uses `imgCacheKey{pageID, tier}`. The page ID combines
+The Ebitengine viewer uses `imgCacheKey{pageID, tier}`. The page ID combines
 the display path and archive entry number. Separate budget and full tiers
 prevent a late budget result from overwriting a full-resolution one.
 `GetImage` prefers the full tier and otherwise
@@ -644,7 +713,7 @@ by this cancellation still receives a refresh.
 Visible pages keep their textures across LRU eviction, including both
 pages of a spread when the configured cache size is one.
 
-The regular viewer enqueues the visible pages before computing a bounded
+The Ebitengine viewer enqueues the visible pages before computing a bounded
 set of nearby indices. The worker wakes on a coalesced signal and selects
 visible misses, then visible refinements, then predictions. Moving to a new
 view retires queued and running foreground requests for pages that left
@@ -671,7 +740,7 @@ new collection generation so replaced files and archives are read again
 and outstanding loads from the previous collection cannot publish stale pixels.
 
 Zoom and layout use original pixels (`DisplayImage.SourceBounds`). Both
-frontends share canvas dimensions, rotation and placement. The regular
+frontends share canvas dimensions, rotation and placement. The Ebitengine
 viewer computes fit and decode budgets from the physical backbuffer size,
 including when only the monitor DPI changes. Known page dimensions determine
 the share of a spread allocated to each page. Initial edge alignment waits
@@ -688,7 +757,7 @@ out a pair.
 
 - either image is missing
 - either image is extremely tall or wide
-- the aspect ratios differ by more than the configured factor (1.5 in the preview)
+- the aspect ratios differ by more than the configured factor (1.5 by default)
 - both pages match learned proportions within a factor of 1.12
 
 `navlogic.LearnSpread` records each distinct ratio from the current view.
@@ -718,13 +787,23 @@ to preserve navigation continuity.
 
 ### Config application
 
-Config loading is defensive:
+`internal/config.Load` decodes into a private copy of the defaults. A
+bad read or malformed JSON leaves the fallback clean. Invalid bindings
+can fall back by device. Shared bounds apply to loaded values and to the
+two editors. The Win32 profile distinguishes saved values, initial values
+after flag processing and live values. Unchanged command-line overrides
+stay out of the file.
 
-- defaults are populated first
-- invalid or missing fields are corrected during load
-- missing key/mouse bindings are backfilled from defaults
+`config.Update` merges only changed fields with the current JSON object.
+It retains unknown fields and sparse bindings and rejects conflicting
+edits visible at the time of the read. When creating a file, Ebitengine
+uses `UpdateOrCreate` for its editable template. Windows writers in the
+same session use a named mutex keyed by the resolved write path across
+the read, merge and replacement. They wait up to 1.5 seconds. Other
+systems serialize writes within the process. External editors do not
+participate in this lock and can still race after the read.
 
-The EbitenUI settings panel is generated from the shared `settingSpec`
+The EbitenUI settings panel is generated from its own `settingSpec`
 catalog as a scrollable two-column setting/editor grid. Numeric editors
 support both step buttons and direct text entry; text is committed on
 Enter, focus change, or Save and clamped through the same bounds used by
@@ -741,13 +820,13 @@ unusable.
 
 ### Rendering optimization
 
-The regular viewer selects its filter after mapping decoded pixels to device
+The Ebitengine viewer selects its filter after mapping decoded pixels to device
 pixels. It snaps each page to the pixel grid at 1:1. Between half size
 (inclusive) and 1:1 (exclusive), `downscale.kage` evaluates a separable
 six-tap filter in one draw without an intermediate image. The coefficients
 cancel one-pixel stripes at any phase. They retain progressively more
 four-pixel detail toward 80%. Samples are clamped to the texture bounds and
-the result to valid premultiplied color. Below half size the regular viewer
+the result to valid premultiplied color. Below half size the Ebitengine viewer
 uses Ebitengine's built-in linear filter with mipmaps. The tile gutters
 cover the shader footprint and keep the first three mip levels aligned with
 an untiled image. The extra pixels also count toward the texture plan.
