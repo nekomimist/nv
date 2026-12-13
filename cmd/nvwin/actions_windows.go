@@ -79,6 +79,7 @@ var controlGroups = []controlGroup{
 	}},
 	{"Window", []control{
 		{"fullscreen", "Toggle fullscreen", false}, {"reset_window_size", "Reset window size", false},
+		{"info", "Toggle image information", false},
 		{"reload", "Clear cache and reload", false}, {"help", "Show controls", false}, {"exit", "Quit", false},
 	}},
 }
@@ -331,6 +332,8 @@ func (w *window) execute(a *viewer.Session, id string) bool {
 		a.Pan(0, -1)
 	case "pan_down":
 		a.Pan(0, 1)
+	case "info":
+		w.toggleInfo(a)
 	case "reload":
 		a.Reload()
 	case "fast_scale":
@@ -347,11 +350,17 @@ func (w *window) execute(a *viewer.Session, id string) bool {
 	case "toggle_book_mode":
 		cfg.BookMode = !cfg.BookMode
 		a.ToggleBook()
+		if w.infoSession != nil && !cfg.BookMode && w.info.Book {
+			a.Redraw()
+		}
 	case "mark_prejoined_spread":
 		a.MarkSpread()
 	case "toggle_reading_direction":
 		cfg.RightToLeft = !cfg.RightToLeft
 		a.ToggleDirection()
+		if w.infoSession != nil && w.info.Book && w.info.RTL != cfg.RightToLeft {
+			a.Redraw()
+		}
 	case "cycle_sort":
 		cfg.SortMethod = (cfg.SortMethod + 1) % 3
 		a.SetOrder(collection.Order(cfg.SortMethod))

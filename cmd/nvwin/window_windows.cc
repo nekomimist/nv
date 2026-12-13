@@ -167,7 +167,10 @@ struct page {
     }
 };
 
+#include "info_windows.h"
+
 struct nv_window {
+    info_overlay info{};
     HWND hwnd{};
     panel dialog{};
     HDROP drop{};
@@ -464,6 +467,10 @@ int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int
 
 void nv_dismiss_panel(nv_window *w) { w->dialog.dismiss(); }
 
+void nv_info(nv_window *w, const uint16_t *text, float size) {
+    w->info.set(reinterpret_cast<const wchar_t *>(text), size);
+}
+
 void nv_error(const uint16_t *text) {
     MessageBoxW(nullptr, reinterpret_cast<const wchar_t *>(text), L"NV", MB_ICONERROR);
 }
@@ -591,6 +598,7 @@ static HRESULT upload_region(ID2D1RenderTarget *target, page &p, const uint8_t *
 static uint32_t check_target(nv_window *w, HRESULT hr) {
     if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
         nv_clear(w);
+        release(w->info.brush);
         release(w->target);
     }
     return hr;
@@ -638,6 +646,8 @@ uint32_t nv_draw(nv_window *w, float x, float y, float scale, int rotation, int 
             t->BeginDraw();
             draw_content(w, t, x, y, scale, rotation, width, height, leftWidth, leftHeight, rightWidth,
                          rightHeight, flips);
+            if (!w->info.text.empty())
+                w->info.draw(t, window_dpi(w->hwnd));
             return t->EndDraw();
         };
         hr = draw();

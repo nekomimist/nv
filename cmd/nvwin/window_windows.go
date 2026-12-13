@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ld2d1 -luser32 -lshell32 -lgdi32
+#cgo LDFLAGS: -ld2d1 -ldwrite -luser32 -lshell32 -lgdi32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "window.h"
 */
@@ -25,6 +25,8 @@ import (
 )
 
 type window struct {
+	infoSession   *viewer.Session
+	info          annotation
 	bindings      bindings
 	wheel         wheelState
 	profile       profile
@@ -223,6 +225,9 @@ func (w *window) Draw(p viewer.Placement, rotation int, canvas, left, right imag
 				return err
 			}
 		}
+	}
+	if w.infoSession != nil {
+		w.updateInfo(p, rotation)
 	}
 	hr := C.nv_draw(w.ptr, C.float(p.X), C.float(p.Y), C.float(p.Scale), C.int(rotation),
 		C.int(canvas.X), C.int(canvas.Y), C.int(left.X), C.int(left.Y), C.int(right.X), C.int(right.Y), C.int(p.Flip))

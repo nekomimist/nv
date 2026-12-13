@@ -21,6 +21,7 @@ void nv_resize(nv_window *w, int width, int height);
 int nv_show(nv_window *w, int fullscreen);
 nv_extent nv_normal_size(nv_window *w);
 void nv_title(nv_window *w, const uint16_t *text);
+void nv_info(nv_window *w, const uint16_t *text, float size);
 void nv_error(const uint16_t *text);
 void nv_mouse(nv_window *w, int enabled, int pan, int threshold, int delay, uint32_t doubles);
 void nv_cancel_input(nv_window *w);

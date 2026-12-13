@@ -4,12 +4,13 @@ package scaling
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ld2d1 -ld3d11 -luser32 -lshell32 -lgdi32 -lpsapi
+#cgo LDFLAGS: -ld2d1 -ldwrite -ld3d11 -luser32 -lshell32 -lgdi32 -lpsapi
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include <stdint.h>
 void *measure_open(int warp);
 size_t measure_peak();
 void measure_close(void *);
+int measure_info(void *, uint8_t *, int, int, int);
 int measure_scale(void *, const uint8_t *, int decoded, int original, uint8_t *, int size);
 int measure_region(void *, const uint8_t *, int, int, int, int, int, int, int, int,
                    float, float, float, int, int, int, int, int, uint8_t *, int, int, int, int);
@@ -70,6 +71,15 @@ func (s scene) region(t *testing.T, img *image.RGBA, r image.Rectangle, slot int
 		C.int(page.X), C.int(page.Y), (*C.uint8_t)(&out[0]), C.int(screen.X), C.int(screen.Y), mode, C.int(p.Flip))
 	if rc != 0 {
 		t.Fatal("Direct2D region readback failed")
+	}
+	return out
+}
+
+func (s scene) infoPixels(t *testing.T, w, h, dpi int) []byte {
+	t.Helper()
+	out := make([]byte, w*h*4)
+	if C.measure_info(s.p, (*C.uint8_t)(&out[0]), C.int(w), C.int(h), C.int(dpi)) != 0 {
+		t.Fatal("draw info")
 	}
 	return out
 }

@@ -78,6 +78,7 @@ type viewTarget struct {
 // Keep just enough information to reuse the surface's bitmap, even after
 // the matching CPU pixels have been evicted.
 type residentPage struct {
+	decoded    image.Point
 	revision   uint64
 	resolution float64
 }
@@ -368,6 +369,7 @@ func (a *Session) upload(left, right Page) error {
 		}
 		b := page.Pixels.Bounds().Size()
 		a.slots[slot] = residentPage{
+			decoded:    b,
 			revision:   page.revision,
 			resolution: min(1, float64(b.X)/float64(page.Source.X), float64(b.Y)/float64(page.Source.Y)),
 		}

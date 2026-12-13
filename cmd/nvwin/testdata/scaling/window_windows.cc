@@ -68,3 +68,29 @@ extern "C" int measure_region(fixture *scene, const uint8_t *input, int w, int h
     CHECK(surface.pixels->Unmap());
     return 0;
 }
+
+// Exercise the real DirectWrite layout on an offscreen target, including
+// the coordinate reset after an image transform and layout reuse.
+extern "C" int measure_info(fixture *scene, uint8_t *out, int sw, int sh, int dpi) {
+    if (!scene->warp)
+        CHECK(ensure_target(scene->w));
+    readback surface;
+    if (surface.open(scene->target(), D2D1::SizeU(sw, sh)))
+        return 1;
+    auto rt = surface.target;
+    info_overlay info{};
+    info.set(L"4 / 20    ·    75.0%\n2048 × 1536    ·    page.png", 15);
+    for (int i = 0; i < 2; ++i) {
+        rt->BeginDraw();
+        rt->Clear(D2D1::ColorF(0x808080));
+        rt->SetTransform(D2D1::Matrix3x2F::Rotation(90));
+        info.draw(rt, dpi);
+        CHECK(rt->EndDraw());
+    }
+    if (surface.capture())
+        return 1;
+    for (int row = 0; row < sh; ++row)
+        std::memcpy(out + row * sw * 4, surface.mapped.bits + row * surface.mapped.pitch, sw * 4);
+    CHECK(surface.pixels->Unmap());
+    return 0;
+}
