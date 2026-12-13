@@ -128,7 +128,7 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input 
 		if err != nil {
 			return nil, err
 		}
-		defer f.Close()
+		defer closeInput(f)
 		info, err := f.Stat()
 		if err != nil {
 			return nil, err

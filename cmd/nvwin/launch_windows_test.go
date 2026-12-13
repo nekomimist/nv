@@ -17,6 +17,7 @@ import (
 
 	"nv/internal/launch"
 	"nv/internal/viewer"
+	"nv/testdata/testio"
 )
 
 // Give every test its own endpoint, even when the user is running NV.
@@ -48,7 +49,7 @@ func startTestInstance(t *testing.T, key string) *launch.Inbox {
 func forward(t *testing.T, key string, args ...string) {
 	t.Helper()
 	m := launch.New(key, nil)
-	defer m.Close()
+	defer testio.Close(t, m)
 	if primary, err := m.AcquireOrForward(args, new(launch.Inbox).Handle); err != nil || primary {
 		t.Fatalf("forward: primary=%v, err=%v", primary, err)
 	}

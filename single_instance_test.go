@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"nv/internal/launch"
+	"nv/testdata/testio"
 )
 
 func localEndpoint(t *testing.T) string {
@@ -26,15 +27,14 @@ func TestPureIPCBurst(t *testing.T) {
 	if err != nil || !primary {
 		t.Fatalf("start primary: %t, %v", primary, err)
 	}
-	defer m.Close()
+	defer testio.Close(t, m)
 	done := make(chan error, cap(bridge.requests))
 	for range cap(done) {
 		go func() {
 			other := launch.New(endpoint, nil)
 			primary, err := other.AcquireOrForward(nil, bridge.prepareRequest)
 			if primary {
-				other.Close()
-				err = errors.New("started a second primary")
+				err = errors.Join(errors.New("started a second primary"), other.Close())
 			}
 			done <- err
 		}()
@@ -45,7 +45,7 @@ func TestPureIPCBurst(t *testing.T) {
 		}
 	}
 	other := launch.New(endpoint, nil)
-	defer other.Close()
+	defer testio.Close(t, other)
 	primary, err = other.AcquireOrForward(nil, bridge.prepareRequest)
 	if primary || err == nil || err.Error() != "existing instance is busy" || len(bridge.requests) != cap(done) {
 		t.Fatalf("full queue: primary=%v, %v, len=%d", primary, err, len(bridge.requests))
@@ -60,7 +60,7 @@ func TestPureIPCForward(t *testing.T) {
 	if err != nil || !primary {
 		t.Fatalf("start primary: %t, %v", primary, err)
 	}
-	defer m.Close()
+	defer testio.Close(t, m)
 	path := filepath.Join(t.TempDir(), "第 1 話.png")
 	if err := os.WriteFile(path, nil, 0600); err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestPureIPCForward(t *testing.T) {
 		other := launch.New(endpoint, nil)
 		primary, err := other.AcquireOrForward(args, bridge.prepareRequest)
 		if err != nil || primary {
-			other.Close()
+			testio.Close(t, other)
 			t.Fatalf("forward: primary=%t, err=%v", primary, err)
 		}
 		select {
@@ -91,7 +91,7 @@ func TestPureIPCForward(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := launch.New(endpoint, nil)
-	defer next.Close()
+	defer testio.Close(t, next)
 	if ok, err := next.AcquireOrForward(nil, bridge.prepareRequest); err != nil || !ok {
 		t.Fatalf("could not start a new primary after close: %v", err)
 	}

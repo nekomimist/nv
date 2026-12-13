@@ -104,7 +104,9 @@ func checkHelp(t *testing.T, want string) uintptr {
 				t.Fatalf("unexpected length %d in row %d", n, i)
 			}
 			buf := make([]uint16, n+1)
-			send.Call(list, 0x189, i, uintptr(unsafe.Pointer(&buf[0]))) // LB_GETTEXT
+			if got, _, _ := send.Call(list, 0x189, i, uintptr(unsafe.Pointer(&buf[0]))); got != n { // LB_GETTEXT
+				t.Fatalf("row %d returned %d characters, want %d", i, got, n)
+			}
 			text.WriteString(windows.UTF16ToString(buf))
 			text.WriteString("\r\n")
 		}
@@ -156,14 +158,16 @@ func TestWindowPageDialog(t *testing.T) {
 	}
 	for _, value := range []string{"", "0", "70002", "12a", "000000000012", "4294967297"} {
 		set(value)
-		send.Call(dlg, 0x111, 1, 0) // WM_COMMAND, IDOK
+		_, _, _ = send.Call(dlg, 0x111, 1, 0) // WM_COMMAND, IDOK
 		if findPanel("Go to page") != dlg {
 			t.Fatalf("accepted %q", value)
 		}
 	}
 	set("70001")
 	// Let IsDialogMessage dispatch Enter to the default button.
-	user.NewProc("PostMessageW").Call(edit, 0x100, 0x0d, 1)
+	if ok, _, err := user.NewProc("PostMessageW").Call(edit, 0x100, 0x0d, 1); ok == 0 {
+		t.Fatalf("posting Enter: %v", err)
+	}
 	w.await(t, s, "[70001/70001]", 2)
 	if findPanel("Go to page") != 0 {
 		t.Fatal("accepted page left the dialog open")
@@ -173,7 +177,7 @@ func TestWindowPageDialog(t *testing.T) {
 	if text != "70001" {
 		t.Fatalf("wrong preselected page %q", text)
 	}
-	send.Call(dlg, 0x111, 2, 0) // IDCANCEL
+	_, _, _ = send.Call(dlg, 0x111, 2, 0) // IDCANCEL
 	if findPanel("Go to page") != 0 {
 		t.Fatal("cancel did not dismiss the dialog")
 	}
@@ -210,7 +214,7 @@ func TestDialogControls(t *testing.T) {
 	if text != "91023" {
 		t.Fatalf("page input: %q", text)
 	}
-	windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW").Call(dlg, 0x10, 0, 0) // WM_CLOSE
+	_, _, _ = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW").Call(dlg, 0x10, 0, 0) // WM_CLOSE
 	if findPanel("Go to page") != 0 {
 		t.Fatal("failed to close page input")
 	}
@@ -265,7 +269,7 @@ func TestHelpNavigation(t *testing.T) {
 	if page <= 0 {
 		t.Fatal("Page Down did not scroll help")
 	}
-	send.Call(dlg, 0x1a, 0, 0) // WM_SETTINGCHANGE posts a layout update
+	_, _, _ = send.Call(dlg, 0x1a, 0, 0) // WM_SETTINGCHANGE posts a layout update
 	w.Wake()
 	if !w.dispatch(s) || top() != page {
 		t.Fatalf("recomputing help layout moved row %d to %d", page, top())

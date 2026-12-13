@@ -225,7 +225,7 @@ func TestPreloadSpreadSelection(t *testing.T) {
 					t.Fatal(err)
 				}
 				if err := png.Encode(f, image.NewGray(image.Rect(0, 0, w, 12))); err != nil {
-					f.Close()
+					_ = f.Close()
 					t.Fatal(err)
 				}
 				if err := f.Close(); err != nil {

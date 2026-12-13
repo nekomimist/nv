@@ -84,7 +84,7 @@ func (s RenderStateSnapshot) Equals(other RenderStateSnapshot) bool {
 		// If both are active, compare messages and times
 		if sActive && otherActive {
 			return s.OverlayMessage == other.OverlayMessage &&
-				s.OverlayMessageTime == other.OverlayMessageTime
+				s.OverlayMessageTime.Equal(other.OverlayMessageTime)
 		}
 
 		// One active, one inactive - not equal

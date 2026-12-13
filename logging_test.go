@@ -187,8 +187,13 @@ func TestConfigureLogOutputWritesToFile(t *testing.T) {
 	}
 
 	infoKV("startup", "log_file_enabled", "path", logPath)
-	if err := file.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
+	closeLogOutput(file)
+	if log.Writer() != os.Stderr {
+		t.Fatal("logger still points at the closed log file")
+	}
+	// Windows may report an invalid handle for Stat after Close.
+	if _, err := file.Stat(); err == nil {
+		t.Fatal("log file is still open")
 	}
 
 	data, err := os.ReadFile(logPath)

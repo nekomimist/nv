@@ -19,8 +19,6 @@ import (
 var errNativeUnavailable = errors.New("native decoder unavailable")
 var errImageTooLarge = errors.New("image exceeds decoder limits")
 
-const nativePNGMinPixels = 1_000_000
-
 // Hint expresses the largest size the caller needs. A zero field means "no
 // limit" -- decode at full resolution on that axis.
 type Hint struct {
@@ -161,7 +159,7 @@ func DecodeFileScaled(path string, hint Hint) (image.Image, Info, error) {
 		if err != nil {
 			return nil, Info{}, err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }() // Read-only, no writes to flush.
 
 		img, _, err := image.Decode(f)
 		if err != nil {

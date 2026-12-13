@@ -195,7 +195,7 @@ func main() {
 		fatalKV("startup", "log_output_configure_failed", "path", opts.logPath, "error", err)
 	}
 	if logFile != nil {
-		defer logFile.Close()
+		defer closeLogOutput(logFile)
 		infoKV("startup", "log_file_enabled", "path", opts.logPath)
 	}
 
@@ -212,7 +212,11 @@ func main() {
 	if !isPrimary {
 		return
 	}
-	defer instanceManager.Close()
+	defer func() {
+		if err := instanceManager.Close(); err != nil {
+			warnKV("single_instance", "close_failed", "error", err)
+		}
+	}()
 
 	debugKV("startup", "options_parsed",
 		"config_path", opts.configPath,

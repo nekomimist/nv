@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"nv/testdata/testio"
 )
 
 // Alternate entries so the borrowed variant must actually read each page.
@@ -17,7 +19,7 @@ func BenchmarkImageInput(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer f.Close()
+	defer testio.Close(b, f)
 	z := zip.NewWriter(f)
 	var disk, archive [2]ImagePath
 	data := make([]byte, 2<<20)

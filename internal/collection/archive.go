@@ -165,8 +165,7 @@ func readStandardZIP(f *zip.File, dst []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
-	return readSizedEntry(rc, f.UncompressedSize64, dst)
+	return readAndCloseEntry(rc, f.UncompressedSize64, dst)
 }
 
 // Each sevenzip.File retains its reader and its decompressed-stream pool.
@@ -205,8 +204,7 @@ func (h *sevenZipArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byt
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
-	return readSizedEntry(rc, f.UncompressedSize, dst)
+	return readAndCloseEntry(rc, f.UncompressedSize, dst)
 }
 
 // A RAR cursor can advance only. For a numbered page, the current position
@@ -313,6 +311,16 @@ func readStream(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+// ZIP and 7z readers can fail when finishing a stream. Preserve any
+// earlier read error and only publish the bytes after a clean close.
+func readAndCloseEntry(r io.ReadCloser, size uint64, dst []byte) ([]byte, error) {
+	data, err := readSizedEntry(r, size, dst)
+	if closeErr := r.Close(); err == nil && closeErr != nil {
+		return nil, fmt.Errorf("close archive entry: %w", closeErr)
+	}
+	return data, err
 }
 
 // readSizedEntry avoids ReadAll's final copy on typical images. Limit

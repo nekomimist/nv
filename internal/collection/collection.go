@@ -61,6 +61,10 @@ func siblingDirectory(path string) (dir, prefix string) {
 	return filepath.Dir(path), prefix
 }
 
+// Files and directory listings are read-only. Preserve the result of
+// the read or cancellation when releasing the underlying OS handle.
+func closeInput(c io.Closer) { _ = c.Close() }
+
 func siblings(ctx context.Context, path string, order func([]ImagePath)) ([]ImagePath, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -70,7 +74,7 @@ func siblings(ctx context.Context, path string, order func([]ImagePath)) ([]Imag
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer closeInput(f)
 	// os.ReadDir sorts every entry, including files the viewer will
 	// ignore. Read in filesystem order with a bounded batch instead.
 	var paths []ImagePath
@@ -115,7 +119,7 @@ func collect(ctx context.Context, args []string, order func([]ImagePath), skippe
 				skipped(path, err)
 				return
 			}
-			defer h.Close()
+			defer closeInput(h)
 			base := len(paths)
 			number := 0
 			for e := range h.Entries {

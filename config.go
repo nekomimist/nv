@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -464,21 +465,22 @@ func saveConfigToPath(config Config, configPath string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
 	if info != nil {
 		err = tmp.Chmod(info.Mode().Perm())
 	}
 	if err == nil {
 		_, err = tmp.Write(data)
 	}
-	closeErr := tmp.Close()
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), configPath)
+	}
 	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if err := os.Rename(tmp.Name(), configPath); err != nil {
+		if removeErr := os.Remove(tmp.Name()); removeErr != nil && !os.IsNotExist(removeErr) {
+			return errors.Join(err, removeErr)
+		}
 		return err
 	}
 	infoKV("config", "config_saved", "path", configPath)

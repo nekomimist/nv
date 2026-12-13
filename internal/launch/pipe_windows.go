@@ -82,7 +82,7 @@ func (l *pipeListener) Accept() (connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer windows.CloseHandle(event)
+	defer func() { _ = windows.CloseHandle(event) }()
 	ov := windows.Overlapped{HEvent: event}
 	var pin runtime.Pinner
 	pin.Pin(&ov)

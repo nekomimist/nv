@@ -61,7 +61,7 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	return options, flags.Args(), nil
 }
 
-func run(args []string) error {
+func run(args []string) (runErr error) {
 	options, args, err := parseOptions(args)
 	if err != nil {
 		return err
@@ -78,7 +78,11 @@ func run(args []string) error {
 		if err != nil || !primary {
 			return err
 		}
-		defer manager.Close()
+		defer func() {
+			if err := manager.Close(); err != nil && runErr == nil {
+				runErr = fmt.Errorf("close single-instance listener: %w", err)
+			}
+		}()
 	}
 	w, err := openWindow(false)
 	if err != nil {

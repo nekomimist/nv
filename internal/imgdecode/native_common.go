@@ -8,6 +8,8 @@ import (
 	"math"
 )
 
+const nativePNGMinPixels = 1_000_000
+
 func decodeNative(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	switch {
 	case HasJPEGSignature(data):

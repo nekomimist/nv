@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"nv/testdata/testio"
 )
 
 type bufferedConn struct{ *bytes.Buffer }
@@ -46,30 +48,30 @@ func TestPureIPCListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	client, err := dial(endpoint, time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer client.Close()
-	server, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer server.Close()
-	if err := server.SetDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := server.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("silent client: %v", err)
-	}
-	client.Close()
-	server.Close()
+	defer testio.Close(t, listener)
+	t.Run("silent client", func(t *testing.T) {
+		client, err := dial(endpoint, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer testio.Close(t, client)
+		server, err := listener.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer testio.Close(t, server)
+		if err := server.SetDeadline(time.Now().Add(25 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("silent client: %v", err)
+		}
+	})
 	// There is no active connection and Accept has not been called
 	// again. Another process must still see an existing primary.
 	other, err := listen(endpoint)
 	if other != nil {
-		defer other.Close()
+		defer testio.Close(t, other)
 	}
 	if !errors.Is(err, errEndpointInUse) {
 		t.Fatalf("lost ownership between accepts: %v", err)
@@ -82,7 +84,7 @@ func TestPureIPCReplyTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer testio.Close(t, listener)
 	// The OS accepts a small request even though the primary is stalled.
 	_, err = m.send(Request{ActivateOnly: true}, 25*time.Millisecond)
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
@@ -102,7 +104,7 @@ func TestPureIPCIdleClose(t *testing.T) {
 		close(started)
 		conn, err := listener.Accept()
 		if conn != nil {
-			conn.Close()
+			err = errors.Join(err, conn.Close())
 		}
 		done <- err
 	}()
@@ -132,12 +134,12 @@ func TestPureIPCClose(t *testing.T) {
 	if err != nil || !primary {
 		t.Fatalf("start primary: %t, %v", primary, err)
 	}
-	defer m.Close()
+	defer testio.Close(t, m)
 	client, err := dial(m.endpoint, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer testio.Close(t, client)
 	if _, err = client.Write([]byte("{")); err != nil {
 		t.Fatal(err)
 	}

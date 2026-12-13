@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"image"
 	"image/png"
 	"os"
@@ -14,12 +15,8 @@ import (
 
 func TestGUI_DuplicateArchiveMembersSurviveSorting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "same.zip")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	z := zip.NewWriter(f)
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
 	for i, name := range []string{"p.png", "p.png", "a.png"} {
 		w, err := z.Create(name)
 		if err != nil {
@@ -32,7 +29,7 @@ func TestGUI_DuplicateArchiveMembersSurviveSorting(t *testing.T) {
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Close(); err != nil {
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := collectImages([]string{path}, SortEntryOrder)

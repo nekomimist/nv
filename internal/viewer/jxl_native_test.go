@@ -73,9 +73,10 @@ func TestJXLDisplayPixels(t *testing.T) {
 	for _, name := range []string{"gray", "gray16", "opaque", "alpha", "lossy", "opaque16", "deep"} {
 		t.Run(name, func(t *testing.T) {
 			w, h := 257, 263
-			if name == "gray" || name == "gray16" {
+			switch name {
+			case "gray", "gray16":
 				w, h = 5, 3
-			} else if name == "deep" {
+			case "deep":
 				// Exercise parallel, partial scanlines.
 				w, h = 1031, 521
 			}

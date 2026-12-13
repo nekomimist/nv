@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"weak"
+
+	"nv/testdata/testio"
 )
 
 // requireFixture skips the test if the given fixture file is not present.
@@ -33,7 +35,7 @@ func firstFileEntryName(t *testing.T, archivePath string) string {
 	if err != nil {
 		t.Fatalf("openArchiveHandle(%s): %v", archivePath, err)
 	}
-	defer h.Close()
+	defer testio.Close(t, h)
 
 	for e := range h.Entries {
 		if !e.IsDir {
@@ -50,7 +52,7 @@ func fileEntryNames(t *testing.T, archivePath string) []string {
 	if err != nil {
 		t.Fatalf("openArchiveHandle(%s): %v", archivePath, err)
 	}
-	defer h.Close()
+	defer testio.Close(t, h)
 
 	var names []string
 	for e := range h.Entries {
@@ -113,7 +115,7 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("openArchiveHandle: %v", err)
 			}
-			defer readHandle.Close()
+			defer testio.Close(t, readHandle)
 
 			sawFile := false
 			for _, entry := range entries {
@@ -135,11 +137,10 @@ func TestPureArchiveHandleRoundTrip(t *testing.T) {
 					t.Fatalf("openArchiveHandle (compare): %v", err)
 				}
 				want, err := compareHandle.ReadEntry(ImagePath{EntryPath: entry.Name}, 0, nil)
+				testio.Close(t, compareHandle)
 				if err != nil {
-					compareHandle.Close()
 					t.Fatalf("compare ReadEntry(%q): %v", entry.Name, err)
 				}
-				compareHandle.Close()
 
 				if !bytes.Equal(data, want) {
 					t.Fatalf("ReadEntry(%q) mismatch: got %d bytes, want %d bytes", entry.Name, len(data), len(want))
@@ -179,7 +180,7 @@ func TestPureArchiveHandleOutOfOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("openArchiveHandle: %v", err)
 			}
-			defer handle.Close()
+			defer testio.Close(t, handle)
 
 			if _, err := handle.ReadEntry(ImagePath{EntryPath: later}, 0, nil); err != nil {
 				t.Fatalf("ReadEntry(later=%q): %v", later, err)
@@ -262,7 +263,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		defer h.Close()
+		defer testio.Close(t, h)
 		return h.ReadEntry(ImagePath{EntryPath: originalEntry}, 0, nil)
 	})()
 	if err != nil {
@@ -287,7 +288,7 @@ func TestPureArchiveHandleCacheStaleness(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		defer h.Close()
+		defer testio.Close(t, h)
 		return h.ReadEntry(ImagePath{EntryPath: replacementEntry}, 0, nil)
 	})()
 	if err != nil {
@@ -349,6 +350,35 @@ func TestPureArchiveHandleCacheLRUBound(t *testing.T) {
 type checksumFailure struct{}
 
 func (checksumFailure) Read(p []byte) (int, error) { return copy(p, "abc"), io.ErrUnexpectedEOF }
+
+type failingEntryCloser struct {
+	io.Reader
+	closes int
+}
+
+func (r *failingEntryCloser) Close() error {
+	r.closes++
+	return io.ErrClosedPipe
+}
+
+func TestReadAndCloseEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		src  io.Reader
+		want error
+	}{
+		{"close failure", bytes.NewBufferString("abc"), io.ErrClosedPipe},
+		{"read failure takes precedence", checksumFailure{}, io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &failingEntryCloser{Reader: tc.src}
+			data, err := readAndCloseEntry(r, 3, nil)
+			if data != nil || !errors.Is(err, tc.want) || r.closes != 1 {
+				t.Fatalf("data=%q, err=%v, closes=%d", data, err, r.closes)
+			}
+		})
+	}
+}
 
 func TestReadSizedEntry(t *testing.T) {
 	for _, tc := range []struct {

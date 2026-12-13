@@ -73,6 +73,6 @@ func statSource(path string) (FileVersion, error) {
 	if err != nil {
 		return FileVersion{}, err
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 	return sourceVersion(path, h)
 }

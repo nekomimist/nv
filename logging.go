@@ -57,6 +57,14 @@ func configureLogOutput(path string) (*os.File, error) {
 	return file, nil
 }
 
+func closeLogOutput(file *os.File) {
+	// Detach the file before reporting a close failure through the logger.
+	log.SetOutput(os.Stderr)
+	if err := file.Close(); err != nil {
+		warnKV("startup", "log_file_close_failed", "path", file.Name(), "error", err)
+	}
+}
+
 func logFileWriter(file io.Writer, console io.Writer) io.Writer {
 	return io.MultiWriter(file, console)
 }

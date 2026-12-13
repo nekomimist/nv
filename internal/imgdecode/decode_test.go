@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	jpegxl "github.com/gen2brain/jxl"
+
+	"nv/testdata/testio"
 )
 
 func TestDecodeBytesPNGMatchesBounds(t *testing.T) {
@@ -185,7 +187,7 @@ func TestDecodeConfigLargeJXLFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open fixture: %v", err)
 	}
-	defer f.Close()
+	defer testio.Close(t, f)
 
 	cfg, format, err := image.DecodeConfig(f)
 	if err != nil {

@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"nv/testdata/testio"
 )
 
 var (
@@ -52,7 +54,7 @@ func writeArchive(t *testing.T, dest string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer testio.Close(t, file)
 	z := zip.NewWriter(file)
 	img := image.NewRGBA(image.Rect(0, 0, size, size))
 	for y := range size {

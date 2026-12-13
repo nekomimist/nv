@@ -57,8 +57,8 @@ func dropTarget(t *testing.T, w *window) func(...string) {
 		if p == 0 {
 			t.Fatal(err)
 		}
-		kernel.NewProc("RtlMoveMemory").Call(p, uintptr(unsafe.Pointer(&block[0])), size)
-		user.NewProc("SendMessageW").Call(hwnd, 0x233, p, 0) // WM_DROPFILES transfers ownership.
+		_, _, _ = kernel.NewProc("RtlMoveMemory").Call(p, uintptr(unsafe.Pointer(&block[0])), size)
+		_, _, _ = user.NewProc("SendMessageW").Call(hwnd, 0x233, p, 0) // WM_DROPFILES transfers ownership.
 	}
 }
 

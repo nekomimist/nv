@@ -146,8 +146,12 @@ func (m *Manager) serve(handle Handler) {
 	}
 }
 
+// Shutdown may have already closed an active connection. The response
+// determines whether a launch was accepted, even if teardown fails.
+func closeConnection(conn connection) { _ = conn.Close() }
+
 func (m *Manager) handleConn(conn connection, handle Handler) {
-	defer conn.Close()
+	defer closeConnection(conn)
 	if err := conn.SetDeadline(time.Now().Add(ioTimeout)); err != nil {
 		m.report("set_deadline_failed", err)
 		return
@@ -176,7 +180,7 @@ func (m *Manager) send(req Request, wait time.Duration) (Response, error) {
 	if err != nil {
 		return Response{}, err
 	}
-	defer conn.Close()
+	defer closeConnection(conn)
 
 	deadline := time.Now().Add(wait)
 	req.ExpiresAt = deadline.UnixMilli()

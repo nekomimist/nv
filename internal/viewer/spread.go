@@ -78,7 +78,7 @@ func (l *Loader) canOverlap(req *ticket, a, b image.Point, first, second []byte)
 	// also need to concatenate compressed chunks and WebP can run its
 	// own worker threads. Keep the combined limit for those pairs.
 	if len(second) > maxPreloadInput-len(first) &&
-		!(imgdecode.HasJPEGSignature(first) && imgdecode.HasJPEGSignature(second)) {
+		(!imgdecode.HasJPEGSignature(first) || !imgdecode.HasJPEGSignature(second)) {
 		return false
 	}
 	for _, size := range [...]image.Point{a, b} {

@@ -8,6 +8,8 @@ import (
 	"os"
 	"syscall"
 	"testing"
+
+	"nv/testdata/testio"
 )
 
 func TestPureIPCStaleSocket(t *testing.T) {
@@ -36,7 +38,7 @@ func TestPureIPCStaleSocket(t *testing.T) {
 	}
 	if l, err := listen(endpoint); !errors.Is(err, syscall.EADDRINUSE) {
 		if l != nil {
-			l.Close()
+			testio.Close(t, l)
 		}
 		t.Fatalf("unexpected error for occupied path: %v", err)
 	}

@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"nv/testdata/testio"
 )
 
 func nativeZIPFixture(t testing.TB, method uint16, data []byte, descriptor bool) *zipArchiveHandle {
@@ -47,7 +49,7 @@ func nativeZIPFixture(t testing.TB, method uint16, data []byte, descriptor bool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { h.Close() })
+	t.Cleanup(func() { testio.Close(t, h) })
 	return h.(*zipArchiveHandle)
 }
 
@@ -85,7 +87,7 @@ func TestNativeZIP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer file.Close()
+			defer testio.Close(t, file)
 			corrupt := func(at int64) {
 				t.Helper()
 				if _, err := file.WriteAt([]byte{0xff, 0xff, 0xff, 0xff}, at); err != nil {

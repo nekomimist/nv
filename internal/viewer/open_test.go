@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 
 	"nv/internal/collection"
+	"nv/testdata/testio"
 )
 
 func TestOpenerLatestRequest(t *testing.T) {
@@ -82,7 +83,7 @@ func TestSessionOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer f.Close()
+		defer testio.Close(t, f)
 		if err := png.Encode(f, image.NewGray(image.Rect(0, 0, width, 16))); err != nil {
 			t.Fatal(err)
 		}

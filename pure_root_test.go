@@ -6,12 +6,26 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/hajimehoshi/ebiten/v2"
 
 	"nv/internal/collection"
 	"nv/internal/imgdecode"
 )
+
+func TestPureOverlaySnapshotComparesInstants(t *testing.T) {
+	first := RenderStateSnapshot{OverlayMessage: "zoom", OverlayMessageTime: time.Now()}
+	other := first
+	other.OverlayMessageTime = first.OverlayMessageTime.In(time.FixedZone("test", 3600))
+	if !first.Equals(other) {
+		t.Fatal("same overlay instant in another location triggered a redraw")
+	}
+	other.OverlayMessageTime = other.OverlayMessageTime.Add(time.Millisecond)
+	if first.Equals(other) {
+		t.Fatal("missed a newer overlay with the same message")
+	}
+}
 
 func TestPureMixedErrorCardAvailableRectAvoidsValidPage(t *testing.T) {
 	tests := []struct {
@@ -645,11 +659,9 @@ func TestPureCollectImages(t *testing.T) {
 	var expectedFiles []ImagePath
 	for _, file := range testFiles {
 		filePath := filepath.Join(tempDir, file.name)
-		f, err := os.Create(filePath)
-		if err != nil {
+		if err := os.WriteFile(filePath, nil, 0600); err != nil {
 			t.Fatalf("Failed to create test file %s: %v", file.name, err)
 		}
-		f.Close()
 
 		if file.shouldAdd {
 			expectedFiles = append(expectedFiles, ImagePath{
