@@ -12,6 +12,13 @@
 #include <cmath>
 #include "window.h"
 
+// rsrc reserves ID 1 for the manifest. Older icon-only resource
+// files used that ID for the icon group.
+static LPCWSTR icon_id() {
+    return MAKEINTRESOURCEW(FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(2),
+                                          MAKEINTRESOURCEW(14)) ? 2 : 1);
+}
+
 constexpr UINT notify = WM_APP + 1;
 #include "dialog_windows.h"
 #include "pointer_windows.h"
@@ -399,9 +406,8 @@ nv_window *nv_open(int hidden) {
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpfnWndProc = window_proc;
-    // rsrc assigns the sole icon group ID 1. A direct go build without
-    // generated resources can still use the system default.
-    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));
+    // Builds without generated resources can use the system default.
+    wc.hIcon = LoadIconW(wc.hInstance, icon_id());
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = L"NV.Direct2D";
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)

@@ -117,7 +117,7 @@ struct help_sheet {
             WS_VSCROLL | LBS_NOSEL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT;
         // Only the 256-pixel entry has an alpha channel.
         icon = static_cast<HICON>(
-            LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, 256, 256, 0));
+            LoadImageW(GetModuleHandleW(nullptr), icon_id(), IMAGE_ICON, 256, 256, 0));
         title = child(heading, L"STATIC", SS_OWNERDRAW, L"");
         lists[0] = child(first, L"LISTBOX", list, L"");
         lists[1] = child(second, L"LISTBOX", list, L"");

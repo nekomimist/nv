@@ -62,8 +62,8 @@ win32: $(WIN32_RESOURCE) windows-deps
 	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o nv-win32$(WINDOWS_SUFFIX).exe ./cmd/nvwin
 
 # Go links resource files from each main package's own directory.
-$(WIN32_RESOURCE): $(RESOURCE_FILE)
-	cp $< $@
+$(WIN32_RESOURCE): icon/icon.ico cmd/nvwin/app.manifest
+	rsrc -arch $(WINDOWS_ARCH) -manifest cmd/nvwin/app.manifest -ico icon/icon.ico -o $@
 
 .PHONY: windows-arm64
 windows-arm64:
