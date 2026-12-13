@@ -87,6 +87,8 @@ type Options struct {
 	Order         collection.Order
 	Book, RTL     bool
 	CacheBytes    int64
+	CachePages    int
+	PreloadCount  int
 	Preload       bool
 	FastJPEG      bool
 	MaxInputBytes int64

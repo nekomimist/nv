@@ -350,3 +350,46 @@ func TestReplaceBookDuringRead(t *testing.T) {
 		}
 	})
 }
+
+func TestDisablePreloadWhileBusy(t *testing.T) {
+	paths := preloadPaths(t)
+	synctest.Test(t, func(t *testing.T) {
+		resume := make(chan struct{})
+		release := sync.OnceFunc(func() { close(resume) })
+		l := startLoader(paths, 1024, func(pageRef, imgdecode.Hint, imgdecode.SourceFilter, func() bool) (Frame, error) {
+			return syntheticPage(), nil
+		}, func() {}, func() {})
+		defer l.Close()
+		defer release()
+		var predictions, closed int
+		l.startPreload(func(_ pageRef, _ imgdecode.Hint, _ imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
+			predictions++
+			if predictions == 1 {
+				<-resume
+				if wanted() {
+					t.Error("disabled prediction still wanted")
+				}
+			}
+			return syntheticPage(), nil
+		}, func() { closed++ })
+		l.Request(Request{Book: true, Hint: imgdecode.Hint{MaxWidth: 100, MaxHeight: 100}})
+		synctest.Wait()
+		l.preload(false, true, nil)
+		synctest.Wait()
+		if predictions != 1 {
+			t.Fatal("preload did not start")
+		}
+		l.configureCache(Options{CacheBytes: 1024})
+		release()
+		synctest.Wait()
+		if predictions != 1 || closed != 1 || l.cache.find(2) >= 0 {
+			t.Fatalf("predictions=%d closed=%d", predictions, closed)
+		}
+		l.configureCache(Options{CacheBytes: 1024, Preload: true, PreloadCount: 1})
+		l.preload(false, true, nil)
+		synctest.Wait()
+		if predictions != 2 || l.cache.find(2) < 0 || l.cache.find(3) >= 0 {
+			t.Fatalf("preload count ignored: %d", predictions)
+		}
+	})
+}

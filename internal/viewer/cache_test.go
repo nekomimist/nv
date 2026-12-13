@@ -317,3 +317,24 @@ func TestLoaderCacheInvalidation(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigurableRetention(t *testing.T) {
+	c := pageCache{}
+	c.resize(1024, 2)
+	f := syntheticPage()
+	p := f.page()
+	for i := range 3 {
+		c.put(i, fileVersion{}, p)
+	}
+	if c.find(0) >= 0 || len(c.entries) != 2 || c.preloadSpace(3, 1, 2) != 0 {
+		t.Fatal("prediction would evict the visible pair")
+	}
+	c.resize(p.bytes(), 4)
+	if c.used != p.bytes() || len(c.entries) != 1 {
+		t.Fatal("shrinking byte budget did not evict")
+	}
+	c.resize(0, 0)
+	if c.used != 0 || len(c.entries) != 0 {
+		t.Fatal("zero did not disable retention")
+	}
+}

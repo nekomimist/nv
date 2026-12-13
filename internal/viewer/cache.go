@@ -30,6 +30,21 @@ type cachedPage struct {
 type pageCache struct {
 	entries      []cachedPage
 	budget, used int64
+	pages        int
+}
+
+func (c *pageCache) limit() int {
+	if c.pages > 0 {
+		return c.pages
+	}
+	return maxCachedPages
+}
+
+func (c *pageCache) resize(budget int64, pages int) {
+	c.budget, c.pages = max(0, budget), pages
+	for c.used > c.budget || len(c.entries) > c.limit() {
+		c.remove(0)
+	}
 }
 
 func (c *pageCache) find(index int) int {
@@ -85,8 +100,13 @@ func (c *pageCache) touch(i int) {
 // Probing a rejected partner can have made an unrelated entry more recent.
 func (c *pageCache) preloadSpace(index, step, keep int) int64 {
 	limit := c.budget
+	available := c.limit()
 	for k := keep; k > 0; k-- {
 		if i := c.find(index - k*step); i >= 0 {
+			available--
+			if available == 0 {
+				return 0
+			}
 			limit -= c.entries[i].page.bytes()
 			c.touch(i)
 		}
@@ -112,7 +132,7 @@ func (c *pageCache) put(index int, version fileVersion, p Page) (overview *image
 	if i >= 0 {
 		c.remove(i)
 	}
-	for c.used > c.budget-cost || len(c.entries) >= maxCachedPages {
+	for c.used > c.budget-cost || len(c.entries) >= c.limit() {
 		c.remove(0)
 	}
 	p.Overview = nil

@@ -28,6 +28,33 @@ type preloadJob struct {
 	version fileVersion
 }
 
+// SetCacheOptions changes retention and speculation on the UI thread.
+// Existing images stay resident on the surface. Input and decoder policy
+// remain fixed for the lifetime of the worker.
+func (a *Session) SetCacheOptions(options Options) {
+	a.loader.configureCache(options)
+	a.preload()
+}
+
+func (l *Loader) configureCache(options Options) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cache.resize(options.CacheBytes, options.CachePages)
+	l.preloadCount = options.PreloadCount
+	l.paused = !options.Preload || options.CacheBytes <= 0
+	// The old prediction used a different reservation. Do not let it
+	// displace a visible page after either limit was reduced.
+	if l.flight != nil {
+		l.flight.owner = nil
+		l.changed.Broadcast()
+	}
+	if l.paused && l.plans != nil {
+		l.queuePlan(preloadPlan{}) // release idle archive handles
+	} else if !l.paused && l.plans == nil {
+		l.enablePreload(options)
+	}
+}
+
 func (l *Loader) enablePreload(options Options) {
 	archives := collection.NewArchiveCache()
 	l.startPreload(func(page pageRef, hint imgdecode.Hint, accept imgdecode.SourceFilter, wanted func() bool) (Frame, error) {
@@ -76,6 +103,10 @@ func (l *Loader) startPreload(decode decodeFunc, closeCache func()) {
 		defer closeCache()
 		var generation uint64
 		for plan := range l.plans {
+			if plan.owner == nil {
+				closeCache()
+				continue
+			}
 			if generation != plan.owner.generation {
 				closeCache()
 				generation = plan.owner.generation
@@ -97,7 +128,7 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	req := l.current
-	if len(req.paths) < 2 || req.Hint.MaxWidth <= 0 && req.Hint.MaxHeight <= 0 {
+	if l.paused || req == nil || len(req.paths) < 2 || req.Hint.MaxWidth <= 0 && req.Hint.MaxHeight <= 0 {
 		return
 	}
 	plan := preloadPlan{owner: req, step: 1, pair: req.Book, visible: 1, hint: req.Hint}
@@ -110,6 +141,8 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 		plan.first, plan.step = first-1, -1
 		plan.pair = req.Book && !singles[plan.first]
 	}
+	// The event-driven viewer predicts at most one screen at a time.
+	plan.pair = plan.pair && l.preloadCount != 1
 	// Predict another similar spread without reading the second page
 	// ahead of the first. Foreground planning verifies the actual pair
 	// and rechecks both resolutions before accepting any cached pixels.
@@ -142,7 +175,7 @@ func (l *Loader) preloadPage(plan preloadPlan, index, keep int, accept imgdecode
 	}
 
 	l.mu.Lock()
-	if l.current != req {
+	if l.paused || l.current != req {
 		l.mu.Unlock()
 		return navlogic.PageMetrics{}
 	}

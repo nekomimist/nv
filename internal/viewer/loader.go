@@ -95,13 +95,15 @@ type Loader struct {
 	workers sync.WaitGroup
 
 	// Protect descriptors only. I/O, decoding and callbacks run unlocked.
-	mu       sync.Mutex
-	changed  sync.Cond
-	cache    pageCache
-	revision uint64
-	current  *ticket
-	result   *Result
-	flight   *preloadJob
+	mu           sync.Mutex
+	changed      sync.Cond
+	cache        pageCache
+	revision     uint64
+	current      *ticket
+	result       *Result
+	flight       *preloadJob
+	paused       bool
+	preloadCount int
 }
 
 func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Loader {
@@ -120,9 +122,7 @@ func NewLoader(paths []collection.ImagePath, wake func(), options Options) *Load
 		return decodePage(archives, page.path(), hint, options.MaxInputBytes, accept, wanted)
 	}
 	l := startWorker(paths, options.CacheBytes, pageWorker{decode, archives, options.MaxInputBytes}, wake, archives.CloseAll)
-	if options.Preload && options.CacheBytes > 0 {
-		l.enablePreload(options)
-	}
+	l.configureCache(options)
 	return l
 }
 
@@ -267,7 +267,10 @@ func (l *Loader) wantsPage(req *ticket, index int) bool {
 // A prediction adopted by the current request is allowed to finish first.
 func (l *Loader) lookup(req *ticket, index int, hint imgdecode.Hint) (cachedPage, error) {
 	item := cachedPage{index: index}
-	if l.cache.budget <= 0 {
+	l.mu.Lock()
+	disabled := l.cache.budget <= 0
+	l.mu.Unlock()
+	if disabled {
 		return item, nil
 	}
 	version, err := req.paths[index].Version()
