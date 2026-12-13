@@ -1,9 +1,9 @@
 package config
 
 // Bound carries the shared limits for JSON settings and both settings UIs.
-// Interactive edits clamp to [Min, Max]. Loading also needs a fallback
+// Interactive edits must stay in [Min, Max]. Loading also needs a fallback
 // for missing or corrupt values.
-type Bound[T int | float64] struct{ Min, Max, Def T }
+type Bound[T int | int64 | float64] struct{ Min, Max, Def T }
 
 // Normalize resets values below the minimum and clamps excessive values.
 func (b Bound[T]) Normalize(v T) T {
