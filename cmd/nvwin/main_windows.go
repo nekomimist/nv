@@ -1,9 +1,10 @@
 //go:build windows && cgo && native_decode
 
-// Command nvwin is the experimental, event-driven Windows frontend.
+// Command nvwin is the event-driven Windows frontend.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math"
@@ -38,7 +39,7 @@ type launchOptions struct {
 
 func parseOptions(args []string) (launchOptions, []string, error) {
 	options := launchOptions{Options: viewer.DefaultOptions()}
-	flags := flag.NewFlagSet("nv-win32", flag.ContinueOnError)
+	flags := flag.NewFlagSet("nv", flag.ContinueOnError)
 	var usage strings.Builder
 	flags.SetOutput(&usage)
 	var configPath string
@@ -51,7 +52,7 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 	pixels := flags.Int64("max-image-mib", options.MaxRGBABytes>>20, "maximum RGBA size per decoded page in MiB")
 	flags.BoolVar(&options.Preload, "preload", options.Preload, "preload the next view while reading")
 	flags.BoolVar(&options.partialUpload, "partial-upload", true, "keep large zoomed pages in RAM and upload the visible region")
-	flags.BoolVar(&options.singleInstance, "single-instance", false, "forward launches to one preview window in this Windows session")
+	flags.BoolVar(&options.singleInstance, "single-instance", true, "reuse the window for this configuration in this Windows session")
 	flags.BoolVar(&options.fastScale, "fast-scale", false, "use the lightweight downscaling filter")
 	flags.BoolVar(&options.FastJPEG, "fast-jpeg", false, "use faster, less filtered WIC JPEG reduction")
 	if err := flags.Parse(args); err != nil {
@@ -121,26 +122,32 @@ func run(args []string) (runErr error) {
 		logger.Warn(warning)
 	}
 	var inbox *launch.Inbox
+	var manager *launch.Manager
 	if options.singleInstance {
 		identity, err := instanceIdentity()
 		if err != nil {
 			return err
 		}
 		inbox = &launch.Inbox{}
-		manager := launch.New(options.profile.endpoint(identity), func(event string, err error) { logger.Warn(event, "error", err) })
+		manager = launch.New(options.profile.endpoint(identity), func(event string, err error) { logger.Warn(event, "error", err) })
 		primary, err := manager.AcquireOrForward(args, inbox.Handle)
 		if err != nil || !primary {
 			return err
 		}
-		defer func() {
-			if err := manager.Close(); err != nil && runErr == nil {
-				runErr = fmt.Errorf("close single-instance listener: %w", err)
-			}
-		}()
+	}
+	closeListener := func() error {
+		if manager == nil {
+			return nil
+		}
+		inbox.Close()
+		if err := manager.Close(); err != nil {
+			return fmt.Errorf("close single-instance listener: %w", err)
+		}
+		return nil
 	}
 	w, err := openWithProfile(true, options.profile)
 	if err != nil {
-		return err
+		return errors.Join(err, closeListener())
 	}
 	defer w.close()
 	w.log = logger
@@ -153,7 +160,6 @@ func run(args []string) (runErr error) {
 	defer session.Close()
 	if inbox != nil {
 		w.attach(inbox)
-		defer inbox.Close()
 	}
 	if len(args) == 0 {
 		w.Title("NV  —  Drop images, folders or archives here")
@@ -164,11 +170,14 @@ func run(args []string) (runErr error) {
 		w.warn(strings.Join(w.profile.warnings, "\n"))
 	}
 	w.run(session)
+	// Stop accepting launches as soon as the message loop ends. Saving
+	// settings and draining a large decode can take much longer.
+	closeErr := closeListener()
 	logger.Info("closing NV")
 	if w.profile.invalid {
-		return nil
+		return closeErr
 	}
-	return w.profile.save(w.currentSettings())
+	return errors.Join(closeErr, w.profile.save(w.currentSettings()))
 }
 
 func instanceIdentity() (string, error) {

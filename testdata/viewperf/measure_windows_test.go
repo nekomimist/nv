@@ -92,9 +92,6 @@ func trial(t *testing.T, dir, archive, app string, win32 bool) {
 		if *cacheMiB >= 0 {
 			args = append(args, fmt.Sprintf("-cache-mib=%d", *cacheMiB))
 		}
-		if *restore {
-			args = append(args, "-single-instance")
-		}
 	}
 	steps := *turns * (*pages - 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second+*idle+time.Duration(steps)*2*(time.Second+*gap))

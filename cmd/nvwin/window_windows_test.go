@@ -334,8 +334,11 @@ func BenchmarkWindowRevisit(b *testing.B) {
 
 func TestOptions(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if opt, _, err := parseOptions(nil); err != nil || !opt.partialUpload || opt.singleInstance {
+	if opt, _, err := parseOptions(nil); err != nil || !opt.partialUpload || !opt.singleInstance {
 		t.Fatalf("defaults: %+v, %v", opt, err)
+	}
+	if opt, _, err := parseOptions([]string{"-single-instance=false"}); err != nil || opt.singleInstance {
+		t.Fatalf("independent window: %+v, %v", opt, err)
 	}
 	if opt, args, err := parseOptions([]string{"-single-instance", "open.png"}); err != nil || !opt.singleInstance || len(args) != 1 || args[0] != "open.png" {
 		t.Fatalf("single instance: %+v, %v, %v", opt, args, err)
