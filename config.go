@@ -1,6 +1,10 @@
 package main
 
-import "nv/internal/config"
+import (
+	"os"
+
+	"nv/internal/config"
+)
 
 type Config = config.Config
 type ConfigLoadResult = config.Result
@@ -37,6 +41,20 @@ func saveConfigToPath(cfg Config, path string) error {
 	}
 	infoKV("config", "config_saved", "path", path)
 	return nil
+}
+
+func (g *Game) writeSettings(cfg Config) error {
+	path := g.settingsPath()
+	if g.configStatus.Status == "" {
+		return saveConfigToPath(cfg, path)
+	}
+	// Keep the complete, editable template on first launch.
+	if g.configStatus.Status == "Default" {
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			return saveConfigToPath(cfg, path)
+		}
+	}
+	return config.Update(path, g.configStatus.Config, cfg)
 }
 
 // getSortMethodName returns the human-readable name of a sort method

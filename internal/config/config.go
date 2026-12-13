@@ -145,6 +145,10 @@ func Load(path string) Result {
 	if err != nil {
 		return loadError(fmt.Errorf("read config file: %w", err))
 	}
+	return parse(data)
+}
+
+func parse(data []byte) Result {
 	cfg := Defaults()
 	target := &cfg
 	if err := json.Unmarshal(data, &target); err != nil {
@@ -258,6 +262,10 @@ func Save(config Config, configPath string) error {
 		return err
 	}
 
+	return writeFile(configPath, data)
+}
+
+func writeFile(configPath string, data []byte) error {
 	configPath, info, err := configWriteTarget(configPath)
 	if err != nil {
 		return err

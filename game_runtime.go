@@ -16,7 +16,7 @@ func (g *Game) settingsPath() string {
 }
 
 func (g *Game) saveCurrentConfig() {
-	if err := saveConfigToPath(g.config, g.settingsPath()); err != nil {
+	if err := g.writeSettings(g.config); err != nil {
 		errorKV("config", "config_save_failed", "path", g.settingsPath(), "error", err)
 	}
 }
@@ -95,7 +95,7 @@ func (g *Game) SettingsSave() {
 	}
 	debugKV("config", "settings_save_begin", "config_path", g.configPath)
 	path := g.settingsPath()
-	if err := saveConfigToPath(g.pendingConfig, path); err != nil {
+	if err := g.writeSettings(g.pendingConfig); err != nil {
 		errorKV("config", "config_save_failed", "path", path, "error", err)
 		g.settingsSaveFailed = true
 		return
