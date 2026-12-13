@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"nv/internal/actions"
-	"nv/internal/collection"
 	"nv/internal/viewer"
 )
 
@@ -110,7 +109,7 @@ func compileBindings(user actions.Overrides) bindings {
 	keys["fast_scale"] = []string{"KeyA"}
 	keys["reload"] = []string{"F5"}
 	mouse := actions.DefaultMouse()
-	// New Windows profiles keep the preview's wheel zoom. Authored
+	// New Windows profiles zoom with the wheel. Authored
 	// mousebindings can restore wheel paging independently of keyboard input.
 	mouse["next"] = []string{"LeftClick", "Forward"}
 	mouse["previous"] = []string{"RightClick", "Back"}
@@ -296,76 +295,34 @@ func (w *window) key(a *viewer.Session, key, flags int) bool {
 }
 
 func (w *window) execute(a *viewer.Session, id string) bool {
-	cfg := &w.profile.active
+	if a.HandleAction(id) {
+		cfg := &w.profile.active
+		switch id {
+		case "toggle_book_mode":
+			cfg.BookMode = a.Info().Book
+			if w.infoSession != nil && !cfg.BookMode && w.info.Book {
+				a.Redraw()
+			}
+		case "toggle_reading_direction":
+			cfg.RightToLeft = a.Info().RTL
+			if w.infoSession != nil && w.info.Book && w.info.RTL != cfg.RightToLeft {
+				a.Redraw()
+			}
+		case "cycle_sort":
+			cfg.SortMethod = int(a.Info().Order)
+		}
+		return true
+	}
 	switch id {
 	case "exit":
 		return false
-	case "next":
-		a.Move(1)
-	case "previous":
-		a.Move(-1)
-	case "next_single":
-		a.MoveOne(1)
-	case "previous_single":
-		a.MoveOne(-1)
-	case "jump_first":
-		a.First()
-	case "jump_last":
-		a.Last()
 	case "page_input":
 		w.showPageInput(a.PageNumbers())
-	case "zoom_in":
-		a.ZoomBy(1.25)
-	case "zoom_out":
-		a.ZoomBy(.8)
-	case "fit_window":
-		a.Fit()
-	case "zoom_reset":
-		a.ActualSize()
-	case "zoom_fit":
-		a.CycleZoom()
-	case "pan_left":
-		a.Pan(-1, 0)
-	case "pan_right":
-		a.Pan(1, 0)
-	case "pan_up":
-		a.Pan(0, -1)
-	case "pan_down":
-		a.Pan(0, 1)
 	case "info":
 		w.toggleInfo(a)
-	case "reload":
-		a.Reload()
 	case "fast_scale":
 		w.setFastScale(!w.fastScale)
 		a.Redraw()
-	case "rotate_left":
-		a.RotateLeft()
-	case "rotate_right":
-		a.Rotate()
-	case "flip_horizontal":
-		a.Flip(viewer.FlipHorizontal)
-	case "flip_vertical":
-		a.Flip(viewer.FlipVertical)
-	case "toggle_book_mode":
-		cfg.BookMode = !cfg.BookMode
-		a.ToggleBook()
-		if w.infoSession != nil && !cfg.BookMode && w.info.Book {
-			a.Redraw()
-		}
-	case "mark_prejoined_spread":
-		a.MarkSpread()
-	case "toggle_reading_direction":
-		cfg.RightToLeft = !cfg.RightToLeft
-		a.ToggleDirection()
-		if w.infoSession != nil && w.info.Book && w.info.RTL != cfg.RightToLeft {
-			a.Redraw()
-		}
-	case "cycle_sort":
-		cfg.SortMethod = (cfg.SortMethod + 1) % 3
-		a.SetOrder(collection.Order(cfg.SortMethod))
-	case "expand_directory":
-		a.RefreshDirectory()
 	case "fullscreen":
 		w.fullscreen()
 	case "reset_window_size":

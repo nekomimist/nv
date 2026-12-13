@@ -162,8 +162,8 @@ check-windows: $(WIN32_RESOURCE) windows-deps
 
 .PHONY: test-pure
 test-pure:
-	@echo "Running pure tests..."
-	GOCACHE=/tmp/nv-go-build-cache go test ./navlogic ./internal/actions ./internal/config ./internal/collection ./internal/viewer ./internal/textureplan ./internal/launch
+	@echo "Testing the shared packages without a display or CGO..."
+	GOCACHE=/tmp/nv-go-build-cache CGO_ENABLED=0 go test ./navlogic ./internal/...
 
 .PHONY: test-jxl-large
 test-jxl-large:
@@ -246,7 +246,7 @@ help:
 	@echo "  make test      - Run tests with native decode enabled"
 	@echo "  make test-windows - Run Windows tests on a matching Windows desktop via WSL"
 	@echo "  make check-windows - Cross-check Windows with vet and lint (optional WINDOWS_ARCH=arm64)"
-	@echo "  make test-pure - Run strict pure/headless-safe tests"
+	@echo "  make test-pure - Test all shared packages headlessly without CGO"
 	@echo "  make test-jxl-large - Full-decode the optional large JPEG XL fixture"
 	@echo "  make bench-decode - Benchmark registered Go image decoders"
 	@echo "  make bench-decode-native - Benchmark native and registered Go image decoders"
