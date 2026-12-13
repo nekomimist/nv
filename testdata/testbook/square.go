@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"nv/internal/collection"
+	"nv/testdata/testio"
 )
 
 // SquarePages returns separate files or stored ZIP members with the same
@@ -42,10 +43,16 @@ func SquarePages(b testing.TB, kind string, side, count int) ([]collection.Image
 	}
 	paths := make([]collection.ImagePath, 0, count)
 	archive := filepath.Join(dir, "pages.zip")
-	var z bytes.Buffer
 	var writer *zip.Writer
 	if kind == "ZIP_JPEG" {
-		writer = zip.NewWriter(&z)
+		// Stream the archive. Buffering every page in memory pollutes the
+		// process peak before a long-running viewer trial even starts.
+		f, err := os.Create(archive)
+		if err != nil {
+			b.Fatal(err)
+		}
+		defer testio.Close(b, f)
+		writer = zip.NewWriter(f)
 	}
 	for i := range count {
 		name := strconv.Itoa(i) + ext
@@ -68,9 +75,6 @@ func SquarePages(b testing.TB, kind string, side, count int) ([]collection.Image
 	}
 	if writer != nil {
 		if err := writer.Close(); err != nil {
-			b.Fatal(err)
-		}
-		if err := os.WriteFile(archive, z.Bytes(), 0600); err != nil {
 			b.Fatal(err)
 		}
 	}

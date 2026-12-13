@@ -8,13 +8,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Counters matches PROCESS_MEMORY_COUNTERS in psapi.h.
+// Counters matches PROCESS_MEMORY_COUNTERS_EX in psapi.h.
 type Counters struct {
 	Size, PageFaultCount               uint32
 	PeakWorkingSetSize, WorkingSetSize uintptr
 	PeakPagedPool, PagedPool           uintptr
 	PeakNonPagedPool, NonPagedPool     uintptr
 	PagefileUsage, PeakPagefileUsage   uintptr
+	PrivateUsage                       uintptr
 }
 
 var query = windows.NewLazySystemDLL("kernel32.dll").NewProc("K32GetProcessMemoryInfo")
