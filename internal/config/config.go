@@ -257,6 +257,10 @@ func configWriteTarget(path string) (string, os.FileInfo, error) {
 }
 
 func Save(config Config, configPath string) error {
+	return withConfigLock(configPath, func() error { return save(config, configPath) })
+}
+
+func save(config Config, configPath string) error {
 	if config.WindowWidth < MinWidth || config.WindowHeight < MinHeight {
 		return fmt.Errorf("invalid window size %dx%d", config.WindowWidth, config.WindowHeight)
 	}

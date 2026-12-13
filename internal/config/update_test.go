@@ -69,3 +69,31 @@ func TestUpdateSparseAndBroken(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstSaveRespectsAnInterveningCreation(t *testing.T) {
+	dir := t.TempDir()
+	base := Defaults()
+	path := filepath.Join(dir, "fresh.json")
+	if err := UpdateOrCreate(path, base, base); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), `"keybindings"`) {
+		t.Fatalf("missing initial template: %s %v", data, err)
+	}
+	path = filepath.Join(dir, "shared.json")
+	if err := os.WriteFile(path, []byte(`{"future":7,"cache_size":13}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := base
+	next.MouseSettings.DragThreshold = 6
+	if err := UpdateOrCreate(path, base, next); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), `"future": 7`) || strings.Contains(string(data), `"keybindings"`) {
+		t.Fatalf("unexpected replacement: %s %v", data, err)
+	}
+	if got := Load(path).Config; got.CacheSize != 13 || got.MouseSettings.DragThreshold != 6 {
+		t.Fatal(got)
+	}
+}

@@ -12,17 +12,32 @@ import (
 // Update writes only settings changed since the caller's last load. Keep
 // unknown properties, sparse bindings and independent edits from other
 // viewers. Reject conflicting changes visible when we read the file.
-// Like Save, this replaces the target atomically where supported. There
-// is no cross-process lock between reading and replacing it.
+// The read, merge and replacement share a lock with other NV writers.
+// Changes by external editors are detected up to the time of our read.
 func Update(path string, before, after Config) error {
 	if reflect.DeepEqual(before, after) {
 		return nil
 	}
+	return withConfigLock(path, func() error { return update(path, before, after, false) })
+}
+
+// UpdateOrCreate writes a complete editable template on first use only.
+// The file may have been created independently since this viewer started.
+func UpdateOrCreate(path string, before, after Config) error {
+	return withConfigLock(path, func() error { return update(path, before, after, true) })
+}
+
+func update(path string, before, after Config, template bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		if template {
+			return save(after, path)
+		}
 		data = []byte("{}")
 	} else if err != nil {
 		return err
+	} else if template && reflect.DeepEqual(before, after) {
+		return nil
 	}
 	current := parse(data)
 	if current.HasError {

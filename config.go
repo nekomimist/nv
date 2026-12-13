@@ -1,10 +1,6 @@
 package main
 
-import (
-	"os"
-
-	"nv/internal/config"
-)
+import "nv/internal/config"
 
 type Config = config.Config
 type ConfigLoadResult = config.Result
@@ -50,9 +46,7 @@ func (g *Game) writeSettings(cfg Config) error {
 	}
 	// Keep the complete, editable template on first launch.
 	if g.configStatus.Status == "Default" {
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return saveConfigToPath(cfg, path)
-		}
+		return config.UpdateOrCreate(path, g.configStatus.Config, cfg)
 	}
 	return config.Update(path, g.configStatus.Config, cfg)
 }
