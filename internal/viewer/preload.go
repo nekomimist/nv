@@ -97,7 +97,7 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	req := l.current
-	if len(req.paths) < 2 || req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 {
+	if len(req.paths) < 2 || req.Hint.MaxWidth <= 0 && req.Hint.MaxHeight <= 0 {
 		return
 	}
 	plan := preloadPlan{owner: req, step: 1, pair: req.Book, visible: 1, hint: req.Hint}
@@ -113,7 +113,7 @@ func (l *Loader) preload(backward, spread bool, singles map[int]bool) {
 	// Predict another similar spread without reading the second page
 	// ahead of the first. Foreground planning verifies the actual pair
 	// and rechecks both resolutions before accepting any cached pixels.
-	if other := plan.first + plan.step; imgdecode.CanReducePreview() && spread && plan.pair && !req.manual &&
+	if other := plan.first + plan.step; imgdecode.CanReducePreview() && spread && plan.pair && !req.manual && req.Hint.MaxWidth > 0 &&
 		other >= 0 && other < len(req.paths) &&
 		req.paths[plan.first].PreloadCandidate() && req.paths[other].PreloadCandidate() {
 		plan.hint.MaxWidth = 1 + (req.Hint.MaxWidth-1)/2

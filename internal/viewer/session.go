@@ -55,6 +55,9 @@ type Session struct {
 	pending             loadKind
 	displayed           int
 	zoom, panX, panY    float64
+	view                ViewSettings
+	fit                 fitMode
+	align               bool
 	left, right         image.Point
 	slots               [2]residentPage
 	pair                pairing
@@ -78,6 +81,8 @@ type residentPage struct {
 }
 
 type Options struct {
+	View          ViewSettings
+	Book, RTL     bool
 	CacheBytes    int64
 	Preload       bool
 	FastJPEG      bool
@@ -99,11 +104,15 @@ func NewSession(surface Surface, paths []collection.ImagePath, index int) *Sessi
 func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index int, options Options) *Session {
 	a := &Session{
 		window:    surface,
+		book:      options.Book,
+		rtl:       options.RTL,
+		view:      options.View,
 		displayed: -1,
 		paths:     paths,
 		index:     index,
 		loader:    NewLoader(paths, surface.Wake, options),
 	}
+	a.resetZoom()
 	a.load(loadView)
 	return a
 }
@@ -119,7 +128,7 @@ func (a *Session) Close() {
 }
 
 func (a *Session) Drag(dx, dy float64) {
-	if a.zoom == 0 || a.left.X == 0 || dx == 0 && dy == 0 {
+	if a.zoom == 0 && a.fit == fitWindow || a.left.X == 0 || dx == 0 && dy == 0 {
 		return
 	}
 	screen := a.window.Size()
@@ -131,27 +140,29 @@ func (a *Session) Drag(dx, dy float64) {
 	// pending. Keep only the part of the drag inside the pan limits.
 	size := RotatedSize(a.canvas(), a.rotation)
 	x, y := old.pan(screen, size)
-	next := Place(screen, size, a.zoom, x+dx, y+dy, false)
+	next := Place(screen, size, old.Scale, x+dx, y+dy, false)
 	a.panX, a.panY = next.pan(screen, size)
 	if next.X != old.X || next.Y != old.Y {
+		a.align = false
 		a.Redraw()
 	}
 }
 
 func (a *Session) ActualSize() {
-	a.zoom = 1
-	a.panX, a.panY = 0, 0
+	a.setZoom(fitWindow, 1)
 	a.Redraw()
 }
 
 func (a *Session) Rotate() {
 	a.rotation = (a.rotation + 90) % 360
-	a.Fit()
+	a.setZoom(a.fit, 0)
+	a.Redraw()
 }
 
 func (a *Session) RotateLeft() {
 	a.rotation = (a.rotation + 270) % 360
-	a.Fit()
+	a.setZoom(a.fit, 0)
+	a.Redraw()
 }
 
 // Flip changes the drawing transform without changing reading order,
@@ -183,7 +194,7 @@ func (a *Session) showingCurrent() bool {
 // Keep the first page in reading order, including in an RTL spread.
 func (a *Session) keepFirst() {
 	a.loader.retain(Request{Index: a.index, Book: a.book, pair: standalone,
-		Hint: a.residentHint.box, manual: a.residentHint.manual, learned: a.learned})
+		Hint: a.residentHint.box, manual: a.residentHint.manual, threshold: a.view.AspectRatioThreshold, learned: a.learned})
 	if a.right.X != 0 {
 		if a.rtl {
 			a.swap()
@@ -267,12 +278,11 @@ func (a *Session) label() string {
 }
 
 func (a *Session) target(size image.Point) viewTarget {
-	size = RotatedSize(size, a.rotation)
 	if a.zoom == 0 {
 		// A minimized client must not turn an automatic fit into a
 		// full-resolution decode. Refine after the window is restored.
 		return viewTarget{
-			box:    imgdecode.Hint{MaxWidth: max(1, size.X), MaxHeight: max(1, size.Y)},
+			box:    a.fitHint(size),
 			spread: a.right.X > 0,
 		}
 	}
@@ -309,7 +319,7 @@ func (a *Session) load(kind loadKind) {
 	}
 	req := Request{
 		Index: a.index, Book: a.book, pair: pair, Hint: hint.box, manual: hint.manual,
-		Reload: kind == reloadView, learned: a.learned,
+		Reload: kind == reloadView, threshold: a.view.AspectRatioThreshold, learned: a.learned,
 	}
 	if kind == openView {
 		a.loader.request(req, a.paths)
@@ -456,7 +466,7 @@ func (a *Session) goTo(i int, pair pairing) {
 	a.backward = i < a.index
 	a.index = i
 	a.pair = pair
-	a.zoom, a.panX, a.panY = 0, 0, 0
+	a.resetZoom()
 	a.load(loadView)
 }
 
@@ -502,7 +512,7 @@ func (a *Session) MoveOne(step int) {
 }
 
 func (a *Session) Fit() {
-	a.zoom, a.panX, a.panY = 0, 0, 0
+	a.setZoom(fitWindow, 0)
 	a.Redraw()
 }
 
@@ -540,19 +550,12 @@ func (a *Session) zoomAround(factor float64, at *image.Point) {
 	ratio := zoom / old.Scale
 	a.panX = x + (old.X-x)*ratio - (cx - float64(size.X)*zoom/2)
 	a.panY = y + (old.Y-y)*ratio - (cy - float64(size.Y)*zoom/2)
-	a.zoom = zoom
+	a.zoom, a.fit, a.align = zoom, fitWindow, false
 	a.Redraw()
 }
 
 func (a *Session) canvas() image.Point {
 	return CanvasSize(a.left, a.right)
-}
-
-func (a *Session) placement(screen image.Point) Placement {
-	size := RotatedSize(a.canvas(), a.rotation)
-	p := Place(screen, size, a.zoom, a.panX, a.panY, a.window.AllowFitUpscale())
-	p.Flip = a.flip
-	return p
 }
 
 func (a *Session) Redraw() {
@@ -587,7 +590,7 @@ func (a *Session) draw() error {
 		// again. Do not replace it with stale pixels or an error.
 		a.pending, a.hint = idle, a.residentHint
 		a.loader.retain(Request{Index: a.index, Book: a.book, pair: a.pair,
-			Hint: a.hint.box, manual: a.hint.manual, learned: a.learned})
+			Hint: a.hint.box, manual: a.hint.manual, threshold: a.view.AspectRatioThreshold, learned: a.learned})
 		a.window.Title(a.label())
 		a.preload()
 	}

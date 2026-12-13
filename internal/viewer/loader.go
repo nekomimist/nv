@@ -28,7 +28,8 @@ type Request struct {
 	pair   pairing
 	manual bool // Hint describes one page at a fixed zoom, not a fit box.
 	// Session publishes an immutable snapshot with each request.
-	learned []float64
+	learned   []float64
+	threshold float64
 }
 
 func (r Request) neighbor() int {
@@ -391,7 +392,11 @@ func (l *Loader) load(req *ticket, worker pageWorker) *Result {
 }
 
 func (req *ticket) canPair(first navlogic.PageMetrics, w, h int) bool {
-	return navlogic.ShouldUseBookMode(first, navlogic.PageMetrics{Width: w, Height: h}, 1.5, req.learned)
+	threshold := req.threshold
+	if threshold < 1 {
+		threshold = 1.5
+	}
+	return navlogic.ShouldUseBookMode(first, navlogic.PageMetrics{Width: w, Height: h}, threshold, req.learned)
 }
 
 func (req *ticket) partnerFilter(first navlogic.PageMetrics) imgdecode.SourceFilter {

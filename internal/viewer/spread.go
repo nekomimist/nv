@@ -15,6 +15,9 @@ import (
 // share of that box. Round both axes up before the codec chooses a scale.
 func fitPage(box imgdecode.Hint, page, canvas image.Point) imgdecode.Hint {
 	share := func(side, extent, limit int) int {
+		if limit <= 0 {
+			return 0
+		}
 		if limit >= extent {
 			return side
 		}
@@ -111,7 +114,7 @@ func (l *Loader) planPages(req *ticket, worker pageWorker) (first, next pageLoad
 	first.hint, next.hint = req.Hint, req.Hint
 	i := req.neighbor()
 	if !imgdecode.CanReducePreview() || worker.inputs == nil || req.manual ||
-		req.Hint.MaxWidth <= 0 || req.Hint.MaxHeight <= 0 ||
+		req.Hint.MaxWidth <= 0 && req.Hint.MaxHeight <= 0 ||
 		req.Hint.MaxWidth > math.MaxInt32 || req.Hint.MaxHeight > math.MaxInt32 ||
 		i < 0 || i >= len(req.paths) || !req.paths[req.Index].PreloadCandidate() || !req.paths[i].PreloadCandidate() {
 		first.cachedPage, err = l.lookup(req, req.Index, req.Hint)
@@ -130,7 +133,7 @@ func (l *Loader) planPages(req *ticket, worker pageWorker) (first, next pageLoad
 	// A small first page already fits comfortably beside a similar page.
 	// Keep the single-input path for these and for large encoded files.
 	metrics := navlogic.PageMetrics{Width: a.X, Height: a.Y}
-	if len(first.data) <= maxPreloadInput && (a.X > req.Hint.MaxWidth/2 || a.Y > req.Hint.MaxHeight/2) &&
+	if len(first.data) <= maxPreloadInput && (req.Hint.MaxWidth > 0 && a.X > req.Hint.MaxWidth/2 || req.Hint.MaxHeight > 0 && a.Y > req.Hint.MaxHeight/2) &&
 		navlogic.CanPairPage(metrics) && l.active(req) {
 		next.checked = true
 		next.cachedPage, next.err = l.lookup(req, i, anySize)

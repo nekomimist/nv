@@ -106,7 +106,8 @@ func (a *Session) replace(s collection.Selection) {
 	a.paths, a.index = s.Paths, s.Index
 	a.singles, a.learned = nil, nil
 	a.pair, a.backward = pairForward, false
-	a.rotation, a.flip, a.zoom, a.panX, a.panY = 0, 0, 0, 0, 0
+	a.rotation, a.flip = 0, 0
+	a.resetZoom()
 	// Leave the current bitmaps on screen until the new page is ready.
 	// They no longer count as a presented spread in the new collection.
 	a.displayed = -1
