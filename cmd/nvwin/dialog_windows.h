@@ -1,4 +1,5 @@
 #pragma once
+#include "help_windows.h"
 
 // Owned modeless dialogs share the main message loop. The template only
 // specifies the font and client size. Controls use the resulting dialog
@@ -6,7 +7,9 @@
 struct panel {
     HWND hwnd{};
     int kind{}, count{}, requested{};
+    std::unique_ptr<help_sheet> help;
     static constexpr int label = 100, field = 101;
+    static constexpr UINT relayout = WM_APP + 2;
 
     struct init {
         panel *self;
@@ -28,7 +31,11 @@ struct panel {
     }
 
     bool create_controls(HWND dlg, const init &args) {
-        if (kind == NV_PAGE) {
+        if (kind == NV_HELP) {
+            SetWindowTextW(dlg, L"NV - Controls");
+            help.reset(new (std::nothrow) help_sheet{});
+            return help && help->create(dlg, args.text);
+        } else if (kind == NV_PAGE) {
             SetWindowTextW(dlg, L"NV - Go to page");
             if (!control(dlg, label, L"STATIC", 0, args.text, 10, 9, 184, 12) ||
                 !control(dlg, field, L"EDIT", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, L"", 10, 23, 184, 16) ||
@@ -38,11 +45,10 @@ struct panel {
             SetDlgItemInt(dlg, field, args.current, FALSE);
             SendDlgItemMessageW(dlg, field, EM_SETSEL, 0, -1);
         } else {
-            SetWindowTextW(dlg, kind == NV_HELP ? L"NV - Controls" : L"NV - Error");
-            int height = kind == NV_HELP ? 180 : 80;
+            SetWindowTextW(dlg, L"NV - Error");
             if (!control(dlg, field, L"EDIT", WS_TABSTOP | ES_READONLY | ES_MULTILINE | WS_VSCROLL,
-                         args.text, 10, 9, 284, height) ||
-                !control(dlg, IDOK, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, L"Close", 242, height + 18, 52, 16))
+                         args.text, 10, 9, 284, 80) ||
+                !control(dlg, IDOK, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, L"Close", 242, 98, 52, 16))
                 return false;
         }
         SendMessageW(dlg, DM_SETDEFID, IDOK, 0);
@@ -81,6 +87,7 @@ struct panel {
             return FALSE;
         if (msg == WM_NCDESTROY) {
             p->hwnd = nullptr;
+            p->help.reset();
         } else if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
             DestroyWindow(dlg);
             return TRUE;
@@ -97,8 +104,72 @@ struct panel {
             }
             DestroyWindow(dlg);
             return TRUE;
+        } else if (p->help) {
+            switch (msg) {
+            case WM_CTLCOLORDLG:
+                return reinterpret_cast<INT_PTR>(GetSysColorBrush(COLOR_WINDOW));
+            case WM_DRAWITEM:
+                p->help->draw(*reinterpret_cast<DRAWITEMSTRUCT *>(lp));
+                return TRUE;
+            case WM_COMMAND:
+                if (LOWORD(wp) == help_sheet::copy) {
+                    bool ok = p->help->copy_text(dlg);
+                    if (SetTimer(dlg, help_sheet::copied_timer, 1500, nullptr))
+                        SetWindowTextW(p->help->copy_all, ok ? L"Copied" : L"Copy failed");
+                    else if (!ok)
+                        MessageBeep(MB_ICONWARNING);
+                    return TRUE;
+                }
+                break;
+            case WM_TIMER:
+                if (wp == help_sheet::copied_timer) {
+                    KillTimer(dlg, wp);
+                    p->help->restore_caption();
+                    return TRUE;
+                }
+                break;
+            case WM_DPICHANGED:
+            case WM_DISPLAYCHANGE:
+            case WM_SETTINGCHANGE:
+                // Let the dialog manager install the new font first.
+                PostMessageW(dlg, relayout, 0, 0);
+                break;
+            case relayout:
+                p->help->layout(dlg);
+                return TRUE;
+            }
         }
         return FALSE;
+    }
+
+    bool translate(MSG &m) {
+        if (!hwnd)
+            return false;
+        if (help && (m.hwnd == hwnd || IsChild(hwnd, m.hwnd))) {
+            if (m.message == WM_MOUSEWHEEL) {
+                if (!help->wide)
+                    SendMessageW(help->lists[0], m.message, m.wParam, m.lParam);
+                return true;
+            }
+            if (m.message == WM_KEYDOWN) {
+                if (help->scroll(m.wParam))
+                    return true;
+                // Owner-drawn buttons do not advertise a default push
+                // button. Honor Enter on Copy before IsDialogMessage.
+                if ((m.wParam == VK_RETURN && m.hwnd == help->copy_all) ||
+                    (m.wParam == 'C' && GetKeyState(VK_CONTROL) < 0)) {
+                    if (!(m.lParam & (1L << 30)))
+                        SendMessageW(hwnd, WM_COMMAND, help_sheet::copy, 0);
+                    return true;
+                }
+                if (m.wParam == VK_F1 || (m.wParam == VK_OEM_2 && GetKeyState(VK_SHIFT) < 0)) {
+                    if (!(m.lParam & (1L << 30)))
+                        dismiss();
+                    return true;
+                }
+            }
+        }
+        return IsDialogMessageW(hwnd, &m);
     }
 
     void dismiss() {
@@ -125,6 +196,7 @@ struct panel {
         if (!hwnd) {
             if (dlg)
                 DestroyWindow(dlg);
+            help.reset();
             return false;
         }
         if (IsWindowVisible(owner)) {

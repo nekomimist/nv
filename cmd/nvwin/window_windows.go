@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ld2d1 -luser32 -lshell32
+#cgo LDFLAGS: -ld2d1 -luser32 -lshell32 -lgdi32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "window.h"
 */
@@ -73,8 +73,8 @@ func (w *window) showPageInput(n, total int) {
 	}
 }
 
-func (w *window) showHelp() {
-	if C.nv_show_panel(w.ptr, C.NV_HELP, wide(controlHelp()), 0, 0) == 0 {
+func (w *window) showHelp(rows string) {
+	if C.nv_show_panel(w.ptr, C.NV_HELP, wide(rows), 0, 0) == 0 {
 		w.Title("NV — Cannot open controls")
 	}
 }

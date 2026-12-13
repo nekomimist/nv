@@ -86,12 +86,21 @@ so a zoom step never moves in the opposite direction.
 
 `Surface.ReportError` lets each frontend present failures even when its
 title bar is hidden. Win32 uses modeless dialogs for page input, controls
-and fullscreen errors. The main message loop dispatches dialog keys through
-`IsDialogMessageW` and continues to accept loader notifications. The
-shortcut table in `cmd/nvwin/actions_windows.go` also supplies the controls
-text. `Session.PageNumbers` reports one-based page numbers and returns zeros
-for an empty or changing listing. `Session.JumpToPage` checks the number
-again before resetting the pairing history and selecting the new anchor.
+and fullscreen errors. The main message loop handles controls shortcuts,
+passes other dialog keys to `IsDialogMessageW` and continues to accept
+loader notifications. `Session.PageNumbers` reports one-based page numbers
+and returns zeros for an empty or changing listing. `Session.JumpToPage`
+checks the number again before resetting the pairing history and selecting
+the new anchor.
+
+The shortcut table in `cmd/nvwin/actions_windows.go` also supplies the
+grouped controls list. Opening the dialog copies the rows into native
+storage. `cmd/nvwin/help_windows.h` measures the keys and descriptions
+with the dialog font, then draws the rows in two native list boxes or one
+scrolling list when space is limited. The list boxes retain the text for
+accessibility. DPI and display settings changes trigger a new layout.
+Closing the dialog releases its rows, icon and fonts. The shared viewer
+and image renderer have no dependency on these controls.
 
 To open asynchronously, create the session with an empty listing and
 call `Session.Open` on the UI thread. Launch arguments and file drops
@@ -292,7 +301,7 @@ GPU performance, swap chain creation or presentation.
 
 ```sh
 x86_64-w64-mingw32-g++ -std=c++17 -O2 cmd/nvwin/testdata/downscale.cc \
-  -ld2d1 -ld3d11 -luser32 -lshell32 -static -o /tmp/nv-resample.test.exe
+  -ld2d1 -ld3d11 -luser32 -lshell32 -lgdi32 -static -o /tmp/nv-resample.test.exe
 /tmp/nv-resample.test.exe
 /tmp/nv-resample.test.exe --warp
 ```

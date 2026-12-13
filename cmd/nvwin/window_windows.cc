@@ -399,7 +399,7 @@ nv_event nv_next(nv_window *w) {
         if (m.hwnd == w->hwnd && m.message == notify)
             return {LOWORD(m.wParam), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam),
                     GET_WHEEL_DELTA_WPARAM(m.wParam)};
-        if (w->dialog.hwnd && IsDialogMessageW(w->dialog.hwnd, &m))
+        if (w->dialog.translate(m))
             continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);

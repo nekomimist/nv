@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CXXFLAGS: -std=c++17
-#cgo LDFLAGS: -ld2d1 -luser32 -lshell32
+#cgo LDFLAGS: -ld2d1 -luser32 -lshell32 -lgdi32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "../../cmd/nvwin/window.h"
 */

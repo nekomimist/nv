@@ -173,6 +173,10 @@ Launches without the flag still open independent windows.
 | F1 or ? | Show controls |
 | Escape or Q | Quit |
 
+The controls dialog groups keyboard and mouse actions by task. On smaller
+screens, scroll the list with the wheel, arrow keys, Page Up or Page Down.
+Press Ctrl+C to copy the full list, or Escape to close it.
+
 The page dialog accepts numbers from 1 to the last page. In book mode,
 the selected page starts the spread in the current reading direction.
 The controls and page dialogs leave the main window responsive. Opening
