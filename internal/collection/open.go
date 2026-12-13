@@ -25,8 +25,13 @@ func SingleImage(args []string, paths []ImagePath) bool {
 // Open lists each argument in natural order and expands a single image
 // to its siblings. A newer open can interrupt a walk between entries.
 func Open(ctx context.Context, args []string) (Selection, error) {
+	return OpenOrdered(ctx, args, Natural)
+}
+
+// OpenOrdered preserves argument order and sorts each input independently.
+func OpenOrdered(ctx context.Context, args []string, order Order) (Selection, error) {
 	var skipped error
-	paths, err := collect(ctx, args, NaturalOrder, func(path string, err error) {
+	paths, err := collect(ctx, args, order.Sort, func(path string, err error) {
 		skipped = fmt.Errorf("%s: %w", path, err)
 	})
 	if err != nil {
@@ -45,7 +50,7 @@ func Open(ctx context.Context, args []string) (Selection, error) {
 	if !SingleImage(args, paths) {
 		return page, nil
 	}
-	nearby, err := siblings(ctx, args[0], NaturalOrder)
+	nearby, err := siblings(ctx, args[0], order.Sort)
 	if ctx.Err() != nil {
 		return Selection{}, ctx.Err()
 	}

@@ -6,6 +6,42 @@ import (
 	"strings"
 )
 
+// Order uses the persisted sort identifiers. Entry order preserves the
+// order from each input's directory walk or archive.
+type Order int
+
+const (
+	Natural Order = iota
+	Simple
+	Entry
+)
+
+func (o Order) String() string {
+	switch o {
+	case Simple:
+		return "Simple"
+	case Entry:
+		return "Entry order"
+	default:
+		return "Natural"
+	}
+}
+
+func (o Order) Sort(paths []ImagePath) {
+	switch o {
+	case Simple:
+		slices.SortFunc(paths, func(a, b ImagePath) int {
+			if n := strings.Compare(a.Path, b.Path); n != 0 {
+				return n
+			}
+			return cmp.Compare(a.EntryNumber, b.EntryNumber)
+		})
+	case Entry:
+	default:
+		NaturalOrder(paths)
+	}
+}
+
 // NaturalOrder compares ASCII digit runs as numbers and everything else
 // bytewise. Equal numbers with different padding are ordered by the full
 // spelling only after the remaining text and numbers have been compared.

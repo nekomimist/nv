@@ -49,6 +49,8 @@ type Session struct {
 	loader              *Loader
 	opener              *opener
 	paths               []collection.ImagePath
+	args                []string
+	order               collection.Order
 	index, rotation     int
 	flip                Flip
 	book, rtl, backward bool
@@ -82,6 +84,7 @@ type residentPage struct {
 
 type Options struct {
 	View          ViewSettings
+	Order         collection.Order
 	Book, RTL     bool
 	CacheBytes    int64
 	Preload       bool
@@ -108,6 +111,7 @@ func NewSessionWithOptions(surface Surface, paths []collection.ImagePath, index 
 		rtl:       options.RTL,
 		view:      options.View,
 		displayed: -1,
+		order:     options.Order,
 		paths:     paths,
 		index:     index,
 		loader:    NewLoader(paths, surface.Wake, options),
@@ -274,6 +278,9 @@ func (a *Session) label() string {
 	case FlipHorizontal | FlipVertical:
 		flip = "[Flip H+V]  "
 	}
+	if a.order != collection.Natural {
+		flip += "[" + a.order.String() + "]  "
+	}
 	return fmt.Sprintf("NV  [%d/%d]  %s%s", a.index+1, len(a.paths), flip, a.paths[a.index].Path)
 }
 
@@ -385,7 +392,7 @@ func (a *Session) Receive() {
 	if a.opener != nil {
 		if listing, ok := a.opener.take(); ok {
 			if listing.err == nil {
-				a.replace(listing.Selection)
+				a.replace(listing)
 				return
 			}
 			a.window.ReportError(listing.err)

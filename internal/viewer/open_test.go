@@ -1,6 +1,8 @@
 package viewer
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"image"
 	"image/png"
@@ -22,7 +24,7 @@ func TestOpenerLatestRequest(t *testing.T) {
 		release := sync.OnceFunc(func() { close(resume) })
 		var opened []string
 		var wakeups int
-		o := startOpener(func(ctx context.Context, args []string) (collection.Selection, error) {
+		o := startOpener(func(ctx context.Context, args []string, _ collection.Order) (collection.Selection, error) {
 			name := args[0]
 			opened = append(opened, name)
 			if name == "busy" {
@@ -32,16 +34,16 @@ func TestOpenerLatestRequest(t *testing.T) {
 		}, func() { wakeups++ })
 		defer func() { o.stop(); <-o.done }()
 		defer release()
-		o.request([]string{"ready"})
+		o.request([]string{"ready"}, collection.Natural, false)
 		synctest.Wait()
-		o.request([]string{"busy"})
+		o.request([]string{"busy"}, collection.Natural, false)
 		synctest.Wait()
 		if _, ok := o.take(); ok {
 			t.Fatal("published an already superseded listing")
 		}
-		o.request([]string{"discard"})
+		o.request([]string{"discard"}, collection.Natural, false)
 		args := []string{"last"}
-		o.request(args)
+		o.request(args, collection.Natural, false)
 		args[0] = "changed"
 		release()
 		synctest.Wait()
@@ -59,7 +61,7 @@ func TestCloseDuringOpen(t *testing.T) {
 		w.ready = make(chan struct{}, 1)
 		a := NewSession(w, nil, 0)
 		started, stopped := false, false
-		a.opener = startOpener(func(ctx context.Context, _ []string) (collection.Selection, error) {
+		a.opener = startOpener(func(ctx context.Context, _ []string, _ collection.Order) (collection.Selection, error) {
 			started = true
 			<-ctx.Done()
 			stopped = true
@@ -140,6 +142,57 @@ func TestSessionOpen(t *testing.T) {
 		if a.index != 0 || a.rotation != 0 || a.flip != 0 || w.drawn.Flip != 0 || a.learned != nil ||
 			!a.rtl || !a.book || a.left.X != 15 || a.right.X != 13 {
 			t.Fatalf("unexpected state after replacement, title %q, pages %v %v", w.title, a.left, a.right)
+		}
+	})
+}
+
+func TestSortRetainsDuplicateArchiveMember(t *testing.T) {
+	var buf bytes.Buffer
+	z := zip.NewWriter(&buf)
+	for i, name := range []string{"10.png", "2.png", "10.png", "1.png"} {
+		f, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(f, image.NewGray(image.Rect(0, 0, 10+i, 16))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "duplicates.zip")
+	if err := os.WriteFile(path, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		w := &faultSurface{}
+		w.size, w.ready = image.Pt(800, 600), make(chan struct{}, 16)
+		opts := DefaultOptions()
+		opts.Preload = false
+		a := NewSessionWithOptions(w, nil, 0, opts)
+		defer a.Close()
+		a.Open([]string{path})
+		receiveView(t, a, w)
+		receiveView(t, a, w)
+		a.Last()
+		receiveView(t, a, w)
+		a.Rotate()
+		a.Flip(FlipVertical)
+		a.ActualSize()
+		for _, tc := range []struct {
+			order        collection.Order
+			index, first int
+		}{
+			{collection.Simple, 2, 4}, {collection.Entry, 2, 1}, {collection.Natural, 3, 4},
+		} {
+			a.SetOrder(tc.order)
+			receiveView(t, a, w)
+			receiveView(t, a, w)
+			if a.index != tc.index || a.paths[0].EntryNumber != tc.first || a.paths[a.index].EntryNumber != 3 || a.left.X != 12 ||
+				a.rotation != 90 || a.flip != FlipVertical || a.zoom != 1 {
+				t.Fatalf("%v: index %d paths %v size %v, title %s", tc, a.index, a.paths, a.left, w.title)
+			}
 		}
 	})
 }

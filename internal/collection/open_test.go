@@ -85,3 +85,24 @@ func TestSiblingIndexPrefersExactCase(t *testing.T) {
 		t.Fatalf("selected %d", got)
 	}
 }
+
+func TestOpenOrderPerInput(t *testing.T) {
+	var args []string
+	for range 2 {
+		dir := t.TempDir()
+		for _, name := range []string{"10.png", "2.png"} {
+			if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		args = append(args, dir)
+	}
+	s, err := OpenOrdered(t.Context(), args, Simple)
+	if err != nil || len(s.Paths) != 4 || s.Paths[0].Path != filepath.Join(args[0], "10.png") || s.Paths[2].Path != filepath.Join(args[1], "10.png") {
+		t.Fatalf("%v %v", s, err)
+	}
+	s, err = OpenOrdered(t.Context(), []string{filepath.Join(args[1], "2.png")}, Simple)
+	if err != nil || len(s.Paths) != 2 || s.Index != 1 {
+		t.Fatalf("single %v %v", s, err)
+	}
+}
