@@ -22,10 +22,11 @@ import (
 )
 
 var (
-	logicalW = flag.Int("width", 1084, "window width in logical pixels for the regular viewer")
-	logicalH = flag.Int("height", 761, "window height in logical pixels for the regular viewer")
-	regular  = flag.String("regular", "", "path to the regular Windows binary")
-	preview  = flag.String("preview", "", "path to the Win32 preview binary")
+	logicalW = flag.Int("width", 720, "window width in logical pixels for both viewers")
+	logicalH = flag.Int("height", 500, "window height in logical pixels for both viewers")
+	regular  = flag.String("regular", "", "path to the Ebitengine Windows binary")
+	preview  = flag.String("preview", "", "path to the Win32 binary")
+	restore  = flag.Bool("check-restore", false, "also check activation and file forwarding to a minimized Win32 window")
 	preload  = flag.Bool("preload", true, "enable preloading in both viewers")
 	cacheMiB = flag.Int("cache-mib", -1, "Win32 viewer cache budget in MiB (-1 uses the default)")
 	trials   = flag.Int("trials", 1, "trials per viewer, alternating launch order")
@@ -79,26 +80,26 @@ func writeArchive(t *testing.T, dest string) {
 
 func trial(t *testing.T, dir, archive, app string, win32 bool) {
 	t.Helper()
-	cfg := filepath.Join(dir, "settings.json")
+	cfg := app + ".json"
+	data := fmt.Sprintf(`{"window_width":%d,"window_height":%d,"preload_enabled":%t}`, *logicalW, *logicalH, *preload)
+	if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
 	previous := int('P')
-	args := []string{"-c", cfg, archive}
+	args := []string{"-c", cfg}
 	if win32 {
 		previous = 0x25
-		args = []string{fmt.Sprintf("-preload=%t", *preload)}
 		if *cacheMiB >= 0 {
 			args = append(args, fmt.Sprintf("-cache-mib=%d", *cacheMiB))
 		}
-		args = append(args, archive)
-	} else {
-		data := fmt.Sprintf(`{"window_width":%d,"window_height":%d,"preload_enabled":%t}`, *logicalW, *logicalH, *preload)
-		if err := os.WriteFile(cfg, []byte(data), 0600); err != nil {
-			t.Fatal(err)
+		if *restore {
+			args = append(args, "-single-instance")
 		}
 	}
 	steps := *turns * (*pages - 1)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second+*idle+time.Duration(steps)*2*(time.Second+*gap))
 	defer cancel()
-	cmd := exec.CommandContext(ctx, app, args...)
+	cmd := exec.CommandContext(ctx, app, append(args, archive)...)
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "EBITENGINE_GRAPHICS_LIBRARY=directx")
 	var log bytes.Buffer
@@ -139,6 +140,28 @@ func trial(t *testing.T, dir, archive, app string, win32 bool) {
 		}
 	}
 	end := child.sample(t)
+	if win32 && *restore {
+		// Return to page 2, then distinguish activate-only from opening a
+		// new book. Both commands must restore the same process and HWND.
+		child.timing(t, time.Now(), marker(1), 0x20)
+		for i := range 2 {
+			child.minimize(t)
+			forward := args
+			if i == 1 {
+				forward = append(forward, archive)
+			}
+			request, finish := context.WithTimeout(ctx, 5*time.Second)
+			launch := exec.CommandContext(request, app, forward...)
+			launch.Dir = dir
+			out, err := launch.CombinedOutput()
+			finish()
+			if err != nil {
+				t.Fatalf("launch %d: %v %s", i, err, out)
+			}
+			child.timing(t, time.Now(), marker(1-i), 0)
+		}
+		t.Log("restored the same window after both activation and forwarding")
+	}
 	fmt.Printf("%s client %dx%d dpi %d first %.2f ms idle %.0f ms CPU %.2f ms cycles %.2f M working %.2f MiB private %.2f MiB peak %.2f MiB next %.2f back %.2f ms\n",
 		filepath.Base(app), child.info.width, child.info.height, child.info.dpi,
 		first, float64(*idle)/1e6, after.cpu_ms-before.cpu_ms, (after.cycles-before.cycles)/1e6,
@@ -146,7 +169,7 @@ func trial(t *testing.T, dir, archive, app string, win32 bool) {
 }
 
 // Each executable and its inputs live on the same local volume. The
-// regular viewer's temporary config also isolates its named pipe.
+// temporary configurations also isolate their named pipes.
 func TestWindowTiming(t *testing.T) {
 	if *regular == "" && *preview == "" {
 		t.Skip("specify -regular or -preview")
@@ -167,7 +190,7 @@ func TestWindowTiming(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		apps[i] = filepath.Join(dir, []string{"regular.exe", "preview.exe"}[i])
+		apps[i] = filepath.Join(dir, []string{"ebiten.exe", "win32.exe"}[i])
 		if err := os.WriteFile(apps[i], src, 0700); err != nil {
 			t.Fatal(err)
 		}

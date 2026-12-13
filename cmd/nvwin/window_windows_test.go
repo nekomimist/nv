@@ -333,6 +333,7 @@ func BenchmarkWindowRevisit(b *testing.B) {
 }
 
 func TestOptions(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if opt, _, err := parseOptions(nil); err != nil || !opt.partialUpload || opt.singleInstance {
 		t.Fatalf("defaults: %+v, %v", opt, err)
 	}

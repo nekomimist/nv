@@ -80,6 +80,14 @@ static void close_window(child *p) {
         PostMessageW(p->hwnd, WM_CLOSE, 0, 0);
 }
 
+static int minimize(child *p) {
+    return owns(p, p->hwnd) && PostMessageW(p->hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+}
+
+static int minimized(child *p) {
+    return owns(p, p->hwnd) && IsIconic(p->hwnd);
+}
+
 typedef struct {
     double cpu_ms;
     double working_mib;
@@ -128,6 +136,21 @@ func monitor(pid int) *child {
 }
 
 func (c *child) close() { C.close_window(&c.info) }
+
+func (c *child) minimize(t *testing.T) {
+	t.Helper()
+	if C.minimize(&c.info) == 0 {
+		t.Fatal("cannot minimize the test window")
+	}
+	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); {
+		if C.minimized(&c.info) != 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("test window did not minimize")
+}
+
 func (c *child) timing(t *testing.T, start time.Time, patch color.RGBA, key int) float64 {
 	t.Helper()
 	covered := c.info.covered
