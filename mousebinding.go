@@ -5,6 +5,8 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"nv/internal/actions"
 )
 
 // MouseSettings contains mouse-specific configuration
@@ -85,9 +87,10 @@ func (mm *MousebindingManager) rebuildParsed() {
 // treated as a parse failure); only an unrecognized trailing action name
 // fails the parse.
 func (mm *MousebindingManager) parseMouseString(mouseStr string) (*MouseCombination, bool) {
-	name, shift, ctrl, alt, _ := splitModifiers(mouseStr)
+	chord, _ := actions.Parse(mouseStr)
+	name := chord.Name
 
-	combination := &MouseCombination{Shift: shift, Ctrl: ctrl, Alt: alt}
+	combination := &MouseCombination{Shift: chord.Shift, Ctrl: chord.Ctrl, Alt: chord.Alt}
 
 	// Handle wheel actions
 	if delta, exists := mouseWheelActionDeltas[name]; exists {

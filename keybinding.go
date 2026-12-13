@@ -3,6 +3,8 @@ package main
 import (
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"nv/internal/actions"
 )
 
 // KeybindingManager handles dynamic keybinding processing
@@ -52,14 +54,15 @@ type KeyCombination struct {
 // Unknown modifier tokens are silently ignored (not treated as a parse
 // failure); only an unrecognized trailing key name fails the parse.
 func (km *KeybindingManager) parseKeyString(keyStr string) (*KeyCombination, bool) {
-	name, shift, ctrl, alt, _ := splitModifiers(keyStr)
+	chord, _ := actions.Parse(keyStr)
+	name := chord.Name
 
 	key, exists := km.keyMapping[name]
 	if !exists {
 		return nil, false
 	}
 
-	return &KeyCombination{Key: key, Shift: shift, Ctrl: ctrl, Alt: alt}, true
+	return &KeyCombination{Key: key, Shift: chord.Shift, Ctrl: chord.Ctrl, Alt: chord.Alt}, true
 }
 
 // isKeyPressed checks if a key combination is currently being pressed

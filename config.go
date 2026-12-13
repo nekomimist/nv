@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"nv/internal/actions"
 )
 
 // Window size constants
@@ -22,88 +24,6 @@ const (
 	SortSimple     = 1 // Simple string sort (lexicographical)
 	SortEntryOrder = 2 // Maintain original order (no sort)
 )
-
-// validateKeybindings validates the keybindings configuration
-func validateKeybindings(keybindings map[string][]string) error {
-	// Check for valid key formats and detect conflicts
-	keyToAction := make(map[string]string)
-
-	for action, keys := range keybindings {
-		for _, keyStr := range keys {
-			// Validate key format
-			if err := validateKeyString(keyStr); err != nil {
-				return fmt.Errorf("invalid key '%s' for action '%s': %v", keyStr, action, err)
-			}
-
-			// Check for conflicts
-			if existingAction, exists := keyToAction[keyStr]; exists {
-				return fmt.Errorf("key conflict: '%s' is bound to both '%s' and '%s'", keyStr, existingAction, action)
-			}
-			keyToAction[keyStr] = action
-		}
-	}
-
-	return nil
-}
-
-// validateMousebindings validates the mouse bindings configuration
-func validateMousebindings(mousebindings map[string][]string) error {
-	// Check for valid mouse action formats and detect conflicts
-	mouseToAction := make(map[string]string)
-
-	for action, mouseActions := range mousebindings {
-		for _, mouseStr := range mouseActions {
-			// Validate mouse action format
-			if err := validateMouseString(mouseStr); err != nil {
-				return fmt.Errorf("invalid mouse action '%s' for action '%s': %v", mouseStr, action, err)
-			}
-
-			// Check for conflicts
-			if existingAction, exists := mouseToAction[mouseStr]; exists {
-				return fmt.Errorf("mouse action conflict: '%s' is bound to both '%s' and '%s'", mouseStr, existingAction, action)
-			}
-			mouseToAction[mouseStr] = action
-		}
-	}
-
-	return nil
-}
-
-// validateMouseString validates a single mouse string format
-func validateMouseString(mouseStr string) error {
-	name, _, _, _, ok := splitModifiers(mouseStr)
-
-	// The trailing part should be a recognized mouse action
-	if _, exists := mouseActionToButton[name]; !exists {
-		if _, exists := mouseWheelActionDeltas[name]; !exists {
-			if _, exists := mouseDoubleClickToButton[name]; !exists {
-				return fmt.Errorf("unknown mouse action: %s", name)
-			}
-		}
-	}
-
-	if !ok {
-		return fmt.Errorf("unknown modifier: %s", firstInvalidModifierToken(mouseStr))
-	}
-
-	return nil
-}
-
-// validateKeyString validates a single key string format
-func validateKeyString(keyStr string) error {
-	name, _, _, _, ok := splitModifiers(keyStr)
-
-	// The trailing part should be a recognized key
-	if _, exists := keyNameToEbitenKey[name]; !exists {
-		return fmt.Errorf("unknown key: %s", name)
-	}
-
-	if !ok {
-		return fmt.Errorf("unknown modifier: %s", firstInvalidModifierToken(keyStr))
-	}
-
-	return nil
-}
 
 // validateMouseSettings validates the mouse settings configuration
 func validateMouseSettings(settings MouseSettings) MouseSettings {
@@ -212,8 +132,8 @@ func defaultConfig() Config {
 		FitWidthAlignTop:     false,
 		FitHeightAlignLeft:   false,
 		PreloadCount:         4,                         // Default: preload up to 4 images
-		Keybindings:          GetDefaultKeybindings(),   // Default keybindings
-		Mousebindings:        GetDefaultMousebindings(), // Default mouse bindings
+		Keybindings:          actions.DefaultKeys(),     // Default keybindings
+		Mousebindings:        actions.DefaultMouse(),    // Default mouse bindings
 		MouseSettings:        GetDefaultMouseSettings(), // Default mouse settings
 	}
 }
@@ -224,10 +144,10 @@ func defaultConfig() Config {
 func backfillBindings(cfg *Config) {
 	// Keybindings - ensure defaults exist for missing actions
 	if cfg.Keybindings == nil {
-		cfg.Keybindings = GetDefaultKeybindings()
+		cfg.Keybindings = actions.DefaultKeys()
 	} else {
 		// Fill in missing keybindings with defaults
-		defaults := GetDefaultKeybindings()
+		defaults := actions.DefaultKeys()
 		for action, defaultKeys := range defaults {
 			if _, exists := cfg.Keybindings[action]; !exists {
 				cfg.Keybindings[action] = defaultKeys
@@ -237,10 +157,10 @@ func backfillBindings(cfg *Config) {
 
 	// Mousebindings - ensure defaults exist for missing actions
 	if cfg.Mousebindings == nil {
-		cfg.Mousebindings = GetDefaultMousebindings()
+		cfg.Mousebindings = actions.DefaultMouse()
 	} else {
 		// Fill in missing mousebindings with defaults
-		mouseDefaults := GetDefaultMousebindings()
+		mouseDefaults := actions.DefaultMouse()
 		for action, defaultMouseActions := range mouseDefaults {
 			if _, exists := cfg.Mousebindings[action]; !exists {
 				cfg.Mousebindings[action] = defaultMouseActions
@@ -339,16 +259,16 @@ func validateConfig(cfg *Config) []string {
 	}
 
 	// Validate keybindings and resolve conflicts (defaults already backfilled)
-	if err := validateKeybindings(cfg.Keybindings); err != nil {
+	if err := actions.ValidateKeys(cfg.Keybindings); err != nil {
 		warnKV("config", "keybindings_invalid", "error", err, "reason", "use_defaults")
-		cfg.Keybindings = GetDefaultKeybindings()
+		cfg.Keybindings = actions.DefaultKeys()
 		warnings = append(warnings, fmt.Sprintf("Keybinding errors: %v", err))
 	}
 
 	// Validate mousebindings and resolve conflicts (defaults already backfilled)
-	if err := validateMousebindings(cfg.Mousebindings); err != nil {
+	if err := actions.ValidateMouse(cfg.Mousebindings); err != nil {
 		warnKV("config", "mousebindings_invalid", "error", err, "reason", "use_defaults")
-		cfg.Mousebindings = GetDefaultMousebindings()
+		cfg.Mousebindings = actions.DefaultMouse()
 		warnings = append(warnings, fmt.Sprintf("Mousebinding errors: %v", err))
 	}
 
