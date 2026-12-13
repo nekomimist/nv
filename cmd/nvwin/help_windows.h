@@ -54,10 +54,12 @@ struct help_sheet {
     // alternatives. Keys that are pressed together share a plus sign.
     int keys(HDC dc, text input, const RECT *row = nullptr) const {
         int x = 0;
+        bool modifiers = input.find(L" + ") != text::npos;
         while (!input.empty()) {
             auto alt = input.find(L", ");
             auto chord = input.find(L" + ");
-            auto end = std::min(alt, chord);
+            auto group = input.find(L" / ");
+            auto end = std::min({alt, chord, group});
             auto key = input.substr(0, end);
             int w = std::max(px(24), width(dc, key) + px(14));
             if (row) {
@@ -71,16 +73,17 @@ struct help_sheet {
             x += w;
             if (end == text::npos)
                 break;
-            if (chord != text::npos) {
-                const int space = end == chord ? px(20) : px(30);
+            if (modifiers) {
+                const int space = end == alt ? px(30) : px(20);
                 if (row)
-                    label(dc, end == chord ? L"+" : L"or", {x, row->top, x + space, row->bottom},
+                    label(dc, end == chord ? L"+" : end == group ? L"/" : L"or",
+                          {x, row->top, x + space, row->bottom},
                           contrast ? GetSysColor(COLOR_WINDOWTEXT) : RGB(87, 101, 118), DT_CENTER);
                 x += space;
             } else {
                 x += px(5);
             }
-            input.remove_prefix(end + (end == chord ? 3 : 2));
+            input.remove_prefix(end + (end == alt ? 2 : 3));
         }
         return x;
     }

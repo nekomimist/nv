@@ -84,8 +84,8 @@ var controlGroups = []controlGroup{
 }
 
 type bindings struct {
-	keys   map[string][]string
-	inputs map[actions.Chord]control
+	keys, mouse map[string][]string
+	inputs      map[actions.Chord]control
 }
 
 // Keep native convenience keys on fresh profiles. Existing JSON assignments
@@ -108,12 +108,21 @@ func compileBindings(user actions.Overrides) bindings {
 	keys["fit_window"] = []string{"Key0", "Numpad0"}
 	keys["fast_scale"] = []string{"KeyA"}
 	keys["reload"] = []string{"F5"}
-	b := bindings{keys: actions.Resolve(keys, user.Keys), inputs: make(map[actions.Chord]control)}
+	mouse := actions.DefaultMouse()
+	// New Windows profiles keep the preview's wheel zoom. Authored
+	// mousebindings can restore wheel paging independently of keyboard input.
+	mouse["next"] = []string{"LeftClick", "Forward"}
+	mouse["previous"] = []string{"RightClick", "Back"}
+	mouse["zoom_in"] = append(mouse["zoom_in"], "WheelUp")
+	mouse["zoom_out"] = append(mouse["zoom_out"], "WheelDown")
+	b := bindings{keys: actions.Resolve(keys, user.Keys), mouse: actions.Resolve(mouse, user.Mouse), inputs: make(map[actions.Chord]control)}
 	for _, g := range controlGroups {
 		for _, c := range g.rows {
-			for _, key := range b.keys[c.id] {
-				if ch, err := actions.Parse(key); err == nil {
-					b.inputs[ch] = c
+			for _, list := range []map[string][]string{b.keys, b.mouse} {
+				for _, key := range list[c.id] {
+					if ch, err := actions.Parse(key); err == nil {
+						b.inputs[ch] = c
+					}
 				}
 			}
 		}
@@ -147,6 +156,26 @@ func shortcut(s string) string {
 		} else {
 			name = map[string]string{"Comma": "Comma", "Period": ".", "Slash": "/", "Equal": "="}[name]
 		}
+	case "LeftClick":
+		name = "Left click"
+	case "RightClick":
+		name = "Right click"
+	case "MiddleClick":
+		name = "Middle click"
+	case "DoubleLeftClick":
+		name = "Double left click"
+	case "DoubleRightClick":
+		name = "Double right click"
+	case "DoubleMiddleClick":
+		name = "Double middle click"
+	case "WheelUp":
+		name = "Wheel ↑"
+	case "WheelDown":
+		name = "Wheel ↓"
+	case "WheelLeft":
+		name = "Wheel ←"
+	case "WheelRight":
+		name = "Wheel →"
 	case "NumpadAdd":
 		name = "Num +"
 	case "NumpadSubtract":
@@ -192,15 +221,27 @@ func shortcut(s string) string {
 // Each heading occupies a line. A tab separates the shortcut and action.
 // Split long alias lists so custom assignments remain legible on small screens.
 func writeShortcuts(out *strings.Builder, names []string, caption string) {
-	var line string
+	var line, prefix string
 	for _, name := range names {
 		key := shortcut(name)
+		chord := ""
+		if i := strings.LastIndex(key, " + "); i >= 0 {
+			chord = key[:i+3]
+		}
+		// Use a single modifier cap for alternatives such as
+		// Shift + Space / N / → / PgDn.
+		if prefix != "" && prefix == chord && len(line)+len(key)-len(chord) <= 31 {
+			line += " / " + key[len(chord):]
+			continue
+		}
 		if line != "" && len(line)+len(key) > 25 {
 			out.WriteString(line + "\t" + caption + "\r\n")
 			line = ""
 		}
+		prefix = chord
 		if line != "" {
 			line += ", "
+			prefix = ""
 		}
 		line += key
 	}
@@ -209,7 +250,8 @@ func writeShortcuts(out *strings.Builder, names []string, caption string) {
 	}
 }
 
-func (b *bindings) help() string {
+func (w *window) controlHelp() string {
+	b := &w.bindings
 	var out strings.Builder
 	for _, g := range controlGroups {
 		heading := false
@@ -224,7 +266,27 @@ func (b *bindings) help() string {
 			writeShortcuts(&out, b.keys[c.id], c.caption)
 		}
 	}
-	out.WriteString("Mouse\r\nWheel\tZoom at the pointer\r\nLeft drag\tPan the image\r\nDrop files or folders\tOpen images or archives\r\n")
+	out.WriteString("Mouse and files\r\n")
+	if w.profile.active.MouseSettings.EnableMouse {
+		if w.profile.active.MouseSettings.EnableDragPan {
+			out.WriteString("Left drag\tPan the image\r\n")
+		}
+		for _, g := range controlGroups {
+			for _, c := range g.rows {
+				caption := c.caption
+				if c.id == "zoom_in" || c.id == "zoom_out" {
+					for _, binding := range b.mouse[c.id] {
+						if strings.Contains(binding, "Wheel") {
+							caption += " at pointer"
+							break
+						}
+					}
+				}
+				writeShortcuts(&out, b.mouse[c.id], caption)
+			}
+		}
+	}
+	out.WriteString("Drop files or folders\tOpen images or archives\r\n")
 	return out.String()
 }
 
@@ -300,7 +362,7 @@ func (w *window) execute(a *viewer.Session, id string) bool {
 	case "reset_window_size":
 		w.resetWindow()
 	case "help":
-		w.showHelp(w.bindings.help())
+		w.showHelp(w.controlHelp())
 	}
 	return true
 }

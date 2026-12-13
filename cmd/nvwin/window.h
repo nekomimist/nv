@@ -4,12 +4,13 @@
 extern "C" {
 #endif
 typedef struct nv_window nv_window;
-enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP };
+enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP, NV_CLICK, NV_HWHEEL };
+enum { NV_LEFT = 1, NV_RIGHT, NV_MIDDLE, NV_BACK, NV_FORWARD, NV_DOUBLE_OFFSET = 5 };
 enum { NV_PAGE, NV_HELP, NV_ERROR, NV_WARNING };
 // Bit values shared with viewer.Flip.
 enum { NV_FLIP_HORIZONTAL = 1, NV_FLIP_VERTICAL = 2 };
 typedef struct {
-    int kind, x, y, delta;
+    int kind, x, y, delta, flags;
 } nv_event;
 typedef struct {
     int width, height;
@@ -21,6 +22,8 @@ int nv_show(nv_window *w, int fullscreen);
 nv_extent nv_normal_size(nv_window *w);
 void nv_title(nv_window *w, const uint16_t *text);
 void nv_error(const uint16_t *text);
+void nv_mouse(nv_window *w, int enabled, int pan, int threshold, int delay, uint32_t doubles);
+void nv_cancel_input(nv_window *w);
 void nv_wake(nv_window *w);
 void nv_activate(nv_window *w);
 int nv_fullscreen(nv_window *w);

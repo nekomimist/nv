@@ -19,7 +19,7 @@ import (
 
 func TestWheelFactor(t *testing.T) {
 	for delta, want := range map[int]float64{0: 1, 120: 1.25, -120: .8, 240: 1.5625, -240: .64} {
-		if got := wheelFactor(delta); math.Abs(got-want) > 1e-12 {
+		if got := wheelFactor(float64(delta)); math.Abs(got-want) > 1e-12 {
 			t.Errorf("delta %d: %v, want %v", delta, got, want)
 		}
 	}

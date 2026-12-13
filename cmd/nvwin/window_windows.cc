@@ -14,6 +14,7 @@
 
 constexpr UINT notify = WM_APP + 1;
 #include "dialog_windows.h"
+#include "pointer_windows.h"
 
 struct tile {
     ID2D1Bitmap *bitmap{};
@@ -173,10 +174,21 @@ struct nv_window {
     ID2D1Factory *factory{};
     ID2D1HwndRenderTarget *target{};
     page pages[2]{};
-    POINT drag{};
+    pointer_input mouse{};
     nv_extent normal{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 };
+
+void nv_cancel_input(nv_window *w) { w->mouse.cancel(w->hwnd); }
+
+void nv_mouse(nv_window *w, int enabled, int pan, int threshold, int delay, uint32_t doubles) {
+    nv_cancel_input(w);
+    w->mouse.enabled = enabled;
+    w->mouse.pan = pan;
+    w->mouse.threshold = threshold;
+    w->mouse.delay = delay;
+    w->mouse.doubles = doubles;
+}
 
 int nv_fullscreen(nv_window *w) {
     HWND hwnd = w->hwnd;
@@ -259,6 +271,10 @@ static int modifiers() {
            (GetKeyState(VK_MENU) < 0 ? 4 : 0);
 }
 
+static int mouse_modifiers(WPARAM wp) {
+    return (wp & MK_SHIFT ? 1 : 0) | (wp & MK_CONTROL ? 2 : 0) | (GetKeyState(VK_MENU) < 0 ? 4 : 0);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_NCCREATE) {
         auto w = static_cast<nv_window *>(reinterpret_cast<CREATESTRUCTW *>(lp)->lpCreateParams);
@@ -281,6 +297,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         PostMessageW(hwnd, notify, NV_QUIT, 0);
         return 0;
     case WM_DROPFILES:
+        nv_cancel_input(w);
         // Only the most recent pending drop can change the collection.
         // Notifications carry no native pointer and can safely go stale.
         nv_drop_finish(w);
@@ -330,28 +347,42 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_SPACE)
             return DefWindowProcW(hwnd, msg, wp, lp);
         return 0;
+    case WM_KILLFOCUS:
+    case WM_CANCELMODE:
+        nv_cancel_input(w);
+        break;
+    case WM_CAPTURECHANGED:
+        w->mouse.down = 0;
+        break;
+    case WM_TIMER:
+        if (wp == pointer_input::timer)
+            w->mouse.expire(hwnd);
+        return 0;
+    case WM_MOUSEHWHEEL:
     case WM_MOUSEWHEEL: {
         POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         if (!ScreenToClient(hwnd, &p))
             p = {-1, -1};
-        if (GET_WHEEL_DELTA_WPARAM(wp))
-            PostMessageW(hwnd, notify, MAKEWPARAM(NV_WHEEL, HIWORD(wp)), MAKELPARAM(p.x, p.y));
+        if (w->mouse.enabled && GET_WHEEL_DELTA_WPARAM(wp)) {
+            int kind = msg == WM_MOUSEWHEEL ? NV_WHEEL : NV_HWHEEL;
+            auto data = MAKEWPARAM(MAKEWORD(kind, mouse_modifiers(wp)), HIWORD(wp));
+            PostMessageW(hwnd, notify, data, MAKELPARAM(p.x, p.y));
+        }
         return 0;
     }
     case WM_LBUTTONDOWN:
-        SetCapture(hwnd);
-        w->drag = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        return 0;
     case WM_LBUTTONUP:
-        if (GetCapture() == hwnd)
-            ReleaseCapture();
-        return 0;
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+        w->mouse.button(hwnd, msg, wp, lp, mouse_modifiers(wp));
+        return msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP;
     case WM_MOUSEMOVE:
-        if (GetCapture() == hwnd) {
-            POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            PostMessageW(hwnd, notify, NV_DRAG, MAKELPARAM(p.x - w->drag.x, p.y - w->drag.y));
-            w->drag = p;
-        }
+        if (GetCapture() == hwnd)
+            w->mouse.move(hwnd, {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)});
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -407,6 +438,8 @@ void nv_clear_slot(nv_window *w, int slot) {
 void nv_swap_pages(nv_window *w) { std::swap(w->pages[0], w->pages[1]); }
 
 void nv_close(nv_window *w) {
+    if (w->hwnd)
+        nv_cancel_input(w);
     w->dialog.dismiss();
     nv_drop_finish(w);
     nv_clear(w);
@@ -472,8 +505,8 @@ nv_event nv_next(nv_window *w) {
         if (GetMessageW(&m, nullptr, 0, 0) <= 0)
             return {NV_QUIT, 0, 0, 0};
         if (m.hwnd == w->hwnd && m.message == notify)
-            return {LOWORD(m.wParam), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam),
-                    GET_WHEEL_DELTA_WPARAM(m.wParam)};
+            return {LOBYTE(LOWORD(m.wParam)), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam),
+                    GET_WHEEL_DELTA_WPARAM(m.wParam), HIBYTE(LOWORD(m.wParam))};
         if (w->dialog.translate(m))
             continue;
         TranslateMessage(&m);

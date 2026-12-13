@@ -22,7 +22,10 @@ import (
 
 func TestControls(t *testing.T) {
 	b := compileBindings(actions.Overrides{})
-	help := b.help()
+	help := (&window{bindings: b}).controlHelp()
+	if !strings.Contains(help, "Shift + Space / N / → / PgDn\tForward one page") || strings.Count(help, "Back one page") != 1 {
+		t.Fatal("unnecessary repeated aliases", help)
+	}
 	if err := actions.ValidateKeys(b.keys); err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +46,7 @@ func TestControls(t *testing.T) {
 		}
 		for _, c := range g.rows {
 			for _, raw := range b.keys[c.id] {
-				if !strings.Contains(help, shortcut(raw)) || !strings.Contains(help, "\t"+c.caption+"\r\n") {
+				if !strings.Contains(help, strings.TrimPrefix(shortcut(raw), "Shift + ")) || !strings.Contains(help, "\t"+c.caption+"\r\n") {
 					t.Errorf("missing help for %q", raw)
 				}
 				ch, err := actions.Parse(raw)
@@ -88,7 +91,7 @@ func TestCustomKeys(t *testing.T) {
 		b.command(0x70, 0) != "rotate_left" || b.command('0', 0) != "zoom_reset" || b.command(numEnter, 0) != "fullscreen" || b.command(0xd, 0) != "" {
 		t.Fatal("incorrect custom bindings")
 	}
-	help := b.help()
+	help := (&window{bindings: b}).controlHelp()
 	if !strings.Contains(help, "Ctrl + Alt + Y\tNext page") || strings.Contains(help, "\tPrevious page") || !strings.Contains(help, "F1\tRotate left") {
 		t.Fatal(help)
 	}
@@ -229,7 +232,7 @@ func TestWindowPageDialog(t *testing.T) {
 		t.Fatal("cancel did not dismiss the dialog")
 	}
 	w.key(s, 0x70, 0)
-	help := checkHelp(t, w.bindings.help())
+	help := checkHelp(t, w.controlHelp())
 	s.First()
 	w.await(t, s, "[1/70001]", 3)
 	if findPanel("Controls") != help {
@@ -265,8 +268,8 @@ func TestDialogControls(t *testing.T) {
 	if findPanel("Go to page") != 0 {
 		t.Fatal("failed to close page input")
 	}
-	w.showHelp(w.bindings.help())
-	checkHelp(t, w.bindings.help())
+	w.showHelp(w.controlHelp())
+	checkHelp(t, w.controlHelp())
 }
 
 // Exercise the narrow layout independently of the test machine's screen
@@ -285,7 +288,7 @@ func TestHelpNavigation(t *testing.T) {
 	send := user.NewProc("SendMessageW")
 	post := user.NewProc("PostMessageW")
 	field := user.NewProc("GetDlgItem")
-	content := strings.Repeat(w.bindings.help(), 12)
+	content := strings.Repeat(w.controlHelp(), 12)
 	w.showHelp(content)
 	dlg := checkHelp(t, content)
 	list, _, _ := field.Call(dlg, 101)
@@ -341,8 +344,8 @@ func TestHelpNavigation(t *testing.T) {
 		if findPanel("Controls") != 0 {
 			t.Fatalf("key %#x did not dismiss help", k)
 		}
-		w.showHelp(w.bindings.help())
-		dlg = checkHelp(t, w.bindings.help())
+		w.showHelp(w.controlHelp())
+		dlg = checkHelp(t, w.controlHelp())
 		closeButton, _, _ = field.Call(dlg, 1)
 	}
 }

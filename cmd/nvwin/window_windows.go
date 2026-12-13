@@ -26,6 +26,7 @@ import (
 
 type window struct {
 	bindings      bindings
+	wheel         wheelState
 	profile       profile
 	log           *slog.Logger
 	ptr           *C.nv_window
@@ -50,7 +51,9 @@ func openWithProfile(hidden bool, p profile) (*window, error) {
 	if ptr == nil {
 		return nil, fmt.Errorf("cannot create Direct2D window")
 	}
-	return &window{ptr: ptr, partialUpload: true, profile: p, bindings: compileBindings(p.overrides)}, nil
+	w := &window{ptr: ptr, partialUpload: true, profile: p, bindings: compileBindings(p.overrides)}
+	w.configureMouse()
+	return w, nil
 }
 
 func wide(s string) *C.uint16_t {
@@ -122,7 +125,9 @@ func (w *window) fullscreen() { w.isFullscreen = C.nv_fullscreen(w.ptr) != 0 }
 func (w *window) AllowFitUpscale() bool { return w.isFullscreen }
 
 func (w *window) open(a *viewer.Session, paths []string) {
+	C.nv_cancel_input(w.ptr)
 	C.nv_dismiss_panel(w.ptr)
+	w.wheel = wheelState{}
 	a.Open(paths)
 }
 
@@ -261,8 +266,8 @@ func (w *window) droppedPaths() ([]string, error) {
 
 // WHEEL_DELTA is 120 units per notch. Trackpads and precision wheels can
 // send fractions or several notches in a single message.
-func wheelFactor(delta int) float64 {
-	return math.Pow(1.25, float64(delta)/120)
+func wheelFactor(delta float64) float64 {
+	return math.Pow(1.25, delta/120)
 }
 
 func (w *window) dispatch(a *viewer.Session) bool {
@@ -290,10 +295,12 @@ func (w *window) dispatch(a *viewer.Session) bool {
 		a.JumpToPage(int(e.x))
 	case C.NV_REDRAW:
 		a.Redraw()
-	case C.NV_WHEEL:
-		a.ZoomAt(wheelFactor(int(e.delta)), image.Pt(int(e.x), int(e.y)))
+	case C.NV_CLICK:
+		return w.click(a, int(e.x), int(e.y))
+	case C.NV_WHEEL, C.NV_HWHEEL:
+		return w.scroll(a, e.kind == C.NV_HWHEEL, int(e.delta), int(e.flags), image.Pt(int(e.x), int(e.y)))
 	case C.NV_DRAG:
-		a.Drag(float64(e.x), float64(e.y))
+		w.drag(a, int(e.x), int(e.y))
 	case C.NV_KEY:
 		return w.key(a, int(e.x), int(e.y))
 	}

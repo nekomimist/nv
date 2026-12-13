@@ -19,12 +19,9 @@ import (
 	"nv/internal/viewer"
 )
 
-// Send a wide DROPFILES block to this test's own hidden window. Using
-// SendMessage exercises the real window procedure and shell cleanup.
-func dropTarget(t *testing.T, w *window) func(...string) {
+func testWindowHandle(t *testing.T, w *window) uintptr {
 	t.Helper()
 	user := windows.NewLazySystemDLL("user32.dll")
-	kernel := windows.NewLazySystemDLL("kernel32.dll")
 	title := t.TempDir()
 	w.Title(title)
 	wide, err := windows.UTF16PtrFromString(title)
@@ -36,6 +33,16 @@ func dropTarget(t *testing.T, w *window) func(...string) {
 	if _, err := windows.GetWindowThreadProcessId(windows.HWND(hwnd), &pid); err != nil || pid != windows.GetCurrentProcessId() {
 		t.Fatalf("cannot identify the test window: %v", err)
 	}
+	return hwnd
+}
+
+// Send a wide DROPFILES block to this test's own hidden window. Using
+// SendMessage exercises the real window procedure and shell cleanup.
+func dropTarget(t *testing.T, w *window) func(...string) {
+	t.Helper()
+	hwnd := testWindowHandle(t, w)
+	user := windows.NewLazySystemDLL("user32.dll")
+	kernel := windows.NewLazySystemDLL("kernel32.dll")
 	style, _, _ := user.NewProc("GetWindowLongPtrW").Call(hwnd, ^uintptr(19)) // GWL_EXSTYLE
 	if style&0x10 == 0 {
 		t.Fatal("missing WS_EX_ACCEPTFILES")
