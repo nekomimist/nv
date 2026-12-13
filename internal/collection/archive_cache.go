@@ -31,7 +31,7 @@ type ArchiveCache struct {
 }
 
 // Maximum strongly held input per worker, including a second buffer for
-// a spread. Only the last archive entry can be reused without a read.
+// a spread and any preceding members of a solid archive.
 const maxBufferedInput = 8 << 20
 
 type inputBuffer struct {
@@ -40,6 +40,7 @@ type inputBuffer struct {
 	extra   weak.Pointer[[]byte]
 	path    ImagePath
 	version FileVersion
+	earlier []earlierPage
 }
 
 // Invalidate the old contents before any read, including a short one.
@@ -50,6 +51,7 @@ func (b *inputBuffer) take() []byte {
 	}
 	b.path = ImagePath{}
 	b.version = FileVersion{}
+	b.earlier = nil
 	if b.data == nil {
 		if p := b.extra.Value(); p != nil {
 			b.extra = weak.Pointer[[]byte]{}
@@ -167,14 +169,23 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input 
 		}
 		return input.keep(data, path, cached.Version()), nil
 	}
-	if input != nil && input.path == path && input.version.Equal(cached.Version()) {
-		n := len(input.data)
-		if err := checkInputSize(uint64(n), limit); err != nil {
-			return nil, err
+	var earlier earlierPages
+	if input != nil && input.path.ArchivePath == path.ArchivePath && input.version.Equal(cached.Version()) {
+		if data, ok := input.lookup(path); ok {
+			if err := checkInputSize(uint64(len(data)), limit); err != nil {
+				return nil, err
+			}
+			return data[:len(data):len(data)], nil
 		}
-		return input.data[:n:n], nil
+		// The last actual read may be several hits behind the current page.
+		if jump := input.path.EntryNumber - path.EntryNumber; path.EntryNumber > 1 && jump > 0 && jump <= maxEarlierPages+1 {
+			earlier.free = maxBufferedInput - cap(input.data) - cap(input.spare)
+		}
 	}
 	dst := input.take()
+	if h, ok := cached.(*sevenZipArchiveHandle); ok && earlier.free > 0 {
+		h.readEarlier(path, limit, &earlier)
+	}
 	data, err := cached.ReadEntry(path, limit, dst)
 	if errors.Is(err, errArchivePositionPassed) {
 		c.lru.Remove(path.ArchivePath)
@@ -182,12 +193,20 @@ func (c *ArchiveCache) readImage(path ImagePath, limit int64, ahead bool, input 
 		if err != nil {
 			return nil, err
 		}
-		data, err = cached.ReadEntry(path, limit, dst)
+		if h, ok := cached.(*rarArchiveHandle); ok && earlier.free > 0 && h.solidHint() {
+			data, err = h.readWithEarlier(path, limit, dst, &earlier)
+		} else {
+			data, err = cached.ReadEntry(path, limit, dst)
+		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	return input.keep(data, path, cached.Version()), nil
+	result := input.keep(data, path, cached.Version())
+	if len(earlier.pages) > 0 && cap(data) <= maxBufferedInput {
+		input.earlier = earlier.fit(maxBufferedInput - cap(input.data) - cap(input.spare))
+	}
+	return result, nil
 }
 
 // Compare with the original handle's snapshot. A renamed book can have

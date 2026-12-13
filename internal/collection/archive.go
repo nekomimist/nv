@@ -282,6 +282,10 @@ func (h *rarArchiveHandle) Entries(yield func(archiveEntry) bool) {
 }
 
 func (h *rarArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([]byte, error) {
+	return h.readWithEarlier(path, limit, dst, nil)
+}
+
+func (h *rarArchiveHandle) readWithEarlier(path ImagePath, limit int64, dst []byte, earlier *earlierPages) ([]byte, error) {
 	if path.EntryNumber == 0 {
 		if h.seen[path.EntryPath] || h.pos > 0 && h.seen == nil {
 			return nil, errArchivePositionPassed
@@ -307,6 +311,13 @@ func (h *rarArchiveHandle) ReadEntry(path ImagePath, limit int64, dst []byte) ([
 			h.seen[header.Name] = true
 		}
 		if path.EntryNumber != 0 && path.EntryNumber != h.pos {
+			// Next would otherwise decode these solid members to io.Discard.
+			if earlier != nil && !header.IsDir && !header.UnKnownSize && header.UnPackedSize > 0 &&
+				earlier.accept(path.EntryNumber-h.pos, header.Name, uint64(header.UnPackedSize), limit) {
+				if data, err := readSizedEntry(h.r, uint64(header.UnPackedSize), nil); err == nil {
+					earlier.add(h.pos, header.Name, data)
+				}
+			}
 			continue
 		}
 		if header.Name != path.EntryPath {
