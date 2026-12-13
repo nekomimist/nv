@@ -9,18 +9,6 @@ import (
 	"nv/internal/actions"
 )
 
-// MouseSettings contains mouse-specific configuration
-type MouseSettings struct {
-	WheelSensitivity float64 `json:"wheel_sensitivity"`
-	DoubleClickTime  int     `json:"double_click_time"` // milliseconds
-	DragThreshold    int     `json:"drag_threshold"`    // pixels
-	EnableMouse      bool    `json:"enable_mouse"`
-	WheelInverted    bool    `json:"wheel_inverted"`
-	EnableDragPan    bool    `json:"enable_drag_pan"`   // Enable drag to pan
-	DragSensitivity  float64 `json:"drag_sensitivity"`  // Drag movement sensitivity
-	DragPanInverted  bool    `json:"drag_pan_inverted"` // Invert drag pan direction (both X and Y axes)
-}
-
 // DoubleClickTracker tracks double-click state
 type DoubleClickTracker struct {
 	lastClickTime   time.Time
@@ -224,18 +212,4 @@ func (mm *MousebindingManager) UpdateSettings(settings MouseSettings) {
 // GetSettings returns the current mouse settings
 func (mm *MousebindingManager) GetSettings() MouseSettings {
 	return mm.settings
-}
-
-// GetDefaultMouseSettings returns the default mouse settings
-func GetDefaultMouseSettings() MouseSettings {
-	return MouseSettings{
-		WheelSensitivity: 1.0,
-		DoubleClickTime:  300, // milliseconds
-		DragThreshold:    5,   // pixels
-		EnableMouse:      true,
-		WheelInverted:    false,
-		EnableDragPan:    true,  // Enable drag to pan by default
-		DragSensitivity:  1.0,   // 1:1 mouse movement to pan ratio
-		DragPanInverted:  false, // false = mouse/trackball style (drag to move image)
-	}
 }

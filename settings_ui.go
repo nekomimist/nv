@@ -7,6 +7,8 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
+
+	"nv/internal/config"
 )
 
 type settingControlKind uint8
@@ -259,17 +261,17 @@ func applySettingNumericInput(c *Config, name, input string) (string, bool) {
 	var ok bool
 	switch name {
 	case "WindowWidth":
-		ok = setInt(&c.WindowWidth, windowWidthBound.min, windowWidthBound.max)
+		ok = setInt(&c.WindowWidth, config.WindowWidthBound.Min, config.WindowWidthBound.Max)
 	case "WindowHeight":
-		ok = setInt(&c.WindowHeight, windowHeightBound.min, windowHeightBound.max)
+		ok = setInt(&c.WindowHeight, config.WindowHeightBound.Min, config.WindowHeightBound.Max)
 	case "DefaultWindowWidth":
-		ok = setInt(&c.DefaultWindowWidth, defaultWindowWidthBound.min, defaultWindowWidthBound.max)
+		ok = setInt(&c.DefaultWindowWidth, config.DefaultWindowWidthBound.Min, config.DefaultWindowWidthBound.Max)
 	case "DefaultWindowHeight":
-		ok = setInt(&c.DefaultWindowHeight, defaultWindowHeightBound.min, defaultWindowHeightBound.max)
+		ok = setInt(&c.DefaultWindowHeight, config.DefaultWindowHeightBound.Min, config.DefaultWindowHeightBound.Max)
 	case "FontSize":
-		ok = setFloat(&c.FontSize, fontSizeBound.min, fontSizeBound.max)
+		ok = setFloat(&c.FontSize, config.FontSizeBound.Min, config.FontSizeBound.Max)
 	case "AspectRatioThreshold":
-		ok = setFloat(&c.AspectRatioThreshold, aspectRatioThresholdBound.min, aspectRatioThresholdBound.max)
+		ok = setFloat(&c.AspectRatioThreshold, config.AspectRatioThresholdBound.Min, config.AspectRatioThresholdBound.Max)
 	case "MaxImageDimension":
 		// Zero (including negative input) means Auto; positive values have
 		// a separate UI minimum that ordinary clamping cannot express.
@@ -280,23 +282,23 @@ func applySettingNumericInput(c *Config, name, input string) (string, bool) {
 		if value <= 0 {
 			c.MaxImageDimension = 0
 		} else {
-			c.MaxImageDimension = clampInt(value, 512, maxImageDimensionBound.max)
+			c.MaxImageDimension = clampInt(value, 512, config.MaxImageDimensionBound.Max)
 		}
 		ok = true
 	case "CacheSize (restart)":
-		ok = setInt(&c.CacheSize, cacheSizeBound.min, cacheSizeBound.max)
+		ok = setInt(&c.CacheSize, config.CacheSizeBound.Min, config.CacheSizeBound.Max)
 	case "TransitionFrames":
-		ok = setInt(&c.TransitionFrames, transitionFramesBound.min, transitionFramesBound.max)
+		ok = setInt(&c.TransitionFrames, config.TransitionFramesBound.Min, config.TransitionFramesBound.Max)
 	case "PreloadCount":
-		ok = setInt(&c.PreloadCount, preloadCountBound.min, preloadCountBound.max)
+		ok = setInt(&c.PreloadCount, config.PreloadCountBound.Min, config.PreloadCountBound.Max)
 	case "Mouse.WheelSensitivity":
-		ok = setFloat(&c.MouseSettings.WheelSensitivity, 0.1, 5.0)
+		ok = setFloat(&c.MouseSettings.WheelSensitivity, config.SensitivityBound.Min, config.SensitivityBound.Max)
 	case "Mouse.DragSensitivity":
-		ok = setFloat(&c.MouseSettings.DragSensitivity, 0.1, 5.0)
+		ok = setFloat(&c.MouseSettings.DragSensitivity, config.SensitivityBound.Min, config.SensitivityBound.Max)
 	case "Mouse.DoubleClickTime":
-		ok = setInt(&c.MouseSettings.DoubleClickTime, 100, 1000)
+		ok = setInt(&c.MouseSettings.DoubleClickTime, config.DoubleClickBound.Min, config.DoubleClickBound.Max)
 	case "Mouse.DragThreshold":
-		ok = setInt(&c.MouseSettings.DragThreshold, 1, 20)
+		ok = setInt(&c.MouseSettings.DragThreshold, config.DragThresholdBound.Min, config.DragThresholdBound.Max)
 	}
 	if !ok {
 		return "", false
@@ -357,15 +359,15 @@ func (g *Game) settingsAdjust(left bool) {
 
 	switch name {
 	case "WindowWidth":
-		c.WindowWidth = clampInt(c.WindowWidth+stepSign*intStep, windowWidthBound.min, windowWidthBound.max)
+		c.WindowWidth = clampInt(c.WindowWidth+stepSign*intStep, config.WindowWidthBound.Min, config.WindowWidthBound.Max)
 	case "WindowHeight":
-		c.WindowHeight = clampInt(c.WindowHeight+stepSign*intStep, windowHeightBound.min, windowHeightBound.max)
+		c.WindowHeight = clampInt(c.WindowHeight+stepSign*intStep, config.WindowHeightBound.Min, config.WindowHeightBound.Max)
 	case "DefaultWindowWidth":
-		c.DefaultWindowWidth = clampInt(c.DefaultWindowWidth+stepSign*intStep, defaultWindowWidthBound.min, defaultWindowWidthBound.max)
+		c.DefaultWindowWidth = clampInt(c.DefaultWindowWidth+stepSign*intStep, config.DefaultWindowWidthBound.Min, config.DefaultWindowWidthBound.Max)
 	case "DefaultWindowHeight":
-		c.DefaultWindowHeight = clampInt(c.DefaultWindowHeight+stepSign*intStep, defaultWindowHeightBound.min, defaultWindowHeightBound.max)
+		c.DefaultWindowHeight = clampInt(c.DefaultWindowHeight+stepSign*intStep, config.DefaultWindowHeightBound.Min, config.DefaultWindowHeightBound.Max)
 	case "FontSize":
-		c.FontSize = clampFloat(c.FontSize+float64(stepSign)*floatStep, fontSizeBound.min, fontSizeBound.max)
+		c.FontSize = clampFloat(c.FontSize+float64(stepSign)*floatStep, config.FontSizeBound.Min, config.FontSizeBound.Max)
 	case "BookMode":
 		c.BookMode = !c.BookMode
 	case "RightToLeft":
@@ -377,7 +379,7 @@ func (g *Game) settingsAdjust(left bool) {
 			c.SortMethod = (c.SortMethod + 1) % 3
 		}
 	case "AspectRatioThreshold":
-		c.AspectRatioThreshold = clampFloat(c.AspectRatioThreshold+float64(stepSign)*0.1, aspectRatioThresholdBound.min, aspectRatioThresholdBound.max)
+		c.AspectRatioThreshold = clampFloat(c.AspectRatioThreshold+float64(stepSign)*0.1, config.AspectRatioThresholdBound.Min, config.AspectRatioThresholdBound.Max)
 	case "InitialZoomMode":
 		modes := []string{"fit_window", "fit_width", "fit_height", "actual_size"}
 		cur := 0
@@ -410,34 +412,34 @@ func (g *Game) settingsAdjust(left bool) {
 		if newValue <= minMaxImageDimension {
 			c.MaxImageDimension = 0
 		} else {
-			c.MaxImageDimension = clampInt(newValue, minMaxImageDimension, maxImageDimensionBound.max)
+			c.MaxImageDimension = clampInt(newValue, minMaxImageDimension, config.MaxImageDimensionBound.Max)
 		}
 	case "CacheSize (restart)":
-		c.CacheSize = clampInt(c.CacheSize+stepSign*1, cacheSizeBound.min, cacheSizeBound.max)
+		c.CacheSize = clampInt(c.CacheSize+stepSign*1, config.CacheSizeBound.Min, config.CacheSizeBound.Max)
 	case "TransitionFrames":
-		c.TransitionFrames = clampInt(c.TransitionFrames+stepSign*1, transitionFramesBound.min, transitionFramesBound.max)
+		c.TransitionFrames = clampInt(c.TransitionFrames+stepSign*1, config.TransitionFramesBound.Min, config.TransitionFramesBound.Max)
 	case "Fullscreen":
 		c.Fullscreen = !c.Fullscreen
 	case "PreloadEnabled":
 		c.PreloadEnabled = !c.PreloadEnabled
 	case "PreloadCount":
-		c.PreloadCount = clampInt(c.PreloadCount+stepSign*1, preloadCountBound.min, preloadCountBound.max)
+		c.PreloadCount = clampInt(c.PreloadCount+stepSign*1, config.PreloadCountBound.Min, config.PreloadCountBound.Max)
 	case "Mouse.EnableMouse":
 		c.MouseSettings.EnableMouse = !c.MouseSettings.EnableMouse
 	case "Mouse.WheelSensitivity":
-		c.MouseSettings.WheelSensitivity = clampFloat(c.MouseSettings.WheelSensitivity+float64(stepSign)*floatStep, 0.1, 5.0)
+		c.MouseSettings.WheelSensitivity = clampFloat(c.MouseSettings.WheelSensitivity+float64(stepSign)*floatStep, config.SensitivityBound.Min, config.SensitivityBound.Max)
 	case "Mouse.WheelInverted":
 		c.MouseSettings.WheelInverted = !c.MouseSettings.WheelInverted
 	case "Mouse.EnableDragPan":
 		c.MouseSettings.EnableDragPan = !c.MouseSettings.EnableDragPan
 	case "Mouse.DragSensitivity":
-		c.MouseSettings.DragSensitivity = clampFloat(c.MouseSettings.DragSensitivity+float64(stepSign)*floatStep, 0.1, 5.0)
+		c.MouseSettings.DragSensitivity = clampFloat(c.MouseSettings.DragSensitivity+float64(stepSign)*floatStep, config.SensitivityBound.Min, config.SensitivityBound.Max)
 	case "Mouse.DragPanInverted":
 		c.MouseSettings.DragPanInverted = !c.MouseSettings.DragPanInverted
 	case "Mouse.DoubleClickTime":
-		c.MouseSettings.DoubleClickTime = clampInt(c.MouseSettings.DoubleClickTime+stepSign*50, 100, 1000)
+		c.MouseSettings.DoubleClickTime = clampInt(c.MouseSettings.DoubleClickTime+stepSign*50, config.DoubleClickBound.Min, config.DoubleClickBound.Max)
 	case "Mouse.DragThreshold":
-		c.MouseSettings.DragThreshold = clampInt(c.MouseSettings.DragThreshold+stepSign*1, 1, 20)
+		c.MouseSettings.DragThreshold = clampInt(c.MouseSettings.DragThreshold+stepSign*1, config.DragThresholdBound.Min, config.DragThresholdBound.Max)
 	}
 	g.pendingConfig = c
 	debugKV("config", "settings_adjust",

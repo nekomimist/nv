@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/hajimehoshi/ebiten/v2"
+
+	"nv/internal/config"
 )
 
 func (g *Game) settingsPath() string {
@@ -99,7 +101,7 @@ func (g *Game) SettingsSave() {
 		return
 	}
 
-	g.applyConfigResult(validatedConfigResult(g.pendingConfig))
+	g.applyConfigResult(config.Validated(g.pendingConfig))
 	g.settingsSaveFailed = false
 	g.showSettings = false
 	g.showOverlayMessage("Settings saved")

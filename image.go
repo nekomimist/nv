@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nv/internal/collection"
+	"nv/internal/config"
 	"nv/internal/imgdecode"
 	"nv/internal/textureplan"
 	"nv/internal/viewer"
@@ -573,7 +574,7 @@ func newDefaultImageManager(cacheSize, preloadCount int) *DefaultImageManager {
 	cache, err := simplelru.NewLRU(cacheSize, manager.onEvict)
 	if err != nil {
 		errorKV("cache", "cache_create_failed", "requested_size", cacheSize, "error", err)
-		cache, _ = simplelru.NewLRU(cacheSizeBound.def, manager.onEvict)
+		cache, _ = simplelru.NewLRU(config.CacheSizeBound.Def, manager.onEvict)
 	}
 	manager.cache = cache
 	return manager
