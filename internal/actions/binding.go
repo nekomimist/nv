@@ -89,3 +89,37 @@ func validate(bindings map[string][]string, kind string, valid []string) error {
 	}
 	return nil
 }
+
+// Overrides contains only the action names explicitly supplied by the
+// user. An empty slice deliberately disables an action.
+type Overrides struct {
+	Keys, Mouse map[string][]string
+}
+
+// Resolve takes ownership of a fresh defaults map. Explicit bindings take
+// priority over implicit ones, including aliases introduced by a frontend.
+// Conflicts between two explicit actions are still validation errors.
+func Resolve(defaults, overrides map[string][]string) map[string][]string {
+	if len(overrides) == 0 {
+		return defaults
+	}
+	taken := make(map[Chord]bool, len(overrides))
+	for action, bindings := range overrides {
+		defaults[action] = slices.Clone(bindings)
+		for _, binding := range bindings {
+			if ch, err := Parse(binding); err == nil {
+				taken[ch] = true
+			}
+		}
+	}
+	for action, bindings := range defaults {
+		if _, explicit := overrides[action]; explicit {
+			continue
+		}
+		defaults[action] = slices.DeleteFunc(bindings, func(binding string) bool {
+			ch, _ := Parse(binding)
+			return taken[ch]
+		})
+	}
+	return defaults
+}

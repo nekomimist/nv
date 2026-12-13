@@ -69,3 +69,15 @@ func TestPath(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExplicitGesturesTakePriority(t *testing.T) {
+	r := loadJSON(t, `{"keybindings":{"next":["ArrowRight"],"previous":[]},"mousebindings":{"previous":["LeftClick"]}}`)
+	if r.Status != "OK" || len(r.Config.Keybindings["pan_right"]) != 0 || len(r.Config.Keybindings["previous"]) != 0 ||
+		!reflect.DeepEqual(r.Config.Mousebindings["next"], []string{"WheelDown"}) || len(r.Overrides.Keys) != 2 || len(r.Overrides.Mouse) != 1 {
+		t.Fatalf("bad override: %+v", r)
+	}
+	bad := loadJSON(t, `{"keybindings":{"next":["ArrowRight"],"previous":["ArrowRight"]},"mousebindings":{"next":[]}}`)
+	if bad.Status != "Warning" || bad.Overrides.Keys != nil || len(bad.Overrides.Mouse) != 1 {
+		t.Fatalf("accepted explicit conflict: %+v", bad)
+	}
+}

@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"nv/internal/actions"
 )
@@ -57,10 +56,11 @@ func MouseDefaults() MouseSettings {
 
 // Result contains the result of loading configuration
 type Result struct {
-	Config   Config
-	HasError bool
-	Warnings []string
-	Status   string // "OK", "Warning", "Error"
+	Overrides actions.Overrides
+	Config    Config
+	HasError  bool
+	Warnings  []string
+	Status    string // "OK", "Warning", "Error"
 }
 
 type Config struct {
@@ -114,6 +114,13 @@ func Path() string {
 // the starting point for loading (before file/JSON overrides are applied)
 // and as the fallback whenever a value must be reset.
 func Defaults() Config {
+	c := defaultValues()
+	c.Keybindings = actions.DefaultKeys()
+	c.Mousebindings = actions.DefaultMouse()
+	return c
+}
+
+func defaultValues() Config {
 	return Config{
 		WindowWidth:          DefaultWidth,
 		WindowHeight:         DefaultHeight,
@@ -133,10 +140,8 @@ func Defaults() Config {
 		InitialZoomMode:      "fit_window", // Default: fit to window
 		FitWidthAlignTop:     false,
 		FitHeightAlignLeft:   false,
-		PreloadCount:         4,                      // Default: preload up to 4 images
-		Keybindings:          actions.DefaultKeys(),  // Default keybindings
-		Mousebindings:        actions.DefaultMouse(), // Default mouse bindings
-		MouseSettings:        MouseDefaults(),        // Default mouse settings
+		PreloadCount:         4,               // Default: preload up to 4 images
+		MouseSettings:        MouseDefaults(), // Default mouse settings
 	}
 }
 
@@ -154,7 +159,7 @@ func Load(path string) Result {
 }
 
 func parse(data []byte) Result {
-	cfg := Defaults()
+	cfg := defaultValues()
 	target := &cfg
 	if err := json.Unmarshal(data, &target); err != nil {
 		return loadError(fmt.Errorf("invalid config file: %w", err))
@@ -162,14 +167,7 @@ func parse(data []byte) Result {
 	if target == nil {
 		return loadError(errors.New("invalid config file: expected an object"))
 	}
-	// A map explicitly set to null resets the whole binding category.
-	if cfg.Keybindings == nil {
-		cfg.Keybindings = actions.DefaultKeys()
-	}
-	if cfg.Mousebindings == nil {
-		cfg.Mousebindings = actions.DefaultMouse()
-	}
-	return validate(cfg)
+	return Validated(cfg)
 }
 
 func loadError(err error) Result {
@@ -179,15 +177,10 @@ func loadError(err error) Result {
 // Validated also accepts partial, programmatically constructed binding maps.
 // Preserve an explicit empty list, which disables an action.
 func Validated(cfg Config) Result {
-	keys, mouse := actions.DefaultKeys(), actions.DefaultMouse()
-	for k, v := range cfg.Keybindings {
-		keys[k] = slices.Clone(v)
-	}
-	for k, v := range cfg.Mousebindings {
-		mouse[k] = slices.Clone(v)
-	}
-	cfg.Keybindings, cfg.Mousebindings = keys, mouse
-	return validate(cfg)
+	overrides := actions.Overrides{Keys: cfg.Keybindings, Mouse: cfg.Mousebindings}
+	cfg.Keybindings = actions.Resolve(actions.DefaultKeys(), overrides.Keys)
+	cfg.Mousebindings = actions.Resolve(actions.DefaultMouse(), overrides.Mouse)
+	return validate(cfg, overrides)
 }
 
 func validateMouseSettings(s MouseSettings) MouseSettings {
@@ -198,7 +191,7 @@ func validateMouseSettings(s MouseSettings) MouseSettings {
 	return s
 }
 
-func validate(cfg Config) Result {
+func validate(cfg Config, overrides actions.Overrides) Result {
 	var warnings []string
 	cfg.WindowWidth = WindowWidthBound.Normalize(cfg.WindowWidth)
 	cfg.WindowHeight = WindowHeightBound.Normalize(cfg.WindowHeight)
@@ -225,17 +218,19 @@ func validate(cfg Config) Result {
 	cfg.MouseSettings = validateMouseSettings(cfg.MouseSettings)
 	if err := actions.ValidateKeys(cfg.Keybindings); err != nil {
 		cfg.Keybindings = actions.DefaultKeys()
+		overrides.Keys = nil
 		warnings = append(warnings, fmt.Sprintf("Keybinding errors: %v", err))
 	}
 	if err := actions.ValidateMouse(cfg.Mousebindings); err != nil {
 		cfg.Mousebindings = actions.DefaultMouse()
+		overrides.Mouse = nil
 		warnings = append(warnings, fmt.Sprintf("Mousebinding errors: %v", err))
 	}
 	status := "OK"
 	if len(warnings) > 0 {
 		status = "Warning"
 	}
-	return Result{Config: cfg, Warnings: warnings, Status: status}
+	return Result{Overrides: overrides, Config: cfg, Warnings: warnings, Status: status}
 }
 
 // Follow the final symlink as a normal write would, including links to new files.
