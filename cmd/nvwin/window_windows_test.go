@@ -14,6 +14,7 @@ import (
 
 	"nv/internal/collection"
 	"nv/internal/viewer"
+	"nv/testdata/testbook"
 )
 
 func TestWheelFactor(t *testing.T) {
@@ -102,12 +103,57 @@ type testWindow struct {
 	*window
 	uploaded int
 	failure  error
+	drawn    viewer.Placement
 }
 
 func (w *testWindow) Upload(slot int, page viewer.Page) error {
 	w.uploaded++
 	w.failure = w.window.Upload(slot, page)
 	return w.failure
+}
+
+func (w *testWindow) Draw(p viewer.Placement, angle int, canvas, left, right image.Point) error {
+	w.drawn = p
+	return w.window.Draw(p, angle, canvas, left, right)
+}
+
+func TestWindowFullscreenFit(t *testing.T) {
+	const side = 64
+	paths, _ := testbook.SquarePages(t, "PNG", side, 1)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	raw, err := openWindow(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.close()
+	w := &testWindow{window: raw}
+	s := viewer.NewSession(w, paths, 0)
+	defer s.Close()
+	w.await(t, s, "[1/1]", 1)
+	check := func(fullscreen, fit bool) {
+		t.Helper()
+		s.Redraw()
+		size := w.Size()
+		scale := 1.0
+		if fullscreen && fit {
+			scale = float64(min(size.X, size.Y)) / side
+		}
+		if w.AllowFitUpscale() != fullscreen || w.drawn.Scale != scale || w.uploaded != 1 ||
+			!strings.HasPrefix(w.title, "NV  [") {
+			t.Fatalf("fullscreen=%t fit=%t client %v: got %+v, want scale %v, uploads %d, title %q",
+				fullscreen, fit, size, w.drawn, scale, w.uploaded, w.title)
+		}
+	}
+	check(false, true)
+	w.key(s, 0x7a, false, false) // F11
+	check(true, true)
+	w.key(s, '1', false, false)
+	check(true, false)
+	w.key(s, '0', false, false)
+	check(true, true)
+	w.key(s, 0x0d, false, false) // Enter
+	check(false, true)
 }
 
 func TestWindowWakeAndUpload(t *testing.T) {

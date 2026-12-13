@@ -20,7 +20,7 @@ void nv_title(nv_window *w, const uint16_t *text);
 void nv_error(const uint16_t *text);
 void nv_wake(nv_window *w);
 void nv_activate(nv_window *w);
-void nv_fullscreen(nv_window *w);
+int nv_fullscreen(nv_window *w);
 int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int total);
 void nv_dismiss_panel(nv_window *w);
 nv_event nv_next(nv_window *w);

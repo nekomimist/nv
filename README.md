@@ -179,6 +179,11 @@ The controls and page dialogs leave the main window responsive. Opening
 another collection dismisses them. In fullscreen, errors normally shown
 in the title also appear in a dialog when no other dialog is open.
 
+Fit (`0`) keeps small images at their original size in a window. In
+fullscreen it enlarges the whole image or spread to fit the screen,
+preserving its aspect ratio. Switching fullscreen on or off preserves
+manual zoom, including actual size (`1`).
+
 Flips apply to the whole spread before rotation. They keep the reading
 direction, zoom and pan unchanged. The title shows the active flips.
 Press the same key again to undo a flip.

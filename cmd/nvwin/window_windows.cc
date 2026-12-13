@@ -177,14 +177,14 @@ struct nv_window {
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 };
 
-void nv_fullscreen(nv_window *w) {
+int nv_fullscreen(nv_window *w) {
     HWND hwnd = w->hwnd;
     LONG style = GetWindowLongW(hwnd, GWL_STYLE);
     if (style & WS_OVERLAPPEDWINDOW) {
         MONITORINFO m{sizeof(MONITORINFO)};
         if (!GetWindowPlacement(hwnd, &w->placement) ||
             !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &m))
-            return;
+            return 0;
         RECT r = m.rcMonitor;
         SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
         SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
@@ -195,6 +195,9 @@ void nv_fullscreen(nv_window *w) {
         SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                      SWP_FRAMECHANGED | SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER);
     }
+    // Fit can change even if the client dimensions happen to match.
+    InvalidateRect(hwnd, nullptr, FALSE);
+    return !(GetWindowLongW(hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW);
 }
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

@@ -77,6 +77,73 @@ func TestZoomBoundsAndFallback(t *testing.T) {
 	}
 }
 
+func TestSessionFitUpscale(t *testing.T) {
+	w := &testSurface{size: image.Pt(1200, 800)}
+	a := &Session{window: w, left: image.Pt(200, 100)}
+	check := func(want Placement) {
+		t.Helper()
+		if w.drawn != want {
+			t.Fatalf("upscale=%v zoom=%g got %+v, want %+v", w.upscale, a.zoom, w.drawn, want)
+		}
+	}
+	a.Fit()
+	check(Placement{Scale: 1, X: 500, Y: 350})
+	w.upscale = true
+	a.Redraw()
+	check(Placement{Scale: 6, Y: 100})
+	a.ActualSize()
+	check(Placement{Scale: 1, X: 500, Y: 350})
+	a.ZoomBy(2)
+	w.upscale = false
+	a.Redraw()
+	check(Placement{Scale: 2, X: 400, Y: 300})
+	w.upscale = true
+	a.Redraw()
+	check(Placement{Scale: 2, X: 400, Y: 300})
+
+	// The page gap belongs to the canvas before scaling and rotation.
+	a.right = image.Pt(190, 160)
+	a.Fit()
+	check(Placement{Scale: 3, Y: 160})
+	a.Rotate()
+	check(Placement{Scale: 2, X: 440})
+	w.size = image.Pt(240, 300)
+	a.Redraw()
+	check(Placement{Scale: .75, X: 60})
+	w.upscale = false
+	w.size = image.Pt(1200, 800)
+	a.Redraw()
+	check(Placement{Scale: 1, X: 520, Y: 200})
+}
+
+func TestZoomFromTinyFullscreenFit(t *testing.T) {
+	w := &testSurface{size: image.Pt(1200, 800), upscale: true}
+	a := &Session{window: w, left: image.Pt(40, 40)}
+	a.Fit()
+	a.ZoomBy(1.25)
+	if w.drawn.Scale != 20 || a.zoom != 0 {
+		t.Fatalf("zoom in shrank a tiny page or left fit: %+v", w.drawn)
+	}
+	a.ZoomBy(.8)
+	if w.drawn.Scale != 16 {
+		t.Fatalf("zoom out jumped to the manual cap: %+v", w.drawn)
+	}
+	a.ZoomBy(1.25)
+	if w.drawn.Scale != 20 {
+		t.Fatalf("could not return to the fit scale: %+v", w.drawn)
+	}
+	w.upscale = false
+	a.ZoomBy(1.25)
+	if w.drawn.Scale != 20 {
+		t.Fatalf("zoom in shrank a manual view on exit: %+v", w.drawn)
+	}
+	a.ActualSize()
+	a.ZoomBy(100)
+	if w.drawn.Scale != 8 {
+		t.Fatalf("windowed zoom limit changed: %+v", w.drawn)
+	}
+}
+
 func TestDragOnlyDrawsWhenPixelsMove(t *testing.T) {
 	for _, angle := range []int{0, 90, 180, 270} {
 		w := &testSurface{size: image.Pt(800, 600)}

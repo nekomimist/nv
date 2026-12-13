@@ -77,6 +77,13 @@ event loop without waiting for the UI thread. Call `Session.Receive` there
 to consume the latest result and `Session.Redraw` on resize or exposure.
 Close the session before destroying the window so the last wakeup is safe.
 
+`Surface.AllowFitUpscale` controls whether a small canvas can grow to
+fill the viewport. Win32 uses the resulting window style after each
+fullscreen toggle. Both viewers cap windowed fit at 1:1 and allow
+enlargement in fullscreen. Manual zoom persists across a toggle. The
+session extends the manual range to include the current and fit scales
+so a zoom step never moves in the opposite direction.
+
 `Surface.ReportError` lets each frontend present failures even when its
 title bar is hidden. Win32 uses modeless dialogs for page input, controls
 and fullscreen errors. The main message loop dispatches dialog keys through

@@ -309,6 +309,7 @@ func TestArchiveSpread(t *testing.T) {
 
 type testSurface struct {
 	size     image.Point
+	upscale  bool
 	ready    chan struct{}
 	uploads  int
 	slots    [2]*image.RGBA
@@ -318,11 +319,12 @@ type testSurface struct {
 	rotation int
 }
 
-func (s *testSurface) Wake()             { s.ready <- struct{}{} }
-func (s *testSurface) Title(string)      {}
-func (s *testSurface) ReportError(error) {}
-func (s *testSurface) Size() image.Point { return s.size }
-func (s *testSurface) Clear(slot int)    { s.slots[slot] = nil }
+func (s *testSurface) Wake()                 { s.ready <- struct{}{} }
+func (s *testSurface) Title(string)          {}
+func (s *testSurface) ReportError(error)     {}
+func (s *testSurface) Size() image.Point     { return s.size }
+func (s *testSurface) AllowFitUpscale() bool { return s.upscale }
+func (s *testSurface) Clear(slot int)        { s.slots[slot] = nil }
 func (s *testSurface) Swap() {
 	s.swaps++
 	s.slots[0], s.slots[1] = s.slots[1], s.slots[0]

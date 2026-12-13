@@ -21,6 +21,7 @@ var ErrSurfaceLost = errors.New("graphics surface lost")
 type Surface interface {
 	Wake()
 	Size() image.Point
+	AllowFitUpscale() bool
 	Title(string)
 	ReportError(error)
 	Clear(slot int)
@@ -521,11 +522,13 @@ func (a *Session) zoomAround(factor float64, at *image.Point) {
 	if old.Scale <= 0 || factor <= 0 || math.IsNaN(factor) || factor == 1 {
 		return
 	}
-	// A panorama in a small window can already fit below the usual 1%.
-	// Never turn a zoom-out into a zoom-in.
+	// A panorama may fit below 1%, and a tiny page in fullscreen can
+	// exceed 800%. Keep fit reachable and never reverse a zoom step
+	// when the current scale is outside the usual manual limits.
 	size := RotatedSize(a.canvas(), a.rotation)
-	floor := min(0.01, old.Scale, float64(screen.X)/float64(size.X), float64(screen.Y)/float64(size.Y))
-	zoom := min(8, max(floor, old.Scale*factor))
+	fit := Place(screen, size, 0, 0, 0, a.window.AllowFitUpscale()).Scale
+	floor, ceiling := min(0.01, old.Scale, fit), max(8, old.Scale, fit)
+	zoom := min(ceiling, max(floor, old.Scale*factor))
 	if zoom == old.Scale {
 		return
 	}
@@ -547,7 +550,7 @@ func (a *Session) canvas() image.Point {
 
 func (a *Session) placement(screen image.Point) Placement {
 	size := RotatedSize(a.canvas(), a.rotation)
-	p := Place(screen, size, a.zoom, a.panX, a.panY, false)
+	p := Place(screen, size, a.zoom, a.panX, a.panY, a.window.AllowFitUpscale())
 	p.Flip = a.flip
 	return p
 }

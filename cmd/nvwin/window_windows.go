@@ -25,6 +25,7 @@ import (
 type window struct {
 	ptr           *C.nv_window
 	title         string
+	isFullscreen  bool
 	fastScale     bool
 	partialUpload bool
 	large         [2]largePage
@@ -78,7 +79,9 @@ func (w *window) showHelp() {
 	}
 }
 
-func (w *window) fullscreen() { C.nv_fullscreen(w.ptr) }
+func (w *window) fullscreen() { w.isFullscreen = C.nv_fullscreen(w.ptr) != 0 }
+
+func (w *window) AllowFitUpscale() bool { return w.isFullscreen }
 
 func (w *window) open(a *viewer.Session, paths []string) {
 	C.nv_dismiss_panel(w.ptr)
