@@ -22,6 +22,11 @@ import (
 
 func TestControls(t *testing.T) {
 	b := compileBindings(actions.Overrides{})
+	for _, d := range actions.Definitions() {
+		if len(b.keys[d.Name]) == 0 || b.inputs[mustChord(t, b.keys[d.Name][0])].id != d.Name {
+			t.Errorf("missing action %s", d.Name)
+		}
+	}
 	help := (&window{bindings: b}).controlHelp()
 	if !strings.Contains(help, "Shift + Space / N / → / PgDn\tForward one page") || strings.Count(help, "Back one page") != 1 {
 		t.Fatal("unnecessary repeated aliases", help)
@@ -81,6 +86,15 @@ func TestControls(t *testing.T) {
 			t.Errorf("%v: %q", tc, got)
 		}
 	}
+}
+
+func mustChord(t *testing.T, name string) actions.Chord {
+	t.Helper()
+	ch, err := actions.Parse(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ch
 }
 
 func TestCustomKeys(t *testing.T) {

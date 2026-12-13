@@ -1,6 +1,18 @@
 #pragma once
 #include "help_windows.h"
 
+struct alignas(4) dialog_template {
+    DLGTEMPLATE dlg{};
+    WORD menu{}, window_class{}, title{}, points{10};
+    wchar_t font[9]{L"Segoe UI"};
+
+    dialog_template(short width, short height) {
+        dlg.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT;
+        dlg.cx = width;
+        dlg.cy = height;
+    }
+};
+
 // Owned modeless dialogs share the main message loop. The template only
 // specifies the font and client size. Controls use the resulting dialog
 // units, including on a per-monitor DPI aware thread.
@@ -18,10 +30,9 @@ struct panel {
     };
 
     static HWND control(HWND dlg, int id, const wchar_t *type, DWORD style, const wchar_t *text,
-                        int x, int y, int width, int height) {
+                        int x, int y, int width, int height, DWORD ex = 0) {
         RECT r{x, y, x + width, y + height};
         MapDialogRect(dlg, &r);
-        DWORD ex = id == field ? WS_EX_CLIENTEDGE : 0;
         HWND child = CreateWindowExW(ex, type, text, WS_CHILD | WS_VISIBLE | style, r.left, r.top,
                                      r.right - r.left, r.bottom - r.top, dlg, reinterpret_cast<HMENU>(INT_PTR(id)),
                                      GetModuleHandleW(nullptr), nullptr);
@@ -38,7 +49,7 @@ struct panel {
         } else if (kind == NV_PAGE) {
             SetWindowTextW(dlg, L"NV - Go to page");
             if (!control(dlg, label, L"STATIC", 0, args.text, 10, 9, 184, 12) ||
-                !control(dlg, field, L"EDIT", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, L"", 10, 23, 184, 16) ||
+                !control(dlg, field, L"EDIT", WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER, L"", 10, 23, 184, 16, WS_EX_CLIENTEDGE) ||
                 !control(dlg, IDOK, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, L"&Go", 84, 50, 52, 16) ||
                 !control(dlg, IDCANCEL, L"BUTTON", WS_TABSTOP, L"Cancel", 142, 50, 52, 16))
                 return false;
@@ -47,7 +58,7 @@ struct panel {
         } else {
             SetWindowTextW(dlg, kind == NV_WARNING ? L"NV - Configuration" : L"NV - Error");
             if (!control(dlg, field, L"EDIT", WS_TABSTOP | ES_READONLY | ES_MULTILINE | WS_VSCROLL,
-                         args.text, 10, 9, 284, 80) ||
+                         args.text, 10, 9, 284, 80, WS_EX_CLIENTEDGE) ||
                 !control(dlg, IDOK, L"BUTTON", WS_TABSTOP | BS_DEFPUSHBUTTON, L"Close", 242, 98, 52, 16))
                 return false;
         }
@@ -182,14 +193,7 @@ struct panel {
         dismiss();
         kind = mode;
         count = total;
-        struct alignas(4) {
-            DLGTEMPLATE dlg{};
-            WORD menu{}, window_class{}, title{}, points{10};
-            wchar_t font[9]{L"Segoe UI"};
-        } form;
-        form.dlg.style = WS_POPUP | WS_CAPTION | WS_SYSMENU | DS_MODALFRAME | DS_CENTER | DS_SETFONT;
-        form.dlg.cx = mode == NV_PAGE ? 204 : 304;
-        form.dlg.cy = mode == NV_PAGE ? 76 : mode == NV_HELP ? 224 : 124;
+        dialog_template form(mode == NV_PAGE ? 204 : 304, mode == NV_PAGE ? 76 : mode == NV_HELP ? 224 : 124);
         init args{this, text, current};
         HWND dlg = CreateDialogIndirectParamW(GetModuleHandleW(nullptr), &form.dlg, owner, proc,
                                               reinterpret_cast<LPARAM>(&args));

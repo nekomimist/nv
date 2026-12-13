@@ -20,7 +20,8 @@ static LPCWSTR icon_id() {
 }
 
 constexpr UINT notify = WM_APP + 1;
-#include "dialog_windows.h"
+static int window_dpi(HWND hwnd);
+#include "settings_windows.h"
 #include "pointer_windows.h"
 
 struct tile {
@@ -180,6 +181,7 @@ struct nv_window {
     info_overlay info{};
     HWND hwnd{};
     panel dialog{};
+    settings_sheet settings{};
     HDROP drop{};
     ID2D1Factory *factory{};
     ID2D1HwndRenderTarget *target{};
@@ -450,6 +452,7 @@ void nv_close(nv_window *w) {
     if (w->hwnd)
         nv_cancel_input(w);
     w->dialog.dismiss();
+    w->settings.dismiss();
     nv_drop_finish(w);
     nv_clear(w);
     release(w->target);
@@ -472,6 +475,27 @@ int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int
 }
 
 void nv_dismiss_panel(nv_window *w) { w->dialog.dismiss(); }
+
+int nv_settings_begin(nv_window *w) { return w->settings.begin(w->hwnd); }
+
+int nv_settings_section(nv_window *w, const uint16_t *title, const uint16_t *hint) {
+    return w->settings.section(reinterpret_cast<const wchar_t *>(title), reinterpret_cast<const wchar_t *>(hint));
+}
+
+int nv_settings_field(nv_window *w, int kind, const uint16_t *label, const uint16_t *text, int index) {
+    return w->settings.add(kind, reinterpret_cast<const wchar_t *>(label), reinterpret_cast<const wchar_t *>(text), index);
+}
+
+int nv_settings_show(nv_window *w) { return w->settings.show(); }
+void nv_settings_close(nv_window *w) { w->settings.dismiss(); }
+
+int nv_settings_read(nv_window *w, int id, uint16_t *text, int capacity) {
+    return w->settings.read(id, reinterpret_cast<wchar_t *>(text), capacity);
+}
+
+void nv_settings_error(nv_window *w, int id, const uint16_t *message) {
+    w->settings.fail(id, reinterpret_cast<const wchar_t *>(message));
+}
 
 void nv_info(nv_window *w, const uint16_t *text, float size) {
     w->info.set(reinterpret_cast<const wchar_t *>(text), size);
@@ -510,6 +534,10 @@ void nv_drop_finish(nv_window *w) {
 nv_event nv_next(nv_window *w) {
     MSG m;
     for (;;) {
+        if (w->settings.pending) {
+            w->settings.pending = false;
+            return {NV_SAVE, 0, 0, 0};
+        }
         // Page numbers can exceed the signed 16-bit range of mouse coordinates.
         if (int page = w->dialog.requested) {
             w->dialog.requested = 0;
@@ -520,7 +548,7 @@ nv_event nv_next(nv_window *w) {
         if (m.hwnd == w->hwnd && m.message == notify)
             return {LOBYTE(LOWORD(m.wParam)), GET_X_LPARAM(m.lParam), GET_Y_LPARAM(m.lParam),
                     GET_WHEEL_DELTA_WPARAM(m.wParam), HIBYTE(LOWORD(m.wParam))};
-        if (w->dialog.translate(m))
+        if (w->settings.translate(m) || w->dialog.translate(m))
             continue;
         TranslateMessage(&m);
         DispatchMessageW(&m);

@@ -4,7 +4,8 @@
 extern "C" {
 #endif
 typedef struct nv_window nv_window;
-enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP, NV_CLICK, NV_HWHEEL };
+enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP, NV_CLICK, NV_HWHEEL, NV_SAVE };
+enum { NV_NUMBER, NV_CHECK, NV_CHOICE };
 enum { NV_LEFT = 1, NV_RIGHT, NV_MIDDLE, NV_BACK, NV_FORWARD, NV_DOUBLE_OFFSET = 5 };
 enum { NV_PAGE, NV_HELP, NV_ERROR, NV_WARNING };
 // Bit values shared with viewer.Flip.
@@ -30,6 +31,13 @@ void nv_activate(nv_window *w);
 int nv_fullscreen(nv_window *w);
 int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int total);
 void nv_dismiss_panel(nv_window *w);
+int nv_settings_begin(nv_window *w);
+int nv_settings_section(nv_window *w, const uint16_t *title, const uint16_t *hint);
+int nv_settings_field(nv_window *w, int kind, const uint16_t *label, const uint16_t *text, int index);
+int nv_settings_show(nv_window *w);
+void nv_settings_close(nv_window *w);
+int nv_settings_read(nv_window *w, int id, uint16_t *text, int capacity);
+void nv_settings_error(nv_window *w, int id, const uint16_t *message);
 nv_event nv_next(nv_window *w);
 uint32_t nv_drop_query(nv_window *w, uint32_t index, uint16_t *text, uint32_t capacity);
 void nv_drop_finish(nv_window *w);

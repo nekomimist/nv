@@ -30,6 +30,7 @@ type window struct {
 	bindings      bindings
 	wheel         wheelState
 	profile       profile
+	formValues    []config.FieldValue
 	log           *slog.Logger
 	ptr           *C.nv_window
 	title         string
@@ -298,6 +299,8 @@ func (w *window) dispatch(a *viewer.Session) bool {
 		}
 	case C.NV_JUMP:
 		a.JumpToPage(int(e.x))
+	case C.NV_SAVE:
+		w.saveSettings(a)
 	case C.NV_REDRAW:
 		a.Redraw()
 	case C.NV_CLICK:

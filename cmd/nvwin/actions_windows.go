@@ -79,7 +79,7 @@ var controlGroups = []controlGroup{
 	}},
 	{"Window", []control{
 		{"fullscreen", "Toggle fullscreen", false}, {"reset_window_size", "Reset window size", false},
-		{"info", "Toggle image information", false},
+		{"info", "Toggle image information", false}, {"toggle_settings", "Settings", false},
 		{"reload", "Clear cache and reload", false}, {"help", "Show controls", false}, {"exit", "Quit", false},
 	}},
 }
@@ -372,6 +372,8 @@ func (w *window) execute(a *viewer.Session, id string) bool {
 		w.resetWindow()
 	case "help":
 		w.showHelp(w.controlHelp())
+	case "toggle_settings":
+		w.showSettings()
 	}
 	return true
 }
