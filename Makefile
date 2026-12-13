@@ -155,7 +155,7 @@ test:
 test-windows: $(WIN32_RESOURCE) windows-deps
 	$(WINDOWS_ENV) go test -count=1 -tags $(BUILD_TAGS) ./...
 
-WINDOWS_PACKAGES := ./... ./cmd/nvwin/testdata/scaling ./testdata/gpumem ./testdata/testbook ./testdata/testio ./testdata/viewperf ./testdata/winmem
+WINDOWS_PACKAGES := ./... ./cmd/nvwin/testdata/scaling ./testdata/archivepages ./testdata/gpumem ./testdata/testbook ./testdata/testio ./testdata/viewperf ./testdata/winmem
 check-windows: $(WIN32_RESOURCE) windows-deps
 	$(WINDOWS_ENV) go vet -tags $(BUILD_TAGS) $(WINDOWS_PACKAGES)
 	$(WINDOWS_ENV) golangci-lint run --build-tags $(BUILD_TAGS) $(WINDOWS_PACKAGES)
