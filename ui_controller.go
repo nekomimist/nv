@@ -16,6 +16,8 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
+
+	"nv/internal/buildinfo"
 )
 
 const errorWindowDrawLayer = -10
@@ -496,7 +498,7 @@ func (c *UIController) buildHelpOverlay() (*widget.Container, *widget.Container,
 			Padding:           widget.NewInsetsSimple(36),
 		})),
 	)
-	title := widget.NewLabel(widget.LabelOpts.LabelText("Help"), widget.LabelOpts.LabelPadding(widget.NewInsetsSimple(12)))
+	title := widget.NewLabel(widget.LabelOpts.LabelText("Help — NV "+buildinfo.Label()), widget.LabelOpts.LabelPadding(widget.NewInsetsSimple(12)))
 	helpTable := widget.NewContainer(widget.ContainerOpts.Layout(widget.NewGridLayout(
 		widget.GridLayoutOpts.Columns(3),
 		widget.GridLayoutOpts.Spacing(18, 5),

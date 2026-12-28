@@ -1,13 +1,15 @@
 # Nekomimist's Image Viewer - Build Configuration
 
-# Version information (automatically generated from build date)
-VERSION := $(shell date +%Y%m%d)
-BUILD_DATE := $(shell date '+%Y-%m-%d %H:%M:%S')
-COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+# Both frontends embed this file. Keep VERSION overrides for local builds.
+VERSION := $(file <internal/buildinfo/VERSION)
+NV_VERSION := $(patsubst v%,%,$(VERSION))
+BUILD_DATE := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
+COMMIT := $(shell git describe --always --dirty --exclude='*' 2>/dev/null || echo unknown)
 
 # Build flags
 BUILD_TAGS := native_decode
-LDFLAGS := -X main.version=$(VERSION) -X 'main.buildDate=$(BUILD_DATE)'
+LDFLAGS := -X nv/internal/buildinfo.version=$(NV_VERSION) \
+	-X 'nv/internal/buildinfo.built=$(BUILD_DATE)' -X nv/internal/buildinfo.commit=$(COMMIT)
 LDFLAGS_GUI := $(LDFLAGS) -H windowsgui
 WINDOWS_ARCH ?= amd64
 WINDOWS_ZIG ?= zig
@@ -33,6 +35,7 @@ BINARY_WINDOWS_DEBUG := nv-debug$(WINDOWS_SUFFIX).exe
 BINARY_WINDOWS_EBITEN := nv-ebiten$(WINDOWS_SUFFIX).exe
 RESOURCE_FILE := nv_windows_$(WINDOWS_ARCH).syso
 WIN32_RESOURCE := cmd/nvwin/$(RESOURCE_FILE)
+WINRES_FLAGS := --arch $(WINDOWS_ARCH) --file-version $(NV_VERSION) --product-version $(NV_VERSION)
 
 # Windows decode dependencies (static mingw-w64 libs, see
 # scripts/windows-deps.sh and the windows-deps target below).
@@ -46,7 +49,7 @@ all: linux windows
 # Application builds use CGO-backed PNG/JPEG/WebP decode.
 .PHONY: linux
 linux: legacy-resource-cleanup
-	@echo "Building Linux version v$(VERSION)..."
+	@echo "Building Linux version v$(NV_VERSION)..."
 	CGO_ENABLED=1 go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_LINUX)
 	@echo "Linux build complete: $(BINARY_LINUX)"
 
@@ -55,7 +58,7 @@ linux: legacy-resource-cleanup
 windows: WINDOWS_OUT = $(BINARY_WINDOWS)
 win32: WINDOWS_OUT = nv-win32$(WINDOWS_SUFFIX).exe
 windows win32: $(WIN32_RESOURCE) windows-deps
-	@echo "Building Windows Direct2D version v$(VERSION)..."
+	@echo "Building Windows Direct2D version v$(NV_VERSION)..."
 	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o $(WINDOWS_OUT) ./cmd/nvwin
 	@echo "Windows GUI build complete: $(WINDOWS_OUT)"
 
@@ -63,13 +66,22 @@ windows win32: $(WIN32_RESOURCE) windows-deps
 windows-ebiten: legacy-resource-cleanup $(RESOURCE_FILE) windows-deps
 	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o $(BINARY_WINDOWS_EBITEN) .
 
-# Go links resource files from each main package's own directory.
-$(WIN32_RESOURCE): icon/icon.ico cmd/nvwin/app.manifest
-	rsrc -arch $(WINDOWS_ARCH) -manifest cmd/nvwin/app.manifest -ico icon/icon.ico -o $@
+# Go links resources in each main package. Regenerate them on each invocation
+# so a command-line VERSION override cannot leave stale Explorer properties.
+.PHONY: $(WIN32_RESOURCE) $(RESOURCE_FILE)
+$(WIN32_RESOURCE): icon/icon.ico cmd/nvwin/app.manifest cmd/nvwin/winres.json
+	go-winres make --in cmd/nvwin/winres.json $(WINRES_FLAGS) --out cmd/nvwin/nv
+
+$(RESOURCE_FILE): icon/icon.ico
+	go-winres simply --icon icon/icon.ico --manifest none --product-name NV --file-description "NV Image Viewer" $(WINRES_FLAGS) --out nv
 
 .PHONY: windows-arm64
 windows-arm64:
 	$(MAKE) windows WINDOWS_ARCH=arm64
+
+.PHONY: package-windows
+package-windows: windows
+	python3 scripts/release.py package $(WINDOWS_ARCH)
 
 # Fetch and cross-build libdeflate, libwebp and libjxl for mingw-w64
 # for Windows builds (PNG fast path and WebP decode). Existing installations
@@ -81,7 +93,7 @@ windows-deps:
 # Windows debug build (with console)
 .PHONY: debug
 debug: $(WIN32_RESOURCE) windows-deps
-	@echo "Building Windows debug version v$(VERSION)..."
+	@echo "Building Windows debug version v$(NV_VERSION)..."
 	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_WINDOWS_DEBUG) ./cmd/nvwin
 	@echo "Windows debug build complete: $(BINARY_WINDOWS_DEBUG)"
 
@@ -91,22 +103,8 @@ debug: $(WIN32_RESOURCE) windows-deps
 legacy-resource-cleanup:
 	@rm -f nv.syso
 
-# Generate Windows resource file from icon
-$(RESOURCE_FILE): icon/icon.ico
-	@echo "Generating Windows resource file..."
-	@if ! command -v rsrc > /dev/null; then \
-		echo "Error: rsrc tool not found. Install it with:"; \
-		echo "  go install github.com/akavel/rsrc@latest"; \
-		exit 1; \
-	fi
-	rsrc -arch $(WINDOWS_ARCH) -ico icon/icon.ico -o $(RESOURCE_FILE)
-	@echo "Resource file generated: $(RESOURCE_FILE)"
-
-# Force icon regeneration
 .PHONY: icon
-icon: legacy-resource-cleanup
-	@echo "Forcing icon regeneration..."
-	@$(MAKE) -B $(WIN32_RESOURCE) $(RESOURCE_FILE)
+icon: legacy-resource-cleanup $(WIN32_RESOURCE) $(RESOURCE_FILE)
 
 # Clean build artifacts
 .PHONY: clean
@@ -128,7 +126,7 @@ distclean: clean
 .PHONY: info
 info:
 	@echo "Build Information:"
-	@echo "  Version: $(VERSION)"
+	@echo "  Version: $(NV_VERSION)"
 	@echo "  Build Date: $(BUILD_DATE)"
 	@echo "  Git Commit: $(COMMIT)"
 	@echo "  LDFLAGS: $(LDFLAGS)"
@@ -137,10 +135,7 @@ info:
 .PHONY: deps
 deps:
 	@echo "Installing build dependencies..."
-	@if ! command -v rsrc > /dev/null; then \
-		echo "Installing rsrc..."; \
-		go install github.com/akavel/rsrc@latest; \
-	fi
+	go install github.com/tc-hib/go-winres@v0.3.3
 	@echo "Dependencies installed"
 
 # Run tests
@@ -237,7 +232,8 @@ help:
 	@echo "  make debug WINDOWS_ARCH=arm64 - Build ARM64 console version (nv-debug-arm64.exe)"
 	@echo "  make all       - Build Linux and Windows GUI versions"
 	@echo ""
-	@echo "  make icon      - Force regenerate Windows icon resource"
+	@echo "  make package-windows - Build the Windows ZIP and SHA-256 file in dist/ (WINDOWS_ARCH=amd64 or arm64)"
+	@echo "  make icon      - Regenerate Windows icons, manifest and version information"
 	@echo "  make clean     - Clean build artifacts"
 	@echo "  make distclean - Clean everything including generated files"
 	@echo ""

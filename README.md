@@ -6,11 +6,19 @@ neighbors, or read a folder or archive as a book with facing pages.
 - **Images** — JPEG, JPEG XL, PNG, WebP, BMP and GIF
 - **Archives** — ZIP, RAR and 7z, read directly without extracting them first
 
-| Platform | Run | Build from Linux or WSL |
+Download the Windows x64 (`amd64`) or ARM64 ZIP from
+[GitHub Releases](https://github.com/nekomimist/nv/releases/latest).
+Extract the ZIP and run **`nv.exe`** on either architecture. The executables
+are unsigned. Each ZIP has a matching `.zip.sha256` file. Press **F1** to
+see the version and your active shortcuts.
+
+To build from source, use the following targets.
+
+| Platform | Local build output | Build from Linux or WSL |
 |---|---|---|
 | Windows x64 | `nv.exe` | `make windows` |
 | Windows ARM64 | `nv-arm64.exe` | `make windows-arm64` |
-| Linux | `./nv .` | `make linux` |
+| Linux | `nv` | `make linux` |
 
 Windows uses Win32 and Direct2D. Both Windows executables include the JPEG XL
 decoder. See [Build and test](docs/build.md) for the toolchains and dependencies.
@@ -133,7 +141,8 @@ See the [action names](internal/actions/actions.go), [Windows shortcuts](cmd/nvw
 
 ### Windows launch options
 
-Use `-h` for the full list and `-version` for build details. Options such
+Use `-h` for the full list. In PowerShell, run `.\nv.exe -version | Out-String`
+to print the version, architecture and build details. Options such
 as `-cache-mib` override the selected profile for that launch. To diagnose
 a problem, run `.\nv.exe -single-instance=false -d -log-file .\nv.log .\book.zip`.
 Debug logs can include file paths.
@@ -155,14 +164,16 @@ can use additional memory.
 
 ## Linux
 
-Run `./nv .` to browse the current directory or `./nv ./book.zip` to open
-an archive. The Linux viewer uses Ebitengine. Press **?** for help, **O**
-for settings and **Enter** for fullscreen. Use **Space** and **Backspace**
+Run `./nv -version` for build details, `./nv .` to browse the current
+directory or `./nv ./book.zip` to open an archive. The Linux viewer uses
+Ebitengine. Press **?** for help, **O** for settings and **Enter** for
+fullscreen. Use **Space** and **Backspace**
 or the wheel to turn pages, **Ctrl+wheel** to zoom and the arrow keys to
 pan. **0** shows actual size. **F** cycles fit modes. **Shift+B** reverses
 the reading direction in book mode.
 
 ## Project
 
-- [Build and test](docs/build.md) · [Architecture](docs/architecture.md) · [Performance and image quality (日本語)](docs/performance.ja.md)
+- [Changelog](CHANGELOG.md) · [Build and test](docs/build.md) · [Release process](docs/build.md#windows-releases)
+- [Architecture](docs/architecture.md) · [Performance and image quality (日本語)](docs/performance.ja.md)
 - [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

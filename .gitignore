@@ -15,6 +15,8 @@ nv-debug
 nv-native
 nv.syso
 nv_windows_*.syso
+/dist/
+/scripts/__pycache__/
 
 # Go workspace file
 go.work

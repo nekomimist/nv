@@ -12,8 +12,7 @@
 #include <cmath>
 #include "window.h"
 
-// rsrc reserves ID 1 for the manifest. Older icon-only resource
-// files used that ID for the icon group.
+// Older rsrc builds used ID 2 for the icon group alongside the manifest.
 static LPCWSTR icon_id() {
     return MAKEINTRESOURCEW(FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(2),
                                           MAKEINTRESOURCEW(14)) ? 2 : 1);
@@ -496,6 +495,11 @@ int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int
     if (kind == NV_ERROR && (w->dialog.hwnd || (GetWindowLongW(w->hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW)))
         return 1;
     return w->dialog.show(w->hwnd, kind, reinterpret_cast<const wchar_t *>(text), current, total);
+}
+
+int nv_show_help(nv_window *w, const uint16_t *title, const uint16_t *rows) {
+    return w->dialog.show(w->hwnd, NV_HELP, reinterpret_cast<const wchar_t *>(rows), 0, 0,
+                          reinterpret_cast<const wchar_t *>(title));
 }
 
 void nv_dismiss_panel(nv_window *w) { w->dialog.dismiss(); }

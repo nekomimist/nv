@@ -19,6 +19,7 @@ import (
 	"runtime/cgo"
 	"unsafe"
 
+	"nv/internal/buildinfo"
 	"nv/internal/config"
 	"nv/internal/launch"
 	"nv/internal/viewer"
@@ -120,7 +121,7 @@ func (w *window) showPageInput(n, total int) {
 }
 
 func (w *window) showHelp(rows string) {
-	if C.nv_show_panel(w.ptr, C.NV_HELP, wide(rows), 0, 0) == 0 {
+	if C.nv_show_help(w.ptr, wide("NV "+buildinfo.Label()+" - Controls"), wide(rows)) == 0 {
 		w.Title("NV — Cannot open controls")
 	}
 }

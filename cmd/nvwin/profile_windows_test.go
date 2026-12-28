@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"nv/internal/buildinfo"
 	"nv/internal/collection"
 	"nv/internal/config"
 	"nv/internal/viewer"
@@ -62,6 +63,8 @@ func TestLaunchProfile(t *testing.T) {
 	for _, arg := range []string{"-version", "-h"} {
 		if o, _, err := parseOptions([]string{arg}); err != nil || o.message == "" {
 			t.Fatalf("%s: %v", arg, err)
+		} else if arg == "-version" && o.message != buildinfo.Details() {
+			t.Errorf("version message: %q", o.message)
 		}
 	}
 }

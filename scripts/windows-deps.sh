@@ -69,13 +69,11 @@ mkdir -p "$prefix"
 jobs="$(nproc 2>/dev/null || echo 4)"
 
 fetch_and_extract() {
-    local label="$1" url="$2" dir="$3" sha256="${4:-}"
+    local label="$1" url="$2" dir="$3" sha256="$4"
     echo "Fetching $label..."
-    local tarball="$src_dir/$(basename "$dir").tar.gz"
+    local tarball="$src_dir/${dir##*/}.tar.gz"
     curl -fsSL --proto '=https' --retry 2 -o "$tarball" "$url"
-    if [[ -n "$sha256" ]]; then
-        printf '%s  %s\n' "$sha256" "$tarball" | sha256sum --check -
-    fi
+    printf '%s  %s\n' "$sha256" "$tarball" | sha256sum --check -
     mkdir -p "$dir"
     tar -xzf "$tarball" --strip-components=1 --no-same-owner -C "$dir"
 }
@@ -121,8 +119,8 @@ fi
 if ! has_deflate; then
     libdeflate_dir="$src_dir/libdeflate-$LIBDEFLATE_VERSION"
     fetch_and_extract "libdeflate v$LIBDEFLATE_VERSION" \
-        "https://github.com/ebiggers/libdeflate/archive/refs/tags/v${LIBDEFLATE_VERSION}.tar.gz" \
-        "$libdeflate_dir"
+        "https://codeload.github.com/ebiggers/libdeflate/tar.gz/refs/tags/v${LIBDEFLATE_VERSION}" \
+        "$libdeflate_dir" ad8d3723d0065c4723ab738be9723f2ff1cb0f1571e8bfcf0301ff9661f475e8
     echo "Building libdeflate v$LIBDEFLATE_VERSION..."
     cmake -B "$libdeflate_dir/build-mingw" -S "$libdeflate_dir" "${cmake_common[@]}" \
         -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_BUILD_STATIC_LIB=ON \
@@ -135,8 +133,8 @@ fi
 if ! has_webp; then
     libwebp_dir="$src_dir/libwebp-$LIBWEBP_VERSION"
     fetch_and_extract "libwebp v$LIBWEBP_VERSION" \
-        "https://github.com/webmproject/libwebp/archive/refs/tags/v${LIBWEBP_VERSION}.tar.gz" \
-        "$libwebp_dir"
+        "https://codeload.github.com/webmproject/libwebp/tar.gz/refs/tags/v${LIBWEBP_VERSION}" \
+        "$libwebp_dir" 668c9aba45565e24c27e17f7aaf7060a399f7f31dba6c97a044e1feacb930f37
     echo "Building libwebp v$LIBWEBP_VERSION..."
     cmake -B "$libwebp_dir/build-mingw" -S "$libwebp_dir" "${cmake_common[@]}" \
         -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \

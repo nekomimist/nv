@@ -11,14 +11,9 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 
+	"nv/internal/buildinfo"
 	"nv/internal/collection"
 	"nv/navlogic"
-)
-
-// Build-time variables (set by ldflags)
-var (
-	version   = "dev"
-	buildDate = "unknown"
 )
 
 // Global debug mode flag
@@ -47,7 +42,7 @@ func parseStartupOptions() startupOptions {
 	flag.Parse()
 
 	if *showVersion {
-		fmt.Printf("nv version v%s (built on %s)\n", version, buildDate)
+		fmt.Println(buildinfo.Details())
 		os.Exit(0)
 	}
 
@@ -182,10 +177,7 @@ func configureWindow(g *Game) {
 
 // getWindowTitle returns the window title with version information.
 func getWindowTitle() string {
-	if version == "dev" {
-		return "Nekomimist's Image Viewer (dev)"
-	}
-	return fmt.Sprintf("Nekomimist's Image Viewer v%s", version)
+	return "Nekomimist's Image Viewer " + buildinfo.Label()
 }
 
 func main() {
@@ -199,6 +191,7 @@ func main() {
 		infoKV("startup", "log_file_enabled", "path", opts.logPath)
 	}
 
+	infoKV("startup", "starting", "version", buildinfo.Version())
 	configResult := loadStartupConfig(opts.configPath)
 	instanceBridge := newSingleInstanceBridge(configResult.Config.SortMethod)
 	instanceManager, err := newSingleInstanceManager(opts.configPath)

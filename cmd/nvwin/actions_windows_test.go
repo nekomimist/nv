@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"nv/internal/actions"
+	"nv/internal/buildinfo"
 	"nv/internal/collection"
 	"nv/internal/viewer"
 )
@@ -118,7 +119,11 @@ func TestCustomKeys(t *testing.T) {
 // while an independent copy of the viewer is on the desktop.
 func findPanel(title string) uintptr {
 	user := windows.NewLazySystemDLL("user32.dll")
-	name, _ := windows.UTF16PtrFromString("NV - " + title)
+	prefix := "NV"
+	if title == "Controls" {
+		prefix += " " + buildinfo.Label()
+	}
+	name, _ := windows.UTF16PtrFromString(prefix + " - " + title)
 	var hwnd uintptr
 	for {
 		hwnd, _, _ = user.NewProc("FindWindowExW").Call(0, hwnd, 0, uintptr(unsafe.Pointer(name)))

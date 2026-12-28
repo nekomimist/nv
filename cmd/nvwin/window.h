@@ -32,6 +32,7 @@ void nv_wake(nv_window *w);
 void nv_activate(nv_window *w);
 int nv_fullscreen(nv_window *w);
 int nv_show_panel(nv_window *w, int kind, const uint16_t *text, int current, int total);
+int nv_show_help(nv_window *w, const uint16_t *title, const uint16_t *rows);
 void nv_dismiss_panel(nv_window *w);
 int nv_settings_begin(nv_window *w);
 int nv_settings_section(nv_window *w, const uint16_t *title, const uint16_t *hint);

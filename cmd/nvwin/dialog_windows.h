@@ -27,6 +27,7 @@ struct panel {
         panel *self;
         const wchar_t *text;
         int current;
+        const wchar_t *title;
     };
 
     static HWND control(HWND dlg, int id, const wchar_t *type, DWORD style, const wchar_t *text,
@@ -43,7 +44,7 @@ struct panel {
 
     bool create_controls(HWND dlg, const init &args) {
         if (kind == NV_HELP) {
-            SetWindowTextW(dlg, L"NV - Controls");
+            SetWindowTextW(dlg, args.title);
             help.reset(new (std::nothrow) help_sheet{});
             return help && help->create(dlg, args.text);
         } else if (kind == NV_PAGE) {
@@ -189,12 +190,12 @@ struct panel {
             DestroyWindow(hwnd);
     }
 
-    bool show(HWND owner, int mode, const wchar_t *text, int current, int total) {
+    bool show(HWND owner, int mode, const wchar_t *text, int current, int total, const wchar_t *title = nullptr) {
         dismiss();
         kind = mode;
         count = total;
         dialog_template form(mode == NV_PAGE ? 204 : 304, mode == NV_PAGE ? 76 : mode == NV_HELP ? 224 : 124);
-        init args{this, text, current};
+        init args{this, text, current, title};
         HWND dlg = CreateDialogIndirectParamW(GetModuleHandleW(nullptr), &form.dlg, owner, proc,
                                               reinterpret_cast<LPARAM>(&args));
         if (!hwnd) {

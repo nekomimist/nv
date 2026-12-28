@@ -14,11 +14,10 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"nv/internal/buildinfo"
 	"nv/internal/launch"
 	"nv/internal/viewer"
 )
-
-var version, buildDate = "dev", "unknown"
 
 func main() {
 	runtime.LockOSThread()
@@ -63,7 +62,7 @@ func parseOptions(args []string) (launchOptions, []string, error) {
 		return options, nil, err
 	}
 	if *showVersion {
-		options.message = fmt.Sprintf("nv version v%s (built on %s, windows/%s)", version, buildDate, runtime.GOARCH)
+		options.message = buildinfo.Details()
 		return options, nil, nil
 	}
 	for _, mib := range []int64{*cache, *input, *pixels} {
@@ -116,7 +115,7 @@ func run(args []string) (runErr error) {
 			}
 		}()
 	}
-	logger.Info("starting NV", "version", version, "arch", runtime.GOARCH, "inputs", len(args))
+	logger.Info("starting NV", "version", buildinfo.Version(), "arch", runtime.GOARCH, "inputs", len(args))
 	logger.Debug("configuration", "path", options.profile.path, "cache_mib", options.CacheBytes>>20, "preload", options.Preload, "fast_scale", options.fastScale)
 	for _, warning := range options.profile.warnings {
 		logger.Warn(warning)
