@@ -1,6 +1,10 @@
 package imgdecode
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+	"hash/crc32"
+	"math"
+)
 
 // pngFastPathInfo is what the libdeflate-backed PNG fast path
 // (native_png_fastpath.go, build-tagged cgo && native_decode && (linux ||
@@ -15,7 +19,65 @@ type pngFastPathInfo struct {
 	// copy when there was exactly one IDAT chunk
 }
 
-// parsePNGFastPath walks data's PNG chunk stream in pure Go -- no cgo, no
+const maxPNGRowBytes = 32 << 20
+
+func pngFastPathHeader(data []byte) (pngFastPathInfo, int, bool) {
+	if !isPNGData(data) {
+		return pngFastPathInfo{}, 0, false
+	}
+
+	_, typ, ihdr, next, ok := readPNGChunk(data, 8)
+	if !ok || typ != pngChunkIHDR || len(ihdr) != 13 {
+		return pngFastPathInfo{}, 0, false
+	}
+
+	// Validate the dimensions' checksum before using them for allocation.
+	if crc32.ChecksumIEEE(data[12:next-4]) != binary.BigEndian.Uint32(data[next-4:next]) {
+		return pngFastPathInfo{}, 0, false
+	}
+	width := binary.BigEndian.Uint32(ihdr[0:4])
+	height := binary.BigEndian.Uint32(ihdr[4:8])
+	bitDepth := ihdr[8]
+	colorType := ihdr[9]
+	interlace := ihdr[12]
+
+	channels, okColor := pngFastPathChannels(colorType)
+	if bitDepth != 8 || !okColor || ihdr[10] != 0 || ihdr[11] != 0 || interlace != 0 {
+		return pngFastPathInfo{}, 0, false
+	}
+	if width == 0 || height == 0 || width > math.MaxInt32 || height > math.MaxInt32 {
+		return pngFastPathInfo{}, 0, false
+	}
+
+	return pngFastPathInfo{
+		width: int(width), height: int(height),
+		colorType: int(colorType), channels: channels,
+	}, next, true
+}
+
+// FitsPairedPNGRows checks the shared scratch budget for two staged inputs.
+// Only PNG uses this space. Count every filter byte as well as the samples.
+// The full decoder still validates the chunks after IHDR.
+func FitsPairedPNGRows(first, second []byte) bool {
+	left := int64(maxPNGRowBytes)
+	for _, data := range [...][]byte{first, second} {
+		if !isPNGData(data) {
+			continue
+		}
+		h, _, ok := pngFastPathHeader(data)
+		if !ok {
+			return false
+		}
+		stride := int64(h.width)*int64(h.channels) + 1
+		if stride > left/int64(h.height) {
+			return false
+		}
+		left -= stride * int64(h.height)
+	}
+	return true
+}
+
+// parsePNGFastPathInto walks data's PNG chunk stream in pure Go -- no cgo, no
 // decompression, just byte parsing -- and reports whether the libdeflate
 // fast path can handle it. It accepts only the common case the fast path
 // implements: 8-bit depth, color type 0/2/4/6, no interlacing, no tRNS
@@ -24,86 +86,52 @@ type pngFastPathInfo struct {
 // malformed or truncated chunk stream -- reports ok == false so the caller
 // falls back to the libpng path; this function never panics and never
 // reads outside data's bounds.
-func parsePNGFastPath(data []byte) (info pngFastPathInfo, ok bool) {
-	if !isPNGData(data) {
+// The IDAT payload borrows either data or space from alloc until decoding finishes.
+func parsePNGFastPathInto(data []byte, alloc func(int) []byte) (info pngFastPathInfo, ok bool) {
+	info, start, ok := pngFastPathHeader(data)
+	if !ok {
 		return pngFastPathInfo{}, false
 	}
 
-	_, typ, ihdr, next, ok := readPNGChunk(data, 8)
-	if !ok || typ != pngChunkIHDR || len(ihdr) != 13 {
-		return pngFastPathInfo{}, false
-	}
-
-	width := binary.BigEndian.Uint32(ihdr[0:4])
-	height := binary.BigEndian.Uint32(ihdr[4:8])
-	bitDepth := ihdr[8]
-	colorType := ihdr[9]
-	interlace := ihdr[12]
-
-	channels, okColor := pngFastPathChannels(colorType)
-	if bitDepth != 8 || !okColor || interlace != 0 {
-		return pngFastPathInfo{}, false
-	}
-	if width == 0 || height == 0 {
-		return pngFastPathInfo{}, false
-	}
-
-	off := next
-	var idatParts [][]byte
-	for {
-		_, typ, chunkData, next, ok := readPNGChunk(data, off)
+	// Count bytes without allocating an unbounded list of slice headers.
+	// Multiple IDATs need one contiguous input for libdeflate. Revisit
+	// just the chunk headers to copy each nonempty payload once.
+	var idat []byte
+	total := 0
+	for off := start; ; {
+		_, typ, part, next, ok := readPNGChunk(data, off)
 		if !ok {
 			return pngFastPathInfo{}, false
 		}
 		switch typ {
 		case pngChunkIDAT:
-			idatParts = append(idatParts, chunkData)
+			if total == 0 {
+				idat = part
+			}
+			total += len(part)
 		case pngChunkTRNS:
 			return pngFastPathInfo{}, false
 		case pngChunkIEND:
-			idat, ok := concatIDAT(idatParts)
-			if !ok {
+			if total == 0 || len(part) != 0 {
 				return pngFastPathInfo{}, false
 			}
-			return pngFastPathInfo{
-				width:     int(width),
-				height:    int(height),
-				colorType: int(colorType),
-				channels:  channels,
-				idat:      idat,
-			}, true
+			if total != len(idat) {
+				idat = alloc(total)[:0]
+				for pos := start; pos < off; {
+					_, kind, chunk, end, ok := readPNGChunk(data, pos)
+					if !ok {
+						return pngFastPathInfo{}, false
+					}
+					if kind == pngChunkIDAT {
+						idat = append(idat, chunk...)
+					}
+					pos = end
+				}
+			}
+			info.idat = idat
+			return info, true
 		}
 		off = next
-	}
-}
-
-// concatIDAT returns parts[0] directly with no copy when there is exactly
-// one IDAT chunk, and only allocates and concatenates when there are
-// several. It reports ok == false when the total payload is empty (no
-// bytes for libdeflate to decompress), which can happen if every IDAT
-// chunk in the stream was zero-length.
-func concatIDAT(parts [][]byte) ([]byte, bool) {
-	switch len(parts) {
-	case 0:
-		return nil, false
-	case 1:
-		if len(parts[0]) == 0 {
-			return nil, false
-		}
-		return parts[0], true
-	default:
-		total := 0
-		for _, p := range parts {
-			total += len(p)
-		}
-		if total == 0 {
-			return nil, false
-		}
-		idat := make([]byte, 0, total)
-		for _, p := range parts {
-			idat = append(idat, p...)
-		}
-		return idat, true
 	}
 }
 
@@ -149,20 +177,15 @@ var (
 // field, a declared length longer than the remaining bytes, or a
 // missing/truncated CRC. It never reads or returns a slice past len(data).
 func readPNGChunk(data []byte, off int) (length uint32, typ pngChunkType, chunkData []byte, next int, ok bool) {
-	if off < 0 || off+8 > len(data) {
+	if off < 0 || off > len(data)-12 {
 		return 0, pngChunkType{}, nil, 0, false
 	}
 	length = binary.BigEndian.Uint32(data[off : off+4])
 	typ = pngChunkType(data[off+4 : off+8])
 	dataStart := off + 8
-	if length > uint32(len(data)) {
-		// Cannot possibly fit; also guarantees int(length) below cannot
-		// overflow, since len(data) already fits in int.
+	if uint64(length) > uint64(len(data)-dataStart-4) {
 		return 0, pngChunkType{}, nil, 0, false
 	}
 	dataEnd := dataStart + int(length)
-	if dataEnd < dataStart || dataEnd+4 > len(data) {
-		return 0, pngChunkType{}, nil, 0, false
-	}
 	return length, typ, data[dataStart:dataEnd], dataEnd + 4, true
 }

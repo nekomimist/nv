@@ -5,6 +5,7 @@ package imgdecode
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -15,9 +16,9 @@ import (
 
 // TestNativeDecodePNGAlphaIsPremultiplied proves the one thing Stage 1b
 // must never get wrong silently: bytes handed to Ebiten as *image.RGBA must
-// actually be premultiplied. It calls decodeNative directly (rather than
+// actually be premultiplied. It calls decodeNativePNG directly (rather than
 // DecodeBytes) so the test is fast, unambiguous, and unaffected by
-// shouldTryNative's size gate for PNG.
+// decodeNative's size gate for PNG.
 func TestNativeDecodePNGAlphaIsPremultiplied(t *testing.T) {
 	const w, h = 3, 1
 
@@ -35,7 +36,7 @@ func TestNativeDecodePNGAlphaIsPremultiplied(t *testing.T) {
 		t.Fatalf("png encode: %v", err)
 	}
 
-	img, _, err := decodeNative(buf.Bytes(), "alpha.png", Hint{})
+	img, _, err := decodeNativePNG(buf.Bytes(), Hint{})
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -142,7 +143,7 @@ func TestNativeDecodeInterlacedPNGAlphaIsPremultiplied(t *testing.T) {
 		t.Fatalf("decoding fixture base64: %v", err)
 	}
 
-	img, _, err := decodeNative(data, "interlaced.png", Hint{})
+	img, _, err := decodeNativePNG(data, Hint{})
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -182,7 +183,7 @@ func TestNativeDecodeJPEGIsOpaqueRGBA(t *testing.T) {
 		t.Fatalf("jpeg encode: %v", err)
 	}
 
-	img, _, err := decodeNative(buf.Bytes(), "photo.jpg", Hint{})
+	img, _, err := decodeNative(buf.Bytes(), Hint{}, nil)
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -274,7 +275,8 @@ func TestNativeDecodeWebPAlphaIsPremultiplied(t *testing.T) {
 		t.Fatalf("decoding fixture base64: %v", err)
 	}
 
-	img, info, err := decodeNative(data, "alpha.webp", Hint{})
+	checkSourceFilter(t, data, 3, 1)
+	img, info, err := decodeNative(data, Hint{}, nil)
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -331,7 +333,7 @@ func TestNativeDecodeWebPScaledReducesResolution(t *testing.T) {
 	hint := Hint{MaxWidth: 20, MaxHeight: 20}
 	const wantW, wantH = 20, 10
 
-	img, info, err := decodeNative(data, "scaled.webp", hint)
+	img, info, err := decodeNative(data, hint, nil)
 	if err != nil {
 		t.Fatalf("decodeNative failed: %v", err)
 	}
@@ -423,4 +425,28 @@ func absDiffU8(a, b uint8) int {
 		return int(a - b)
 	}
 	return int(b - a)
+}
+
+func TestNativeLimitUsesDecodedSizeAndSignature(t *testing.T) {
+	webp, err := base64.StdEncoding.DecodeString(scaledWebPBase64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		data          []byte
+		width, height int
+	}{
+		{mustEncodeJPEG(t, "jpeg", 256, 128).data, 128, 64},
+		{webp, 20, 10},
+	} {
+		hint := Hint{MaxWidth: tc.width, MaxRGBABytes: int64(tc.width * tc.height * 4)}
+		_, info, err := DecodeBytesScaled(tc.data, "archive.ZIP:wrong.PNG", hint)
+		if err != nil || !info.Reduced || info.Width != tc.width || info.Height != tc.height {
+			t.Fatalf("signature selection: %+v, %v", info, err)
+		}
+		hint.MaxRGBABytes--
+		if _, _, err := DecodeBytesScaled(tc.data, "wrong.PNG", hint); !errors.Is(err, errImageTooLarge) {
+			t.Fatalf("allowed an oversized output: %v", err)
+		}
+	}
 }

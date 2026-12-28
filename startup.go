@@ -10,6 +10,8 @@ import (
 	"os"
 
 	"github.com/hajimehoshi/ebiten/v2"
+
+	"nv/internal/collection"
 	"nv/navlogic"
 )
 
@@ -96,10 +98,6 @@ func newGameFromStartup(configResult ConfigLoadResult, configPath string, args [
 	}
 
 	g.resetZoomToInitial()
-	// Publish the decode budget before the first preload is queued, so the
-	// very first pages are decoded at display size rather than in full.
-	imageManager.SetDecodeBudget(g.decodeBudgetForSlot(false))
-	imageManager.StartPreload(0, NavigationForward)
 
 	keybindingManager := NewKeybindingManager(config.Keybindings)
 	g.keybindingManager = keybindingManager
@@ -108,12 +106,12 @@ func newGameFromStartup(configResult ConfigLoadResult, configPath string, args [
 	g.mousebindingManager = mousebindingManager
 	g.inputHandler = NewInputHandler(g, g, keybindingManager, mousebindingManager)
 	g.renderer = NewRenderer(g)
-	g.uiController = NewUIController(g)
 
 	applyStartupConfigWarning(g, configResult)
-	initializeSingleFileMode(g, args)
+	initializeSingleFileMode(g, args, paths)
 	initializeBookModeForLaunch(g, paths)
 	g.calculateDisplayContent()
+	imageManager.StartPreload(g.idx, NavigationForward)
 	return g
 }
 
@@ -130,8 +128,8 @@ func applyStartupConfigWarning(g *Game, configResult ConfigLoadResult) {
 	g.showOverlayMessage(fmt.Sprintf("Config %s: Using defaults", configResult.Status))
 }
 
-func initializeSingleFileMode(g *Game, args []string) {
-	if len(args) == 1 && isSupportedExt(args[0]) && !isArchiveExt(args[0]) {
+func initializeSingleFileMode(g *Game, args []string, paths []ImagePath) {
+	if collection.SingleImage(args, paths) {
 		g.launchSingleFile = args[0]
 		debugKV("startup", "single_file_mode_enabled", "path", args[0])
 	}
@@ -197,7 +195,7 @@ func main() {
 		fatalKV("startup", "log_output_configure_failed", "path", opts.logPath, "error", err)
 	}
 	if logFile != nil {
-		defer logFile.Close()
+		defer closeLogOutput(logFile)
 		infoKV("startup", "log_file_enabled", "path", opts.logPath)
 	}
 
@@ -207,14 +205,18 @@ func main() {
 	if err != nil {
 		fatalKV("single_instance", "init_failed", "config_path", opts.configPath, "error", err)
 	}
-	isPrimary, err := instanceManager.AcquireOrForward(opts.args, instanceBridge)
+	isPrimary, err := instanceManager.AcquireOrForward(opts.args, instanceBridge.prepareRequest)
 	if err != nil {
 		fatalKV("single_instance", "acquire_failed", "config_path", opts.configPath, "error", err)
 	}
 	if !isPrimary {
 		return
 	}
-	defer instanceManager.Close()
+	defer func() {
+		if err := instanceManager.Close(); err != nil {
+			warnKV("single_instance", "close_failed", "error", err)
+		}
+	}()
 
 	debugKV("startup", "options_parsed",
 		"config_path", opts.configPath,

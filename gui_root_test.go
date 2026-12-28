@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -75,6 +76,9 @@ func TestGUI_NavigateNextKeepsSpreadBehavior(t *testing.T) {
 		currentLogicalH: 600,
 	}
 
+	g.calculateDisplayContent()
+	g.renderer = NewRenderer(g)
+	g.Draw(ebiten.NewImage(800, 600))
 	g.NavigateNext()
 
 	if g.idx != 2 {
@@ -386,7 +390,7 @@ func TestGUI_GetImageReturnsBudgetTierInsteadOfPlaceholder(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	budgetImg := testDisplayImage(40, 30)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	got := manager.GetImage(0, imgdecode.Hint{})
 	if got != budgetImg {
@@ -408,8 +412,8 @@ func TestGUI_GetImageTierFullWinsOverTierBudget(t *testing.T) {
 
 	budgetImg := testDisplayImage(40, 30)
 	fullImg := testDisplayImage(400, 300)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierFull}, fullImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierFull), fullImg)
 
 	got := manager.GetImage(0, imgdecode.Hint{})
 	if got != fullImg {
@@ -427,9 +431,9 @@ func TestGUI_GetImageKeepsBudgetTierWhenFullTierFailed(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	budgetImg := testDisplayImage(40, 30)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
-	manager.cache.Add(
-		imgCacheKey{path: path.Path, tier: tierFull},
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
+	manager.storeImage(
+		cacheKeyFor(path, tierFull),
 		newFailedDisplayImage(path.Path, fmt.Errorf("full decode failed")),
 	)
 
@@ -448,20 +452,20 @@ func TestGUI_FailedRefinementDoesNotEvictSingleEntryBudgetCache(t *testing.T) {
 	path := ImagePath{Path: filepath.Join(t.TempDir(), "missing.png")}
 	manager.SetPaths([]ImagePath{path})
 	budgetImg := testDisplayImage(40, 30)
-	budgetKey := imgCacheKey{path: path.Path, tier: tierBudget}
-	manager.cache.Add(budgetKey, budgetImg)
+	budgetKey := cacheKeyFor(path, tierBudget)
+	manager.storeImage(budgetKey, budgetImg)
 
 	manager.processLoadRequest(loadRequest{
 		path:     path,
-		cacheKey: imgCacheKey{path: path.Path, tier: tierFull},
+		cacheKey: cacheKeyFor(path, tierFull),
 		source:   loadSourceRefine,
 	})
 
 	got, ok := manager.cache.Peek(budgetKey)
-	if !ok || got != budgetImg {
+	if !ok || got.image != budgetImg {
 		t.Fatalf("budget cache entry after failed refinement = (%v, %v), want original image", got, ok)
 	}
-	if _, ok := manager.cache.Peek(imgCacheKey{path: path.Path, tier: tierFull}); ok {
+	if _, ok := manager.cache.Peek(cacheKeyFor(path, tierFull)); ok {
 		t.Fatal("failed refinement was cached over a usable budget image")
 	}
 }
@@ -496,15 +500,15 @@ func TestGUI_TierFullLandingRemovesTierBudgetEntry(t *testing.T) {
 	manager.SetVisiblePages(0, -1)
 
 	deallocated := false
-	budgetKey := imgCacheKey{path: imagePath.Path, tier: tierBudget}
-	manager.cache.Add(budgetKey, &deallocateTrackingDisplayImage{
+	budgetKey := cacheKeyFor(imagePath, tierBudget)
+	manager.storeImage(budgetKey, &deallocateTrackingDisplayImage{
 		DisplayImage: testDisplayImage(10, 10),
 		deallocated:  &deallocated,
 	})
 
 	// Simulate a tierFull decode landing, as processLoadRequest does on
 	// the async load worker after a real decode succeeds.
-	fullKey := imgCacheKey{path: imagePath.Path, tier: tierFull}
+	fullKey := cacheKeyFor(imagePath, tierFull)
 	manager.processLoadRequest(loadRequest{path: imagePath, cacheKey: fullKey, source: loadSourceAsync})
 
 	if _, ok := manager.cache.Peek(budgetKey); ok {
@@ -529,15 +533,26 @@ func TestGUI_VisibleSpreadSurvivesEviction(t *testing.T) {
 	m.SetPaths(pages)
 	m.SetVisiblePages(0, 1)
 	left, right := testDisplayImage(4, 6), testDisplayImage(4, 6)
-	m.cache.Add(imgCacheKey{"left", tierFull}, left)
-	m.cache.Add(imgCacheKey{"right", tierFull}, right)
-	m.cache.Add(imgCacheKey{"preload", tierFull}, testDisplayImage(4, 6))
+	m.storeImage(cacheKeyFor(ImagePath{Path: "left"}, tierFull), left)
+	m.storeImage(cacheKeyFor(ImagePath{Path: "right"}, tierFull), right)
+	m.storeImage(cacheKeyFor(ImagePath{Path: "preload"}, tierFull), testDisplayImage(4, 6))
 	if m.GetImage(0, imgdecode.Hint{}) != left || m.GetImage(1, imgdecode.Hint{}) != right || left.TileCount() != 1 || right.TileCount() != 1 {
 		t.Fatal("preload evicted a visible page from the spread")
 	}
 	m.SetVisiblePages(2, -1)
 	if left.TileCount() != 0 || right.TileCount() != 0 {
 		t.Fatal("displaced pages survived the move to a new spread")
+	}
+}
+
+func TestGUI_BookModeSkipsUnknownNeighborOfLongStrip(t *testing.T) {
+	m := queuedManager(t, []ImagePath{{Path: "strip.png"}, {Path: "unknown.jxl"}})
+	m.SetVisiblePages(0, -1)
+	m.publishLoadResult(loadRequest{path: m.paths[0], cacheKey: cacheKeyFor(ImagePath{Path: "strip.png"}, tierFull)}, texturePage(100, 800), nil)
+	g := &Game{imageManager: m, config: defaultConfig(), bookMode: true, zoomState: NewZoomState()}
+	g.calculateDisplayContent()
+	if g.displayContent.Metadata.ActualImages != 1 || len(m.loadRequests) != 0 {
+		t.Fatal("page that must stand alone triggered an unnecessary foreground decode")
 	}
 }
 
@@ -548,7 +563,7 @@ func TestGUI_BookModeLoadsUnknownNeighborWhenPreloadIsOff(t *testing.T) {
 	m.SetPaths(paths)
 	m.SetVisiblePages(0, -1)
 	portrait := testDisplayImage(60, 100)
-	m.publishLoadResult(loadRequest{path: paths[0], cacheKey: imgCacheKey{"one", tierFull}}, portrait, nil)
+	m.publishLoadResult(loadRequest{path: paths[0], cacheKey: cacheKeyFor(ImagePath{Path: "one"}, tierFull)}, portrait, nil)
 	g := &Game{imageManager: m, config: defaultConfig(), bookMode: true, zoomState: NewZoomState()}
 	g.calculateDisplayContent()
 	if g.displayContent.Metadata.ActualImages != 1 || len(m.loadRequests) != 1 {
@@ -572,7 +587,7 @@ func TestGUI_RefinementUsesContainedSizeAndRetriesAfterQueueFills(t *testing.T) 
 	path := ImagePath{Path: "portrait.jpg"}
 	m.SetPaths([]ImagePath{path})
 	img := &reducedDisplayImage{DisplayImage: testDisplayImage(450, 675), sourceBounds: image.Rect(0, 0, 1200, 1800)}
-	m.cache.Add(imgCacheKey{path.Path, tierBudget}, img)
+	m.storeImage(cacheKeyFor(path, tierBudget), img)
 	m.GetImage(0, imgdecode.Hint{MaxWidth: 800, MaxHeight: 600})
 	if len(m.refineRequests) != 0 {
 		t.Fatal("fit-window escalated a sufficient portrait decode")
@@ -586,7 +601,7 @@ func TestGUI_RefinementUsesContainedSizeAndRetriesAfterQueueFills(t *testing.T) 
 		t.Fatal("queue space became available without waking the display")
 	}
 	m.GetImage(0, imgdecode.Hint{})
-	if _, ok := m.inflight[imgCacheKey{path.Path, tierFull}]; !ok {
+	if _, ok := m.inflight[cacheKeyFor(path, tierFull)]; !ok {
 		t.Fatal("manual zoom did not retry the full-resolution request")
 	}
 }
@@ -641,7 +656,7 @@ func TestGUI_EnsureResolutionNoopWhenAlreadyMaximal(t *testing.T) {
 	// exists, so EnsureResolution must not escalate even though this
 	// image is smaller than the hint below.
 	budgetImg := testDisplayImage(40, 30)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	manager.EnsureResolution(0, imgdecode.Hint{MaxWidth: 400, MaxHeight: 300})
 
@@ -649,7 +664,7 @@ func TestGUI_EnsureResolutionNoopWhenAlreadyMaximal(t *testing.T) {
 		t.Fatalf("refineRequests queued = %d, want 0 (SourceBounds() == Bounds() must suppress escalation)", got)
 	}
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected fullRequested to remain unset when nothing was escalated")
@@ -673,13 +688,13 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 		DisplayImage: testDisplayImage(40, 30),
 		sourceBounds: image.Rect(0, 0, 400, 300),
 	}
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	hint := imgdecode.Hint{MaxWidth: 400, MaxHeight: 300}
 
 	manager.EnsureResolution(0, hint)
 	manager.mu.Lock()
-	_, requestedAfterFirst := manager.fullRequested[path.Path]
+	_, requestedAfterFirst := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if !requestedAfterFirst {
 		t.Fatal("expected fullRequested to be set after the first EnsureResolution call")
@@ -691,7 +706,7 @@ func TestGUI_EnsureResolutionAlreadyRequestedGuardSuppressesRepeats(t *testing.T
 	manager.EnsureResolution(0, hint)
 
 	manager.mu.Lock()
-	_, stillRequested := manager.fullRequested[path.Path]
+	_, stillRequested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if !stillRequested {
 		t.Fatal("expected fullRequested guard to remain set across repeated EnsureResolution calls")
@@ -738,7 +753,7 @@ func TestGUI_CreateDisplayImageTilesWhenOverLimit(t *testing.T) {
 // get right.
 func TestGUI_CreateTiledDisplayImageTilesHaveDistinctContentAndGutters(t *testing.T) {
 	const (
-		tileSize = 6
+		tileSize = 4 + 2*tileGutterSize
 		width    = 10
 		height   = 6
 	)
@@ -833,11 +848,46 @@ func TestGUI_CreateTiledDisplayImageTilesHaveDistinctContentAndGutters(t *testin
 	}
 }
 
+func TestGUI_SamplingTransform(t *testing.T) {
+	if downscaleShader() == nil {
+		t.Fatal("downscale shader failed to compile")
+	}
+	for _, tc := range []struct {
+		scale float64
+		gain  float32
+	}{{0.49, 0}, {0.5, 0.5}, {0.65, 0.75}, {0.9, 1}, {1, 0}, {1.25, 0}} {
+		for angle := 0; angle < 360; angle += 90 {
+			var m ebiten.GeoM
+			m.Scale(-tc.scale, tc.scale)
+			m.Rotate(float64(angle) * math.Pi / 180)
+			m.Translate(25.5, -3.25)
+			got, gain := samplingTransform(m)
+			x, y := got.Apply(0, 0)
+			wantX, wantY := 25.5, -3.25
+			if tc.scale == 1 {
+				wantX, wantY = 26, -3
+			}
+			if gain != tc.gain || x != wantX || y != wantY {
+				t.Errorf("scale %v rotation %d: gain %v at (%v,%v)", tc.scale, angle, gain, x, y)
+			}
+		}
+	}
+	// Half-size JPEG pixels are already at device resolution at 50%.
+	img := &tiledDisplayImage{bounds: image.Rect(0, 0, 200, 250), sourceW: 400, sourceH: 500}
+	var m ebiten.GeoM
+	m.Scale(0.5, 0.5)
+	m.Translate(0.5, 0.5)
+	got, gain := samplingTransform(textureToScreen(img, m))
+	if x, y := got.Apply(1, 1); x != 2 || y != 2 || gain != 0 {
+		t.Errorf("reduced 1:1 texture got gain %v at (%v,%v)", gain, x, y)
+	}
+}
+
 func TestGUI_DisplayTileVerticesShareExactTransformedEdges(t *testing.T) {
-	const coreSize = 2046
-	topLeft := DisplayTile{X: 0, Y: 0, W: coreSize, H: coreSize, SrcX: 1, SrcY: 1}
-	topRight := DisplayTile{X: coreSize, Y: 0, W: 500, H: coreSize, SrcX: 1, SrcY: 1}
-	bottomLeft := DisplayTile{X: 0, Y: coreSize, W: coreSize, H: 700, SrcX: 1, SrcY: 1}
+	const coreSize = defaultTileSize - 2*tileGutterSize
+	topLeft := DisplayTile{X: 0, Y: 0, W: coreSize, H: coreSize, SrcX: tileGutterSize, SrcY: tileGutterSize}
+	topRight := DisplayTile{X: coreSize, Y: 0, W: 500, H: coreSize, SrcX: tileGutterSize, SrcY: tileGutterSize}
+	bottomLeft := DisplayTile{X: 0, Y: coreSize, W: coreSize, H: 700, SrcX: tileGutterSize, SrcY: tileGutterSize}
 
 	tests := []struct {
 		name   string
@@ -856,29 +906,70 @@ func TestGUI_DisplayTileVerticesShareExactTransformedEdges(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			game := &Game{rotationAngle: tt.angle, flipH: tt.flipH, flipV: tt.flipV}
-			renderer := &Renderer{renderState: game, tilePointCache: make(map[canvasPoint]tileScreenPoint)}
+			renderer := &Renderer{renderState: game}
 			layout := displayLayout{canvasW: 5000, canvasH: 7000, transformedW: 5000, transformedH: 7000}
 			if tt.angle == 90 || tt.angle == 270 {
 				layout.transformedW, layout.transformedH = layout.canvasH, layout.canvasW
 			}
-			transform := renderer.calculateCanvasTransform(layout, tt.scale, 73.25, tt.offset)
+			page := renderer.calculateImageTransform(layout, tt.scale, 73.25, tt.offset, 19, 23)
+			img := &tiledDisplayImage{bounds: image.Rect(0, 0, 2546, 2746), sourceW: 4997, sourceH: 5491}
+			for _, transform := range []ebiten.GeoM{page, textureToScreen(img, page)} {
+				leftVertices := displayTileVertices(topLeft, transform)
+				rightVertices := displayTileVertices(topRight, transform)
+				bottomVertices := displayTileVertices(bottomLeft, transform)
 
-			leftVertices := renderer.displayTileVertices(topLeft, 19, 23, 1, transform)
-			rightVertices := renderer.displayTileVertices(topRight, 19, 23, 1, transform)
-			bottomVertices := renderer.displayTileVertices(bottomLeft, 19, 23, 1, transform)
+				assertSameVertexPosition(t, "horizontal top", leftVertices[1], rightVertices[0])
+				assertSameVertexPosition(t, "horizontal bottom", leftVertices[3], rightVertices[2])
+				assertSameVertexPosition(t, "vertical left", leftVertices[2], bottomVertices[0])
+				assertSameVertexPosition(t, "vertical right", leftVertices[3], bottomVertices[1])
 
-			assertSameVertexPosition(t, "horizontal top", leftVertices[1], rightVertices[0])
-			assertSameVertexPosition(t, "horizontal bottom", leftVertices[3], rightVertices[2])
-			assertSameVertexPosition(t, "vertical left", leftVertices[2], bottomVertices[0])
-			assertSameVertexPosition(t, "vertical right", leftVertices[3], bottomVertices[1])
-
-			if got, want := leftVertices[0].SrcX, float32(1); got != want {
-				t.Fatalf("source x = %v, want %v", got, want)
-			}
-			if got, want := leftVertices[3].SrcY, float32(coreSize+1); got != want {
-				t.Fatalf("source y = %v, want %v", got, want)
+				if got, want := leftVertices[0].SrcX, float32(tileGutterSize); got != want {
+					t.Fatalf("source x = %v, want %v", got, want)
+				}
+				if got, want := leftVertices[3].SrcY, float32(coreSize+tileGutterSize); got != want {
+					t.Fatalf("source y = %v, want %v", got, want)
+				}
 			}
 		})
+	}
+}
+
+func TestGUI_RoundedJPEGMapsEveryCornerToOriginalPage(t *testing.T) {
+	skinny := &tiledDisplayImage{bounds: image.Rect(0, 0, 13, 1000), sourceW: 101, sourceH: 8000}
+	cover := &tiledDisplayImage{bounds: image.Rect(0, 0, 500, 501), sourceW: 3999, sourceH: 4001}
+	for angle := 0; angle < 360; angle += 90 {
+		for flip := 0; flip < 4; flip++ {
+			renderer := &Renderer{renderState: &Game{rotationAngle: angle, flipH: flip&1 != 0, flipV: flip&2 != 0}}
+			layout := renderer.calculateDisplayLayout(cover, skinny)
+			page := renderer.calculateImageTransform(layout, 0.125, 100.25, 9.5, layout.rightX, layout.rightY)
+			decoded := textureToScreen(skinny, page)
+			corners := displayTileVertices(DisplayTile{W: 13, H: 1000}, decoded)
+			for i, p := range []image.Point{{0, 0}, {101, 0}, {0, 8000}, {101, 8000}} {
+				x, y := page.Apply(float64(p.X), float64(p.Y))
+				if math.Abs(float64(corners[i].DstX)-x) > 0.0001 || math.Abs(float64(corners[i].DstY)-y) > 0.0001 {
+					t.Fatalf("angle %d flips %d corner %v at (%v,%v), want (%v,%v)", angle, flip, p, corners[i].DstX, corners[i].DstY, x, y)
+				}
+			}
+		}
+	}
+}
+
+func TestGUI_TileViewportIntersection(t *testing.T) {
+	viewport := image.Rect(5, 10, 105, 210)
+	for _, tc := range []struct {
+		x, y    float64
+		visible bool
+	}{
+		{-15, 15, false}, {105, 10, false}, {10, -10, false}, {10, 210, false},
+		{-14.75, 15, true}, {104.75, 209.75, true}, {35, 60, true},
+	} {
+		var transform ebiten.GeoM
+		transform.Scale(-1, 1)
+		transform.Translate(tc.x+20, tc.y)
+		v := displayTileVertices(DisplayTile{W: 20, H: 20}, transform)
+		if got := tileIntersects(&v, viewport); got != tc.visible {
+			t.Errorf("tile at (%g, %g) visible = %v, want %v", tc.x, tc.y, got, tc.visible)
+		}
 	}
 }
 
@@ -895,7 +986,7 @@ func assertSameVertexPosition(t *testing.T, name string, a, b ebiten.Vertex) {
 // its full-resolution counterpart, at a fixed ZoomLevel, must never move or
 // resize the image on screen. Exercise that directly at the transform
 // level: same source image, same ZoomLevel/offset, only the decoded
-// texture size (and hence textureToSourceScale) differs.
+// texture size (and hence textureToScreen) differs.
 func TestGUI_BudgetToFullSwapDrawsSameOnScreenRect(t *testing.T) {
 	sourceBounds := image.Rect(0, 0, 4000, 3000)
 	budgetImg := &reducedDisplayImage{
@@ -910,7 +1001,7 @@ func TestGUI_BudgetToFullSwapDrawsSameOnScreenRect(t *testing.T) {
 		t.Fatal("test setup error: budget and full textures have the same Bounds()")
 	}
 
-	renderer := &Renderer{renderState: &Game{}, tilePointCache: make(map[canvasPoint]tileScreenPoint)}
+	renderer := &Renderer{renderState: &Game{}}
 
 	budgetLayout := renderer.calculateDisplayLayout(budgetImg, nil)
 	fullLayout := renderer.calculateDisplayLayout(fullImg, nil)
@@ -921,10 +1012,9 @@ func TestGUI_BudgetToFullSwapDrawsSameOnScreenRect(t *testing.T) {
 	const zoomLevel = 1.7
 	const offsetX, offsetY = 12.5, -7.25
 
-	budgetTransform := renderer.calculateImageTransform(budgetLayout, zoomLevel, offsetX, offsetY,
-		float64(budgetLayout.leftX), float64(budgetLayout.leftY), textureToSourceScale(budgetImg))
-	fullTransform := renderer.calculateImageTransform(fullLayout, zoomLevel, offsetX, offsetY,
-		float64(fullLayout.leftX), float64(fullLayout.leftY), textureToSourceScale(fullImg))
+	page := renderer.calculateImageTransform(budgetLayout, zoomLevel, offsetX, offsetY, budgetLayout.leftX, budgetLayout.leftY)
+	budgetTransform := textureToScreen(budgetImg, page)
+	fullTransform := textureToScreen(fullImg, page)
 
 	bx0, by0 := budgetTransform.Apply(0, 0)
 	bx1, by1 := budgetTransform.Apply(float64(budgetImg.Bounds().Dx()), float64(budgetImg.Bounds().Dy()))
@@ -1023,7 +1113,7 @@ func TestGUI_CheckDecodeBudgetRequestsRefinementWhenZoomedPastDecodedSize(t *tes
 		DisplayImage: testDisplayImage(100, 75),
 		sourceBounds: image.Rect(0, 0, 1000, 750),
 	}
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	g := &Game{
 		imageManager: manager,
@@ -1038,7 +1128,7 @@ func TestGUI_CheckDecodeBudgetRequestsRefinementWhenZoomedPastDecodedSize(t *tes
 	g.checkDecodeBudget()
 
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if !requested {
 		t.Fatal("expected checkDecodeBudget to request a full-resolution refinement when zoomed past the decoded size")
@@ -1060,7 +1150,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementWhenNotYetZoomedPastDecodedSize(t *
 		DisplayImage: testDisplayImage(1000, 750),
 		sourceBounds: image.Rect(0, 0, 2000, 1500),
 	}
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, budgetImg)
+	manager.storeImage(cacheKeyFor(path, tierBudget), budgetImg)
 
 	g := &Game{
 		imageManager: manager,
@@ -1075,7 +1165,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementWhenNotYetZoomedPastDecodedSize(t *
 	g.checkDecodeBudget()
 
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected checkDecodeBudget not to request a refinement while still drawn within the decoded size")
@@ -1094,7 +1184,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementAtSourceResolution(t *testing.T) {
 	manager.SetPaths([]ImagePath{path})
 
 	img := testDisplayImage(1000, 750)
-	manager.cache.Add(imgCacheKey{path: path.Path, tier: tierBudget}, img)
+	manager.storeImage(cacheKeyFor(path, tierBudget), img)
 
 	g := &Game{
 		imageManager: manager,
@@ -1109,7 +1199,7 @@ func TestGUI_CheckDecodeBudgetSkipsRefinementAtSourceResolution(t *testing.T) {
 	g.checkDecodeBudget()
 
 	manager.mu.Lock()
-	_, requested := manager.fullRequested[path.Path]
+	_, requested := manager.fullRequested[pageIDOf(path)]
 	manager.mu.Unlock()
 	if requested {
 		t.Fatal("expected checkDecodeBudget not to request a refinement when no higher-resolution decode exists")
@@ -1140,7 +1230,7 @@ func TestGUI_PageMetricsUsesSourceSizeWithoutLoading(t *testing.T) {
 }
 
 // TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode confirms a
-// two-up spread threads the halved (book-slot) decode budget through to
+// two-up spread threads each page's share of the decode budget through to
 // GetImage for both sides, not the full-window single-slot budget.
 func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 	images := []DisplayImage{
@@ -1171,7 +1261,7 @@ func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 		t.Fatalf("GetImage hints = %v, want one per displayed page", manager.getImageHints)
 	}
 	deviceScale := ebiten.Monitor().DeviceScaleFactor()
-	wantHint := decodeBudgetHint(ZoomModeFitWidth, 1600, 900, deviceScale, true)
+	wantHint := imgdecode.Hint{MaxWidth: int(math.Ceil(float64(int(1600*deviceScale)) * 100 / 210))}
 	count := 0
 	for _, got := range manager.getImageHints {
 		if got == wantHint {
@@ -1183,9 +1273,94 @@ func TestGUI_CalculateDisplayContentUsesBookSlotBudgetInBookMode(t *testing.T) {
 			wantHint, count, manager.getImageHints)
 	}
 
-	singleSlotHint := decodeBudgetHint(ZoomModeFitWidth, 1600, 900, deviceScale, false)
+	singleSlotHint := decodeBudgetHint(ZoomModeFitWidth, devicePixels(1600, 900, deviceScale), 0, false)
 	if wantHint.MaxWidth >= singleSlotHint.MaxWidth {
 		t.Fatalf("book-slot budget MaxWidth = %d, want less than the single-slot budget %d (must split the window width)",
 			wantHint.MaxWidth, singleSlotHint.MaxWidth)
+	}
+}
+
+func requireFixture(t *testing.T, path string) string {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Skipf("fixture %s not available: %v", path, err)
+	}
+	return path
+}
+
+func copyFileForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("reading %s: %v", src, err)
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		t.Fatalf("writing %s: %v", dst, err)
+	}
+}
+
+func TestGUI_NavigateNextUsesPresentedPages(t *testing.T) {
+	for _, rtl := range []bool{false, true} {
+		for _, tc := range []struct {
+			name string
+			want int
+		}{
+			{"neighbor finished", 1},
+			{"new plan not drawn", 1},
+			{"loading placeholder", 1},
+			{"failure card", 2},
+			{"pair split after draw", 2},
+			{"collection replaced", 1},
+			{"repeat before draw", 3},
+		} {
+			t.Run(fmt.Sprintf("%s/rtl=%v", tc.name, rtl), func(t *testing.T) {
+				img := testDisplayImage(40, 30)
+				m := &stubImageManager{paths: make([]ImagePath, 5), images: []DisplayImage{img, img, img, img, img}}
+				g := &Game{imageManager: m, bookMode: true, config: defaultConfig(), zoomState: NewZoomState(), currentLogicalW: 180, currentLogicalH: 120}
+				g.config.RightToLeft = rtl
+				g.config.BookMode = true
+				g.renderer = NewRenderer(g)
+				switch tc.name {
+				case "neighbor finished", "new plan not drawn":
+					m.images[0] = testDisplayImage(70, 100)
+					m.images[1] = nil
+				case "loading placeholder":
+					m.images[1] = createLoadingPlaceholder()
+				case "failure card":
+					m.images[1] = newFailedDisplayImage("broken", fmt.Errorf("invalid image"))
+				}
+				g.calculateDisplayContent()
+				g.Draw(ebiten.NewImage(180, 120))
+				switch tc.name {
+				case "neighbor finished":
+					m.images[1] = m.images[0]
+				case "new plan not drawn":
+					m.images[1] = m.images[0]
+					g.calculateDisplayContent()
+				case "pair split after draw":
+					m.images[1] = testDisplayImage(70, 100)
+					g.calculateDisplayContent()
+				case "collection replaced":
+					g.replaceCollectionFromArgs([]string{"a", "b"}, m.paths)
+					g.bookMode = true
+				case "repeat before draw":
+					g.NavigateNext()
+				}
+				g.NavigateNext()
+				if g.idx != tc.want {
+					t.Fatalf("advanced to %d, want %d", g.idx, tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestGUI_NavigatePreviousUnknownPair(t *testing.T) {
+	img := testDisplayImage(40, 30)
+	m := &stubImageManager{paths: make([]ImagePath, 4), images: []DisplayImage{nil, nil, img, img}}
+	g := &Game{imageManager: m, idx: 2, bookMode: true, config: defaultConfig(), zoomState: NewZoomState()}
+	g.NavigatePrevious()
+	if g.idx != 1 || !g.tempSingleMode {
+		t.Fatalf("speculative previous pair skipped a page: %d, single=%v", g.idx, g.tempSingleMode)
 	}
 }

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math"
 	"strconv"
 	"time"
 
@@ -23,9 +22,32 @@ func (g *Game) navigationState() navlogic.State {
 }
 
 func (g *Game) applyNavigationState(state navlogic.State) {
+	if state.Index != g.idx || state.BookMode != g.bookMode || state.TempSingleMode != g.tempSingleMode {
+		g.presented = navlogic.DisplayPlan{}
+	}
 	g.idx = state.Index
 	g.bookMode = state.BookMode
 	g.tempSingleMode = state.TempSingleMode
+}
+
+// Keep page numbers only. The renderer may already have released the
+// previous textures by the time a subsequent input reaches the game.
+func (g *Game) recordPresentation() {
+	g.presented = navlogic.DisplayPlan{}
+	c := g.displayContent
+	if !c.ready() || c.RightImage == nil {
+		return
+	}
+	g.presented = navlogic.DisplayPlan{
+		LeftIndex:    c.Metadata.LeftPage - 1,
+		RightIndex:   c.Metadata.RightPage - 1,
+		ActualImages: c.Metadata.ActualImages,
+	}
+}
+
+func (g *Game) knownPageMetrics(idx int) navlogic.PageMetrics {
+	size := g.imageManager.SourceSize(idx)
+	return navlogic.PageMetrics{Width: size.X, Height: size.Y}
 }
 
 func (g *Game) pageMetricsAt(idx int) navlogic.PageMetrics {
@@ -33,12 +55,12 @@ func (g *Game) pageMetricsAt(idx int) navlogic.PageMetrics {
 		return navlogic.PageMetrics{}
 	}
 
-	size := g.imageManager.SourceSize(idx)
-	if size.X == 0 {
+	metrics := g.knownPageMetrics(idx)
+	if metrics.Width == 0 {
 		// Plan a provisional page with the loading placeholder's proportions.
 		return navlogic.PageMetrics{Width: 4, Height: 3}
 	}
-	return navlogic.PageMetrics{Width: size.X, Height: size.Y}
+	return metrics
 }
 
 func (g *Game) displayImageAt(idx int, hint imgdecode.Hint) DisplayImage {
@@ -46,14 +68,6 @@ func (g *Game) displayImageAt(idx int, hint imgdecode.Hint) DisplayImage {
 		return nil
 	}
 	return g.imageManager.GetImage(idx, hint)
-}
-
-func (g *Game) pageAspectAt(idx int) float64 {
-	size := g.imageManager.SourceSize(idx)
-	if size.X <= 0 || size.Y <= 0 {
-		return 0
-	}
-	return float64(size.X) / float64(size.Y)
 }
 
 func (g *Game) logDisplayPlan(context string, state navlogic.State, plan navlogic.DisplayPlan) {
@@ -112,24 +126,6 @@ func (g *Game) logDisplayPlan(context string, state navlogic.State, plan navlogi
 	)
 }
 
-func (g *Game) addLearnedSpreadAspect(aspect float64) bool {
-	if aspect <= 0 || math.IsNaN(aspect) || math.IsInf(aspect, 0) {
-		return false
-	}
-
-	for _, existing := range g.learnedSpreadAspects {
-		if existing <= 0 {
-			continue
-		}
-		if max(aspect/existing, existing/aspect) <= 1.02 {
-			return false
-		}
-	}
-
-	g.learnedSpreadAspects = append(g.learnedSpreadAspects, aspect)
-	return true
-}
-
 // calculateDisplayContent determines what should be displayed based on current state.
 func (g *Game) calculateDisplayContent() {
 	state := g.navigationState()
@@ -140,14 +136,10 @@ func (g *Game) calculateDisplayContent() {
 		return
 	}
 
-	// A spread (ActualImages == 2) means both LeftImage and RightImage are
-	// book-mode slots sharing the window width; anything else is a single
-	// full-width slot, including the RightIndex == -1 case where
-	// displayImageAt short-circuits to nil without touching the hint.
-	hint := g.decodeBudgetForSlot(plan.ActualImages == 2)
+	leftHint, rightHint := g.pageBudgets(plan.LeftIndex, plan.RightIndex)
 	g.displayContent = &DisplayContent{
-		LeftImage:  g.displayImageAt(plan.LeftIndex, hint),
-		RightImage: g.displayImageAt(plan.RightIndex, hint),
+		LeftImage:  g.displayImageAt(plan.LeftIndex, leftHint),
+		RightImage: g.displayImageAt(plan.RightIndex, rightHint),
 		Metadata: DisplayMetadata{
 			LeftPage:     plan.LeftIndex + 1,
 			RightPage:    plan.RightIndex + 1,
@@ -159,13 +151,12 @@ func (g *Game) calculateDisplayContent() {
 	// The provisional aspect ratio can reject a pair before its neighbor has
 	// loaded. Fetch that candidate even when background preloading is off.
 	neighbor := state.Index + 1
-	if state.BookMode && !state.TempSingleMode && plan.ActualImages == 1 && neighbor < state.PageCount && g.imageManager.SourceSize(neighbor).X == 0 {
+	if state.BookMode && !state.TempSingleMode && plan.ActualImages == 1 && neighbor < state.PageCount &&
+		navlogic.CanPairPage(g.pageMetricsAt(state.Index)) && g.imageManager.SourceSize(neighbor).X == 0 {
 		g.displayImageAt(neighbor, g.decodeBudgetForSlot(true))
 	}
 
-	if g.zoomState.Mode != ZoomModeManual && !g.needsInitialZoomUpdate {
-		g.updateZoomLevelForFitMode()
-	}
+	g.refreshViewport()
 
 	g.logDisplayPlan("calculateDisplayContent", state, plan)
 }
@@ -225,18 +216,14 @@ func (g *Game) markCurrentAsPreJoinedSpread() {
 		return
 	}
 
-	indices := []int{plan.LeftIndex}
+	before := len(g.learnedSpreadAspects)
+	left := g.knownPageMetrics(plan.LeftIndex)
+	var right navlogic.PageMetrics
 	if plan.RightIndex >= 0 && plan.RightIndex != plan.LeftIndex {
-		indices = append(indices, plan.RightIndex)
+		right = g.knownPageMetrics(plan.RightIndex)
 	}
-
-	learned := make([]float64, 0, len(indices))
-	for _, idx := range indices {
-		aspect := g.pageAspectAt(idx)
-		if g.addLearnedSpreadAspect(aspect) {
-			learned = append(learned, aspect)
-		}
-	}
+	g.learnedSpreadAspects = navlogic.LearnSpread(g.learnedSpreadAspects, left, right)
+	learned := g.learnedSpreadAspects[before:]
 
 	if len(learned) == 0 {
 		g.showOverlayMessage("Pre-joined spread ratio already learned")
@@ -277,7 +264,7 @@ func (g *Game) processPageInput() {
 
 func (g *Game) jumpToPage(pageNum int) {
 	prevState := g.navigationState()
-	nextState, boundary := navlogic.JumpToPage(prevState, pageNum, g.pageMetricsAt)
+	nextState, boundary := navlogic.JumpToPage(prevState, pageNum, g.knownPageMetrics)
 	if boundary == navlogic.BoundaryPageNotFound {
 		g.showOverlayMessage(fmt.Sprintf("Page %d not found (1-%d)", pageNum, g.imageManager.GetPathsCount()))
 		debugKV("nav", "jump_to_page", "requested_page", pageNum, "boundary", boundary, "reason", "page_not_found")
@@ -285,9 +272,9 @@ func (g *Game) jumpToPage(pageNum int) {
 	}
 
 	g.applyNavigationState(nextState)
-	g.imageManager.StartPreload(g.idx, NavigationJump)
 	g.resetZoomToInitial()
 	g.calculateDisplayContent()
+	g.imageManager.StartPreload(g.idx, NavigationJump)
 	debugKV("nav", "jump_to_page",
 		"requested_page", pageNum,
 		"prev_idx", prevState.Index,
@@ -300,7 +287,7 @@ func (g *Game) jumpToPage(pageNum int) {
 
 func (g *Game) navigateNext(singleStep bool) {
 	prevState := g.navigationState()
-	nextState, boundary := navlogic.NavigateNext(prevState, g.pageMetricsAt, singleStep)
+	nextState, boundary := navlogic.NavigateNextFrom(prevState, g.presented, singleStep)
 	if boundary == navlogic.BoundaryLastPage {
 		debugKV("nav", "navigate_next", "single_step", singleStep, "prev_idx", prevState.Index, "boundary", boundary)
 		g.showOverlayMessage("Last page")
@@ -324,7 +311,7 @@ func (g *Game) navigateNext(singleStep bool) {
 
 func (g *Game) navigatePrevious(singleStep bool) {
 	prevState := g.navigationState()
-	nextState, boundary := navlogic.NavigatePrevious(prevState, g.pageMetricsAt, singleStep)
+	nextState, boundary := navlogic.NavigatePrevious(prevState, g.knownPageMetrics, singleStep)
 	if boundary == navlogic.BoundaryFirstPage {
 		debugKV("nav", "navigate_previous", "single_step", singleStep, "prev_idx", prevState.Index, "boundary", boundary)
 		g.showOverlayMessage("First page")

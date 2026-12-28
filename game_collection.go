@@ -2,30 +2,27 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
-	"strings"
 
+	"nv/internal/collection"
 	"nv/navlogic"
 )
 
-func isArchiveExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".zip", ".rar", ".7z":
-		return true
-	default:
-		return false
-	}
+func isArchiveExt(path string) bool   { return collection.IsArchive(path) }
+func isSupportedExt(path string) bool { return collection.IsImage(path) }
+
+func collectImages(args []string, sortMethod int) ([]ImagePath, error) {
+	return collection.Collect(args, GetSortStrategy(sortMethod).SortInPlace, func(path string, err error) {
+		warnKV("collection", "archive_skipped", "path", path, "error", err)
+	})
 }
 
-func isSupportedExt(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	switch ext {
-	case ".png", ".jpg", ".jpeg", ".jxl", ".webp", ".bmp", ".gif":
-		return true
-	default:
-		return false
+func collectImagesFromSameDirectory(path string, sortMethod int) ([]ImagePath, error) {
+	// Directory entry order has always been lexical, unlike the stored
+	// order of an archive. Siblings now filters before applying this sort.
+	if sortMethod == SortEntryOrder {
+		sortMethod = SortSimple
 	}
+	return collection.Siblings(path, GetSortStrategy(sortMethod).SortInPlace)
 }
 
 type CollectionSourceMode int
@@ -77,41 +74,40 @@ func (s CollectionSource) collect(sortMethod int) ([]ImagePath, error) {
 	}
 }
 
-func (g *Game) getCurrentImagePath() string {
-	imagePath, ok := g.imageManager.GetPath(g.idx)
-	if !ok {
-		return ""
-	}
-	return imagePath.Path
-}
-
-func findImagePathIndex(paths []ImagePath, targetPath string) int {
-	if targetPath == "" {
+func findPageIndex(paths []ImagePath, target ImagePath) int {
+	if target.Path == "" {
 		return -1
 	}
 
-	for i, imagePath := range paths {
-		if imagePath.Path == targetPath {
+	first := -1
+	for i, p := range paths {
+		if p.Path != target.Path {
+			continue
+		}
+		if target.EntryNumber == 0 || p.EntryNumber == target.EntryNumber {
 			return i
 		}
+		if first == -1 {
+			first = i
+		}
 	}
-
-	return -1
+	// A replaced book may have moved this member to another position.
+	return first
 }
 
 func (g *Game) setCurrentIndex(targetIdx int) {
-	g.applyNavigationState(navlogic.SetCurrentIndex(g.navigationState(), targetIdx, g.pageMetricsAt))
+	g.applyNavigationState(navlogic.SetCurrentIndex(g.navigationState(), targetIdx, g.knownPageMetrics))
 }
 
 func (g *Game) reloadPathsForCurrentSource() bool {
-	currentPath := g.getCurrentImagePath()
+	current, _ := g.imageManager.GetPath(g.idx)
 
 	paths, err := g.collectionSource.collect(g.config.SortMethod)
 	if err != nil || len(paths) == 0 {
 		debugKV("collection", "reload_paths_failed",
 			"source_mode", g.collectionSource.Mode,
 			"sort_method", g.config.SortMethod,
-			"current_path", currentPath,
+			"current_path", current.Path,
 			"paths_count", len(paths),
 			"error", err,
 		)
@@ -119,10 +115,11 @@ func (g *Game) reloadPathsForCurrentSource() bool {
 	}
 
 	g.imageManager.SetPaths(paths)
+	g.presented = navlogic.DisplayPlan{}
 
-	targetIdx := findImagePathIndex(paths, currentPath)
+	targetIdx := findPageIndex(paths, current)
 	if targetIdx < 0 && g.collectionSource.Mode == CollectionSourceExpandedSingleDirectory {
-		targetIdx = findImagePathIndex(paths, g.collectionSource.ExpandedFilePath)
+		targetIdx = collection.SiblingIndex(paths, g.collectionSource.ExpandedFilePath)
 	}
 	if targetIdx < 0 {
 		targetIdx = 0
@@ -133,7 +130,7 @@ func (g *Game) reloadPathsForCurrentSource() bool {
 	debugKV("collection", "reload_paths_complete",
 		"source_mode", g.collectionSource.Mode,
 		"sort_method", g.config.SortMethod,
-		"current_path", currentPath,
+		"current_path", current.Path,
 		"target_idx", targetIdx,
 		"paths_count", len(paths),
 	)
@@ -186,7 +183,7 @@ func (g *Game) expandToDirectoryAndJump() {
 		return
 	}
 
-	originalFileIndex := findImagePathIndex(newPaths, originalFilePath)
+	originalFileIndex := collection.SiblingIndex(newPaths, originalFilePath)
 
 	if originalFileIndex == -1 {
 		g.showOverlayMessage("Original file not found in directory")
@@ -199,6 +196,7 @@ func (g *Game) expandToDirectoryAndJump() {
 	}
 
 	g.imageManager.SetPaths(newPaths)
+	g.presented = navlogic.DisplayPlan{}
 	g.collectionSource = newExpandedDirectorySource(originalFilePath)
 	g.idx = originalFileIndex
 	g.showOverlayMessage(fmt.Sprintf("Loaded %d images from directory", len(newPaths)))
@@ -240,6 +238,7 @@ func (g *Game) applyPendingOpenRequest(req pendingLaunchRequest) {
 
 func (g *Game) replaceCollectionFromArgs(args []string, paths []ImagePath) {
 	g.imageManager.ReopenPaths(paths)
+	g.presented = navlogic.DisplayPlan{}
 	g.collectionSource = newArgsCollectionSource(args)
 	g.launchSingleFile = ""
 	g.idx = 0
@@ -258,7 +257,7 @@ func (g *Game) replaceCollectionFromArgs(args []string, paths []ImagePath) {
 	g.pageInputBuffer = ""
 
 	g.resetZoomToInitial()
-	initializeSingleFileMode(g, args)
+	initializeSingleFileMode(g, args, paths)
 	initializeBookModeForLaunch(g, paths)
 	g.calculateDisplayContent()
 	g.imageManager.StartPreload(g.idx, NavigationJump)

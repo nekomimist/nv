@@ -4,6 +4,8 @@ import (
 	"fmt"
 
 	"github.com/hajimehoshi/ebiten/v2"
+
+	"nv/internal/config"
 )
 
 func (g *Game) settingsPath() string {
@@ -14,7 +16,7 @@ func (g *Game) settingsPath() string {
 }
 
 func (g *Game) saveCurrentConfig() {
-	if err := saveConfigToPath(g.config, g.settingsPath()); err != nil {
+	if err := g.writeSettings(g.config); err != nil {
 		errorKV("config", "config_save_failed", "path", g.settingsPath(), "error", err)
 	}
 }
@@ -93,13 +95,13 @@ func (g *Game) SettingsSave() {
 	}
 	debugKV("config", "settings_save_begin", "config_path", g.configPath)
 	path := g.settingsPath()
-	if err := saveConfigToPath(g.pendingConfig, path); err != nil {
+	if err := g.writeSettings(g.pendingConfig); err != nil {
 		errorKV("config", "config_save_failed", "path", path, "error", err)
 		g.settingsSaveFailed = true
 		return
 	}
 
-	g.applyConfigResult(validatedConfigResult(g.pendingConfig))
+	g.applyConfigResult(config.Validated(g.pendingConfig))
 	g.settingsSaveFailed = false
 	g.showSettings = false
 	g.showOverlayMessage("Settings saved")
@@ -226,6 +228,7 @@ func (g *Game) toggleFullscreen() {
 	}
 
 	g.config.Fullscreen = g.fullscreen
+	g.refreshViewport()
 	if g.config.TransitionFrames > 0 {
 		g.forceRedrawFrames = g.config.TransitionFrames
 	}
@@ -251,6 +254,7 @@ func (g *Game) resetToDefaultWindowSize() {
 		g.fullscreen = false
 		ebiten.SetFullscreen(false)
 		g.config.Fullscreen = false
+		g.refreshViewport()
 		g.showOverlayMessage(fmt.Sprintf("Windowed mode: %dx%d (default)", defaultWidth, defaultHeight))
 	} else {
 		g.showOverlayMessage(fmt.Sprintf("Window size: %dx%d (default)", defaultWidth, defaultHeight))

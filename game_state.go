@@ -2,12 +2,10 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"time"
-)
 
-const (
-	// Book mode layout constants
-	imageGap = 10 // Gap between images in book mode
+	"nv/navlogic"
 )
 
 // DisplayMetadata contains information about what is being displayed.
@@ -41,11 +39,11 @@ type Game struct {
 
 	// Display content state (what should be rendered)
 	displayContent *DisplayContent
+	presented      navlogic.DisplayPlan
 
 	// Zoom and pan state
-	zoomState              *ZoomState
-	needsInitialZoomUpdate bool // Flag for updating zoom level on first draw
-	needsInitialPanAlign   bool // Flag for applying initial pan alignment after zoom update
+	zoomState            *ZoomState
+	needsInitialPanAlign bool // Flag for applying initial pan alignment after zoom update
 
 	// Page input mode state
 	pageInputMode   bool
@@ -55,10 +53,11 @@ type Game struct {
 	overlayMessage     string
 	overlayMessageTime time.Time
 
-	savedWinW       int // Window mode size for restoration (config save)
-	savedWinH       int // Window mode size for restoration (config save)
-	currentLogicalW int // Current logical size for zoom/pan calculations
-	currentLogicalH int // Current logical size for zoom/pan calculations
+	savedWinW       int         // Window mode size for restoration (config save)
+	savedWinH       int         // Window mode size for restoration (config save)
+	currentViewport image.Point // Last physical pixel size returned by Layout
+	currentLogicalW int         // Current logical size for zoom/pan calculations
+	currentLogicalH int         // Current logical size for zoom/pan calculations
 	config          Config
 	configPath      string // Custom config file path, empty for default
 
@@ -94,11 +93,13 @@ type Game struct {
 
 func (g *Game) rotateLeft() {
 	g.rotationAngle = (g.rotationAngle + 270) % 360
+	g.refreshViewport()
 	g.showOverlayMessage(fmt.Sprintf("Rotation: %d°", g.rotationAngle))
 }
 
 func (g *Game) rotateRight() {
 	g.rotationAngle = (g.rotationAngle + 90) % 360
+	g.refreshViewport()
 	g.showOverlayMessage(fmt.Sprintf("Rotation: %d°", g.rotationAngle))
 }
 

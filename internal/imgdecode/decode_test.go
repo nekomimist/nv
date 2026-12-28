@@ -2,15 +2,21 @@ package imgdecode
 
 import (
 	"bytes"
+	"encoding/hex"
+	"errors"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
 
 	jpegxl "github.com/gen2brain/jxl"
+
+	"nv/testdata/testio"
 )
 
 func TestDecodeBytesPNGMatchesBounds(t *testing.T) {
@@ -75,22 +81,36 @@ func TestDecodeBytesJXLMatchesBoundsAndPixels(t *testing.T) {
 	}
 }
 
+func TestJXLStopsAtFirstDisplayedFrame(t *testing.T) {
+	// First frame of a two-frame 8x8 black animation generated with
+	// gen2brain/jxl's layeredStream(t, 8, 2, true). The second frame
+	// is absent. A still-image reader need not read it.
+	data, err := hex.DecodeString("ff0a41040188090802010088003ba2b18661410000c410d7" +
+		"10317808ab922cac06006447394407c490030000300100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, info, err := DecodeBytesScaled(data, "page.jpg", Hint{MaxRGBABytes: 8 * 8 * 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info != (Info{Width: 8, Height: 8, SourceWidth: 8, SourceHeight: 8}) ||
+		color.RGBAModel.Convert(img.At(4, 4)) != (color.RGBA{A: 255}) {
+		t.Fatalf("unexpected first frame: %+v, pixel %v", info, img.At(4, 4))
+	}
+	if _, err := DecodeBytes(data[:len(data)-8], "short.jxl"); err == nil {
+		t.Fatal("accepted incomplete first frame")
+	}
+}
+
 func TestDecodeBytesInvalid(t *testing.T) {
 	if _, err := DecodeBytes([]byte("not an image"), "bad.bin"); err == nil {
 		t.Fatalf("expected invalid image error")
 	}
 }
 
-// TestDecodeBytesScaledIgnoresHintOutsideNativeJPEG covers every decode path
-// that Stage 2a leaves untouched: a zero Hint (full-resolution passthrough)
-// and formats without scaled-decode support (PNG and JPEG XL, whose Go
-// decoders must ignore the hint) -- including a PNG large enough to cross
-// nativePNGMinPixels. This also exercises the native PNG decoder's Info
-// reporting on native_decode builds, not only the registered Go decoder used
-// by the small cases and by non-native builds. Every case must report
-// Info.Reduced == false with Width/Height == SourceWidth/SourceHeight == the
-// image's real dimensions, regardless of which decoder actually served it.
-func TestDecodeBytesScaledIgnoresHintOutsideNativeJPEG(t *testing.T) {
+// Small inputs and requests above the half-size grid stay full-size.
+func TestDecodeBytesScaledFullResolution(t *testing.T) {
 	pngSmall := encodeTestPNG(t, 24, 18)
 	pngAtNativeGate := encodeTestPNG(t, 1024, 1024) // >= nativePNGMinPixels
 	jxlSmall := encodeTestJXL(t, image.NewNRGBA(image.Rect(0, 0, 24, 18)))
@@ -105,7 +125,7 @@ func TestDecodeBytesScaledIgnoresHintOutsideNativeJPEG(t *testing.T) {
 	}{
 		{"zero hint, small PNG", pngSmall, "zero.png", Hint{}, 24, 18},
 		{"small hint, small PNG (below native PNG gate)", pngSmall, "small.png", Hint{MaxWidth: 4, MaxHeight: 4}, 24, 18},
-		{"small hint, large PNG (at/above native PNG gate)", pngAtNativeGate, "large.png", Hint{MaxWidth: 4, MaxHeight: 4}, 1024, 1024},
+		{"above half size, large PNG", pngAtNativeGate, "large.png", Hint{MaxWidth: 513}, 1024, 1024},
 		{"small hint, JPEG XL", jxlSmall, "small.jxl", Hint{MaxWidth: 4, MaxHeight: 4}, 24, 18},
 	}
 
@@ -129,6 +149,35 @@ func TestDecodeBytesScaledIgnoresHintOutsideNativeJPEG(t *testing.T) {
 	}
 }
 
+func TestDecodeBytesScaledPNG(t *testing.T) {
+	const width, height = 1024, 1024
+	hint := Hint{MaxWidth: 4, MaxHeight: 4, MaxRGBABytes: width * height * 4}
+	for _, tc := range []struct {
+		name string
+		img  image.Image
+		fast bool
+	}{
+		{"gray", image.NewGray(image.Rect(0, 0, width, height)), true},
+		{"alpha", image.NewNRGBA(image.Rect(0, 0, width, height)), true},
+		{"palette", image.NewPaletted(image.Rect(0, 0, width, height), color.Palette{color.Black, color.White}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, tc.img); err != nil {
+				t.Fatal(err)
+			}
+			want := Info{Width: width, Height: height, SourceWidth: width, SourceHeight: height}
+			if tc.fast && nativeEnabled() {
+				want.Width, want.Height, want.Reduced = width/16, height/16, true
+			}
+			img, info, err := DecodeBytesScaled(buf.Bytes(), "book.zip:page", hint)
+			if err != nil || info != want || img.Bounds().Size() != image.Pt(want.Width, want.Height) {
+				t.Fatalf("got %+v, %v, want %+v", info, err, want)
+			}
+		})
+	}
+}
+
 func TestDecodeConfigLargeJXLFixture(t *testing.T) {
 	path := filepath.Join("..", "..", "test_images", "jpegxltest.jxl")
 	f, err := os.Open(path)
@@ -138,7 +187,7 @@ func TestDecodeConfigLargeJXLFixture(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open fixture: %v", err)
 	}
-	defer f.Close()
+	defer testio.Close(t, f)
 
 	cfg, format, err := image.DecodeConfig(f)
 	if err != nil {
@@ -166,7 +215,7 @@ func TestDecodeLargeJXLFixture(t *testing.T) {
 		t.Fatalf("stat fixture: %v", err)
 	}
 
-	img, info, err := DecodeFileScaled(path, Hint{MaxWidth: 1_000, MaxHeight: 1_000})
+	img, info, err := DecodeFileScaled(path, Hint{})
 	if err != nil {
 		t.Fatalf("DecodeFileScaled failed: %v", err)
 	}
@@ -315,11 +364,101 @@ func encodeTestPNG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
-func encodeTestJXL(t *testing.T, src image.Image) []byte {
+func encodeTestJXL(t testing.TB, src image.Image) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	if err := jpegxl.Encode(&buf, src, jpegxl.EncodeOptions{Lossless: true, Effort: 1, Threads: 1}); err != nil {
 		t.Fatalf("JPEG XL encode: %v", err)
 	}
 	return buf.Bytes()
+}
+
+func TestPixelLimit(t *testing.T) {
+	const n = 32
+	limit := int64(n * n * 4)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"small.png", encodeTestPNG(t, n, n)},
+		{"small.jxl", encodeTestJXL(t, image.NewNRGBA(image.Rect(0, 0, n, n)))},
+		{"small.jpg", mustEncodeJPEG(t, "small", n, n).data},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := DecodeBytesScaled(tc.data, tc.name, Hint{MaxRGBABytes: limit - 1}); !errors.Is(err, errImageTooLarge) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if _, _, err := DecodeBytesScaled(tc.data, tc.name, Hint{MaxRGBABytes: limit}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	if _, _, err := DecodeBytesScaled(encodeTestPNG(t, 1024, 1024), "huge.jpg", Hint{MaxWidth: 1, MaxHeight: 1, MaxRGBABytes: limit}); !errors.Is(err, errImageTooLarge) {
+		t.Fatalf("PNG ignored the limit: %v", err)
+	}
+	for _, size := range []image.Point{{0, 1}, {1, -1}, {math.MaxInt, math.MaxInt}} {
+		if err := (Hint{MaxRGBABytes: limit}).checkRGBA(size.X, size.Y); !errors.Is(err, errImageTooLarge) {
+			t.Fatal(size, err)
+		}
+	}
+}
+
+func TestDecodeBytesIf(t *testing.T) {
+	const w, h = 79, 51
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"png", encodeTestPNG(t, w, h)},
+		{"jpeg", mustEncodeJPEG(t, "test", w, h).data},
+		{"jxl", wrapJXL(encodeTestJXL(t, syntheticImage(w, h)), true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkSourceFilter(t, tc.data, w, h)
+		})
+	}
+}
+
+func checkSourceFilter(t *testing.T, data []byte, w, h int) {
+	t.Helper()
+	hint := Hint{MaxWidth: 5, MaxHeight: 6, MaxRGBABytes: 1}
+	// A rejected page never reaches the output size check or fallback.
+	want := Info{SourceWidth: w, SourceHeight: h}
+	got, info, err := DecodeBytesIf(data, "mislabeled.gif", hint, func(int, int) bool { return false })
+	if got != nil || info != want || err != nil {
+		t.Fatalf("rejected: %T, %+v, %v", got, info, err)
+	}
+	accept := func(width, height int) bool { return width == w && height == h }
+	if _, _, err := DecodeBytesIf(data, "page", hint, accept); !errors.Is(err, errImageTooLarge) {
+		t.Fatalf("missing pixel limit after acceptance: %v", err)
+	}
+	hint.MaxRGBABytes = 0
+	got, info, err = DecodeBytesIf(data, "page", hint, accept)
+	if err != nil || got == nil || info.SourceWidth != w || info.SourceHeight != h {
+		t.Fatalf("accepted: %T, %+v, %v", got, info, err)
+	}
+}
+
+func TestSourceFilterUsesFirstGIFFrame(t *testing.T) {
+	palette := color.Palette{color.Black, color.White}
+	first := image.NewPaletted(image.Rect(3, 2, 13, 22), palette)
+	var buf bytes.Buffer
+	err := gif.EncodeAll(&buf, &gif.GIF{
+		Image: []*image.Paletted{first}, Delay: []int{0},
+		Config: image.Config{ColorModel: palette, Width: 30, Height: 30},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, accept := range []bool{true, false} {
+		im, info, err := DecodeBytesIf(buf.Bytes(), "page.gif", Hint{}, func(w, h int) bool {
+			if w != 10 || h != 20 {
+				t.Fatalf("filter saw canvas %dx%d", w, h)
+			}
+			return accept
+		})
+		if err != nil || (im != nil) != accept || info.SourceWidth != 10 || info.SourceHeight != 20 {
+			t.Fatalf("accept %t: %T, %+v, %v", accept, im, info, err)
+		}
+	}
 }

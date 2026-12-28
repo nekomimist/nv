@@ -1,0 +1,40 @@
+//kage:unit pixels
+
+package main
+
+// Construct a six-tap reconstruction filter by convolving four coefficients
+// with [1, 2, 1]/4. This cancels alternating pixels at any sample phase.
+// Keep the mean, linear ramps and a controlled response at 1/4 cycle/pixel.
+func weights(t, gain float) (vec3, vec3) {
+	a := 2 * gain * cos(t*1.57079632679)
+	b := 2 * gain * sin(t*1.57079632679)
+	u, z := (1-t-a)/2, (t-b)/2
+	v, w := a+z, b+u
+	return vec3(u, 2*u+v, u+2*v+w) * 0.25, vec3(v+2*w+z, w+2*z, z) * 0.25
+}
+
+func row(p, lo, hi vec2, l, r vec3) vec4 {
+	return imageSrc0UnsafeAt(clamp(p-vec2(2, 0), lo, hi))*l.x +
+		imageSrc0UnsafeAt(clamp(p-vec2(1, 0), lo, hi))*l.y +
+		imageSrc0UnsafeAt(clamp(p, lo, hi))*l.z +
+		imageSrc0UnsafeAt(clamp(p+vec2(1, 0), lo, hi))*r.x +
+		imageSrc0UnsafeAt(clamp(p+vec2(2, 0), lo, hi))*r.y +
+		imageSrc0UnsafeAt(clamp(p+vec2(3, 0), lo, hi))*r.z
+}
+
+func Fragment(dst vec4, src vec2, color vec4, custom vec4) vec4 {
+	lo := imageSrc0Origin() + vec2(0.5)
+	hi := lo + imageSrc0Size() - vec2(1)
+	p := floor(src-vec2(0.5)) + vec2(0.5)
+	t := src - p
+	l, r := weights(t.x, custom.x)
+	top, bottom := weights(t.y, custom.x)
+	c := row(p-vec2(0, 2), lo, hi, l, r)*top.x +
+		row(p-vec2(0, 1), lo, hi, l, r)*top.y +
+		row(p, lo, hi, l, r)*top.z +
+		row(p+vec2(0, 1), lo, hi, l, r)*bottom.x +
+		row(p+vec2(0, 2), lo, hi, l, r)*bottom.y +
+		row(p+vec2(0, 3), lo, hi, l, r)*bottom.z
+	// Negative lobes must not introduce invalid premultiplied colors.
+	return clamp(c, vec4(0), vec4(clamp(c.a, 0, 1)))
+}

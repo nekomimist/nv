@@ -199,6 +199,11 @@ func (c *UIController) Update() {
 	if c == nil || c.ui == nil {
 		return
 	}
+	// An invisible EbitenUI tree would still poll every key each tick.
+	// Process the closing transition to release focus and deferred events.
+	if !c.lastHelpVisible && !c.lastSettingsVisible && !c.hasVisibleUI() {
+		return
+	}
 	c.syncModalState()
 	c.captureUIInputActivity()
 	c.ui.Update()
@@ -250,7 +255,7 @@ func (c *UIController) hasVisibleUI() bool {
 	if c == nil || c.game == nil {
 		return false
 	}
-	if c.game.showHelp || c.game.showSettings || c.displayHasFailure() {
+	if c.game.needsWidgets() {
 		return true
 	}
 	for _, window := range c.errorWindows {
@@ -314,7 +319,7 @@ func (c *UIController) syncModalState() {
 	if c.game.showHelp != c.lastHelpVisible {
 		c.redrawRequested = true
 		if c.game.showHelp {
-			width := c.game.currentLogicalW
+			width := c.game.deviceViewport().X
 			if width <= 0 {
 				width = defaultWidth
 			}
@@ -729,7 +734,7 @@ func (c *UIController) newScrollArea(content *widget.Container, scrollImage *wid
 		return max(1, min(1000, int(math.Round(float64(viewHeight)/float64(contentHeight)*1000))))
 	}
 	slider := widget.NewSlider(
-		widget.SliderOpts.Direction(widget.DirectionVertical),
+		widget.SliderOpts.Orientation(widget.DirectionVertical),
 		widget.SliderOpts.MinMax(0, 1000),
 		widget.SliderOpts.InitialCurrent(0),
 		widget.SliderOpts.PageSizeFunc(pageSize),
@@ -772,7 +777,7 @@ func (c *UIController) newScrollArea(content *widget.Container, scrollImage *wid
 	var horizontalSlider *widget.Slider
 	if horizontal {
 		horizontalSlider = widget.NewSlider(
-			widget.SliderOpts.Direction(widget.DirectionHorizontal),
+			widget.SliderOpts.Orientation(widget.DirectionHorizontal),
 			widget.SliderOpts.MinMax(0, 1000),
 			widget.SliderOpts.InitialCurrent(0),
 			widget.SliderOpts.PageSizeFunc(func() int {
@@ -1287,14 +1292,17 @@ func setSettingBoolValue(cfg *Config, name string, value bool) {
 	}
 }
 
-func (c *UIController) displayHasFailure() bool {
-	if c == nil || c.game == nil || c.game.displayContent == nil {
-		return false
-	}
-	if _, ok := displayImageFailure(c.game.displayContent.LeftImage); ok {
+func (g *Game) needsWidgets() bool {
+	if g.showHelp || g.showSettings {
 		return true
 	}
-	_, ok := displayImageFailure(c.game.displayContent.RightImage)
+	if g.displayContent == nil {
+		return false
+	}
+	if _, ok := displayImageFailure(g.displayContent.LeftImage); ok {
+		return true
+	}
+	_, ok := displayImageFailure(g.displayContent.RightImage)
 	return ok
 }
 
@@ -1404,10 +1412,6 @@ func (c *UIController) newErrorWindow(failure ImageLoadFailure, page int, size i
 		widget.WindowOpts.BlockLower(false),
 		widget.WindowOpts.DisableRelayering(true),
 	)
-}
-
-func errorCardRect(slot, actualImages, width, height int) image.Rectangle {
-	return errorCardRectWithin(errorCardSlotRect(slot, actualImages, width, height))
 }
 
 func errorCardSlotRect(slot, actualImages, width, height int) image.Rectangle {

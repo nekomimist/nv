@@ -30,7 +30,9 @@ WINDOWS_ENV := GOOS=windows GOARCH=$(WINDOWS_ARCH) CGO_ENABLED=1 CC="$(WINDOWS_C
 BINARY_LINUX := nv
 BINARY_WINDOWS := nv$(WINDOWS_SUFFIX).exe
 BINARY_WINDOWS_DEBUG := nv-debug$(WINDOWS_SUFFIX).exe
+BINARY_WINDOWS_EBITEN := nv-ebiten$(WINDOWS_SUFFIX).exe
 RESOURCE_FILE := nv_windows_$(WINDOWS_ARCH).syso
+WIN32_RESOURCE := cmd/nvwin/$(RESOURCE_FILE)
 
 # Windows decode dependencies (static mingw-w64 libs, see
 # scripts/windows-deps.sh and the windows-deps target below).
@@ -48,18 +50,28 @@ linux: legacy-resource-cleanup
 	CGO_ENABLED=1 go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_LINUX)
 	@echo "Linux build complete: $(BINARY_LINUX)"
 
-# Windows GUI build
-.PHONY: windows
-windows: legacy-resource-cleanup $(RESOURCE_FILE) windows-deps
-	@echo "Building Windows GUI version v$(VERSION)..."
-	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o $(BINARY_WINDOWS)
-	@echo "Windows GUI build complete: $(BINARY_WINDOWS)"
+# The Windows application and the old preview filename share one frontend.
+.PHONY: windows win32
+windows: WINDOWS_OUT = $(BINARY_WINDOWS)
+win32: WINDOWS_OUT = nv-win32$(WINDOWS_SUFFIX).exe
+windows win32: $(WIN32_RESOURCE) windows-deps
+	@echo "Building Windows Direct2D version v$(VERSION)..."
+	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o $(WINDOWS_OUT) ./cmd/nvwin
+	@echo "Windows GUI build complete: $(WINDOWS_OUT)"
+
+.PHONY: windows-ebiten
+windows-ebiten: legacy-resource-cleanup $(RESOURCE_FILE) windows-deps
+	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS_GUI)" -o $(BINARY_WINDOWS_EBITEN) .
+
+# Go links resource files from each main package's own directory.
+$(WIN32_RESOURCE): icon/icon.ico cmd/nvwin/app.manifest
+	rsrc -arch $(WINDOWS_ARCH) -manifest cmd/nvwin/app.manifest -ico icon/icon.ico -o $@
 
 .PHONY: windows-arm64
 windows-arm64:
 	$(MAKE) windows WINDOWS_ARCH=arm64
 
-# Fetch and cross-build libdeflate + libwebp as static mingw-w64 libraries
+# Fetch and cross-build libdeflate, libwebp and libjxl for mingw-w64
 # for Windows builds (PNG fast path and WebP decode). Existing installations
 # are reused; x64 GCC and ARM64 Zig libraries have separate install prefixes.
 .PHONY: windows-deps
@@ -68,9 +80,9 @@ windows-deps:
 
 # Windows debug build (with console)
 .PHONY: debug
-debug: legacy-resource-cleanup $(RESOURCE_FILE) windows-deps
+debug: $(WIN32_RESOURCE) windows-deps
 	@echo "Building Windows debug version v$(VERSION)..."
-	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_WINDOWS_DEBUG)
+	$(WINDOWS_ENV) go build -tags $(BUILD_TAGS) -ldflags "$(LDFLAGS)" -o $(BINARY_WINDOWS_DEBUG) ./cmd/nvwin
 	@echo "Windows debug build complete: $(BINARY_WINDOWS_DEBUG)"
 
 # Remove the old, architecture-independent generated file before Go scans it.
@@ -94,14 +106,14 @@ $(RESOURCE_FILE): icon/icon.ico
 .PHONY: icon
 icon: legacy-resource-cleanup
 	@echo "Forcing icon regeneration..."
-	@rm -f $(RESOURCE_FILE)
-	@$(MAKE) $(RESOURCE_FILE)
+	@$(MAKE) -B $(WIN32_RESOURCE) $(RESOURCE_FILE)
 
 # Clean build artifacts
 .PHONY: clean
 clean:
 	@echo "Cleaning build artifacts..."
-	@rm -f $(BINARY_LINUX) nv.exe nv-debug.exe nv-arm64.exe nv-debug-arm64.exe
+	@rm -f $(BINARY_LINUX) nv.exe nv-debug.exe nv-arm64.exe nv-debug-arm64.exe nv-win32.exe nv-win32-arm64.exe
+	@rm -f nv-ebiten.exe nv-ebiten-arm64.exe
 	@echo "Clean complete"
 
 # Clean everything including generated files
@@ -109,6 +121,7 @@ clean:
 distclean: clean
 	@echo "Cleaning generated files..."
 	@rm -f nv.syso nv_windows_amd64.syso nv_windows_arm64.syso
+	@rm -f cmd/nvwin/nv_windows_amd64.syso cmd/nvwin/nv_windows_arm64.syso
 	@echo "Distclean complete"
 
 # Show build information
@@ -136,10 +149,21 @@ test:
 	@echo "Running tests..."
 	GOCACHE=/tmp/nv-go-build-cache CGO_ENABLED=1 go test -tags $(BUILD_TAGS) ./...
 
+# Running the EXEs requires interop with a matching Windows desktop.
+# The static checks also work for cross targets without a desktop.
+.PHONY: test-windows check-windows
+test-windows: $(WIN32_RESOURCE) windows-deps
+	$(WINDOWS_ENV) go test -count=1 -tags $(BUILD_TAGS) ./...
+
+WINDOWS_PACKAGES := ./... ./cmd/nvwin/testdata/scaling ./testdata/archivepages ./testdata/gpumem ./testdata/testbook ./testdata/testio ./testdata/viewperf ./testdata/winmem
+check-windows: $(WIN32_RESOURCE) windows-deps
+	$(WINDOWS_ENV) go vet -tags $(BUILD_TAGS) $(WINDOWS_PACKAGES)
+	$(WINDOWS_ENV) golangci-lint run --build-tags $(BUILD_TAGS) $(WINDOWS_PACKAGES)
+
 .PHONY: test-pure
 test-pure:
-	@echo "Running pure tests..."
-	GOCACHE=/tmp/nv-go-build-cache go test ./navlogic
+	@echo "Testing the shared packages without a display or CGO..."
+	GOCACHE=/tmp/nv-go-build-cache CGO_ENABLED=0 go test ./navlogic ./internal/...
 
 .PHONY: test-jxl-large
 test-jxl-large:
@@ -205,7 +229,9 @@ help:
 	@echo "  All application builds use CGO native PNG/JPEG/WebP decode."
 	@echo "  make           - Build Linux and Windows GUI versions"
 	@echo "  make linux     - Build Linux version (nv)"
-	@echo "  make windows   - Build Windows GUI version (nv.exe)"
+	@echo "  make windows   - Build Windows Direct2D version (nv.exe)"
+	@echo "  make win32     - Build the same viewer as nv-win32.exe"
+	@echo "  make windows-ebiten - Build the Ebitengine fallback (nv-ebiten.exe)"
 	@echo "  make windows-arm64 - Build Windows ARM64 GUI version with Zig (nv-arm64.exe)"
 	@echo "  make debug     - Build Windows console version (nv-debug.exe)"
 	@echo "  make debug WINDOWS_ARCH=arm64 - Build ARM64 console version (nv-debug-arm64.exe)"
@@ -216,9 +242,11 @@ help:
 	@echo "  make distclean - Clean everything including generated files"
 	@echo ""
 	@echo "  make deps      - Install build dependencies"
-	@echo "  make windows-deps - Fetch/build libdeflate+libwebp (WINDOWS_ARCH=amd64 or arm64)"
+	@echo "  make windows-deps - Build libdeflate, libwebp and libjxl (WINDOWS_ARCH=amd64 or arm64)"
 	@echo "  make test      - Run tests with native decode enabled"
-	@echo "  make test-pure - Run strict pure/headless-safe tests"
+	@echo "  make test-windows - Run Windows tests on a matching Windows desktop via WSL"
+	@echo "  make check-windows - Cross-check Windows with vet and lint (optional WINDOWS_ARCH=arm64)"
+	@echo "  make test-pure - Test all shared packages headlessly without CGO"
 	@echo "  make test-jxl-large - Full-decode the optional large JPEG XL fixture"
 	@echo "  make bench-decode - Benchmark registered Go image decoders"
 	@echo "  make bench-decode-native - Benchmark native and registered Go image decoders"

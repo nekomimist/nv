@@ -2,18 +2,19 @@
 
 ## Where to make changes
 
-- Keep the Ebiten application in the root package. Startup begins in `startup.go`.
-- Put book-mode and navigation rules in `navlogic/`. Adapt game state and apply the resulting display plan in `game_navigation.go`.
-- Put file and byte decoding in `internal/imgdecode/`. The image manager in `image.go` handles loading, caching, and Ebiten textures.
-- Change default keyboard and mouse bindings in `actionDefinitions` in `actions.go`. The same catalog supplies the Help panel.
-- The `SortStrategy` interface and its implementations live in `sort_strategy.go`.
+- The default Windows entry point is `cmd/nvwin/main_windows.go`. Keep Win32 events, native controls, DirectWrite and Direct2D resources under `cmd/nvwin/`.
+- Keep Linux and the Windows Ebitengine fallback in the root package. Startup begins in `startup.go`. The image manager in `image.go` owns Ebitengine textures.
+- Put book-mode and navigation rules in `navlogic/`. Use `internal/viewer/` for the event-driven session, loader, UI-independent actions and placement. The root adapter lives in `game_navigation.go`.
+- Put file enumeration, archive readers and sorting in `internal/collection/` and image codecs in `internal/imgdecode/`. The Ebitengine `SortStrategy` adapter lives in `sort_strategy.go`.
+- Change shared bindings and validation in `internal/actions/`, Win32 aliases and the controls list in `cmd/nvwin/actions_windows.go`, and Ebitengine dispatch in `actions.go`. Shared settings, persistence and editor bounds live in `internal/config/`.
 
-See the [architecture notes](docs/architecture.md) for subsystem details and the [README](README.md) for build requirements, controls, and configuration. Run `make help` to list targets.
+See the [README](README.md) for controls and configuration, [Build and test](docs/build.md) for dependencies and checks, and [Architecture](docs/architecture.md) for subsystem details. Run `make help` to list targets.
 
 ## Choosing checks
 
-- Use `make test`, `make vet`, and `make lint` for the application configuration. These targets enable CGO and `native_decode`. Untagged Go commands use the registered Go decoders.
-- `make test-pure` runs the headless navigation tests. All root-package tests need a display where Ebiten can initialize, including the logic-only `make test-root-pure` subset. `make test-gui` selects the GUI tests.
+- `make test-pure` tests all shared packages without CGO or a display. The IPC tests use local sockets. Untagged Go commands select the Go decoders.
+- `make test`, `make vet` and `make lint` check the host with CGO and `native_decode`. Root tests require a display for Ebitengine, including `make test-root-pure`. `make test-gui` selects GUI tests.
+- `make check-windows` runs Windows vet and lint from Linux or WSL. Repeat with `WINDOWS_ARCH=arm64`. `make test-windows` executes tests from WSL on a matching Windows desktop. Windows targets can fetch missing native dependencies.
 - `test_images/` holds local, gitignored fixtures. The full decode in `make test-jxl-large` requires `test_images/jpegxltest.jxl` and is skipped by the normal suite because of its memory cost.
 
 ## Repository conventions

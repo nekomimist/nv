@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Downloads and cross-builds libdeflate (MIT) and libwebp (BSD-3-Clause) as
-# static mingw-w64 libraries for the Windows native-decode build. Invoked by
-# the Makefile's windows-deps target. See internal/imgdecode/native_png_fastpath.go
-# and internal/imgdecode/native_webp.go for how the resulting
-# third_party/{mingw,zig-arm64}/{include,lib} artifacts are consumed via cgo, and
-# THIRD_PARTY_NOTICES.md for the licence terms this statically links in.
-#
-# Idempotent: exits immediately if both static libraries are already present
-# in the selected install prefix. Remove that prefix to force a rebuild.
+# Cross-build the Windows native image decoders. Skip each already
+# installed dependency independently, including on an upgrade from the
+# two-library build. See THIRD_PARTY_NOTICES.md for redistribution terms.
 
 LIBDEFLATE_VERSION="${LIBDEFLATE_VERSION:-1.24}"
 LIBWEBP_VERSION="${LIBWEBP_VERSION:-1.5.0}"
+LIBJXL_VERSION=0.13.0
 MINGW_TRIPLE="${MINGW_TRIPLE:-x86_64-w64-mingw32}"
 WINDOWS_ARCH="${WINDOWS_ARCH:-amd64}"
 WINDOWS_ZIG="${WINDOWS_ZIG:-zig}"
@@ -25,8 +20,20 @@ case "$WINDOWS_ARCH" in
     *) echo "Unsupported WINDOWS_ARCH '$WINDOWS_ARCH'; use amd64 or arm64." >&2; exit 1 ;;
 esac
 
-if [[ -f "$prefix/lib/libdeflate.a" && -f "$prefix/include/libdeflate.h" && \
-      -f "$prefix/lib/libwebpdecoder.a" && -f "$prefix/include/webp/decode.h" ]]; then
+has_deflate() {
+    [[ -f "$prefix/lib/libdeflate.a" && -f "$prefix/include/libdeflate.h" ]]
+}
+has_webp() {
+    [[ -f "$prefix/lib/libwebpdecoder.a" && -f "$prefix/include/webp/decode.h" ]]
+}
+has_jxl() {
+    [[ -f "$prefix/lib/libjxl_dec.a" && -f "$prefix/lib/libjxl_threads.a" &&
+       -f "$prefix/lib/libhwy.a" && -f "$prefix/include/jxl/decode.h" &&
+       -f "$prefix/include/jxl/resizable_parallel_runner.h" &&
+       -f "$prefix/include/jxl/version.h" &&
+       "$(cat "$prefix/lib/nv-libjxl-version" 2>/dev/null)" == "$LIBJXL_VERSION" ]]
+}
+if has_deflate && has_webp && has_jxl; then
     echo "Windows $WINDOWS_ARCH dependencies already installed in $prefix, skipping (remove that directory to force a rebuild)."
     exit 0
 fi
@@ -61,17 +68,16 @@ fi
 mkdir -p "$prefix"
 jobs="$(nproc 2>/dev/null || echo 4)"
 
-# fetch_and_extract downloads url into src_dir and extracts it, unless dir
-# already exists (e.g. from a previous partial run).
 fetch_and_extract() {
-    local label="$1" url="$2" dir="$3"
-    if [[ -d "$dir" ]]; then
-        return
-    fi
+    local label="$1" url="$2" dir="$3" sha256="${4:-}"
     echo "Fetching $label..."
     local tarball="$src_dir/$(basename "$dir").tar.gz"
-    curl -fsSL -o "$tarball" "$url"
-    tar -xzf "$tarball" -C "$src_dir"
+    curl -fsSL --proto '=https' --retry 2 -o "$tarball" "$url"
+    if [[ -n "$sha256" ]]; then
+        printf '%s  %s\n' "$sha256" "$tarball" | sha256sum --check -
+    fi
+    mkdir -p "$dir"
+    tar -xzf "$tarball" --strip-components=1 --no-same-owner -C "$dir"
 }
 
 cmake_common=(
@@ -94,6 +100,7 @@ EOF
     cmake_common+=(
         -DCMAKE_SYSTEM_PROCESSOR=ARM64
         "-DCMAKE_C_COMPILER=$WINDOWS_ZIG;cc;-target;aarch64-windows-gnu"
+        "-DCMAKE_CXX_COMPILER=$WINDOWS_ZIG;c++;-target;aarch64-windows-gnu"
         -DCMAKE_AR="$src_dir/ar"
         -DCMAKE_RANLIB="$src_dir/ranlib"
     )
@@ -101,6 +108,7 @@ else
     cmake_common+=(
         -DCMAKE_SYSTEM_PROCESSOR=AMD64
         -DCMAKE_C_COMPILER="${MINGW_TRIPLE}-gcc"
+        -DCMAKE_CXX_COMPILER="${MINGW_TRIPLE}-g++"
         -DCMAKE_RC_COMPILER="${MINGW_TRIPLE}-windres"
     )
 fi
@@ -110,28 +118,69 @@ fi
 # installs libdeflate.dll.a, mingw's linker prefers that import library over
 # the static one, and the resulting exe fails at startup looking for
 # libdeflate.dll.
-libdeflate_dir="$src_dir/libdeflate-$LIBDEFLATE_VERSION"
-fetch_and_extract "libdeflate v$LIBDEFLATE_VERSION" \
-    "https://github.com/ebiggers/libdeflate/archive/refs/tags/v${LIBDEFLATE_VERSION}.tar.gz" \
-    "$libdeflate_dir"
-echo "Building libdeflate v$LIBDEFLATE_VERSION..."
-cmake -B "$libdeflate_dir/build-mingw" -S "$libdeflate_dir" "${cmake_common[@]}" \
-    -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_BUILD_STATIC_LIB=ON \
-    -DLIBDEFLATE_BUILD_GZIP=OFF -DLIBDEFLATE_BUILD_TESTS=OFF
-cmake --build "$libdeflate_dir/build-mingw" --target install -j"$jobs"
+if ! has_deflate; then
+    libdeflate_dir="$src_dir/libdeflate-$LIBDEFLATE_VERSION"
+    fetch_and_extract "libdeflate v$LIBDEFLATE_VERSION" \
+        "https://github.com/ebiggers/libdeflate/archive/refs/tags/v${LIBDEFLATE_VERSION}.tar.gz" \
+        "$libdeflate_dir"
+    echo "Building libdeflate v$LIBDEFLATE_VERSION..."
+    cmake -B "$libdeflate_dir/build-mingw" -S "$libdeflate_dir" "${cmake_common[@]}" \
+        -DLIBDEFLATE_BUILD_SHARED_LIB=OFF -DLIBDEFLATE_BUILD_STATIC_LIB=ON \
+        -DLIBDEFLATE_BUILD_GZIP=OFF -DLIBDEFLATE_BUILD_TESTS=OFF
+    cmake --build "$libdeflate_dir/build-mingw" --target install -j"$jobs"
+fi
 
 # libwebp: NV links only libwebpdecoder (decode-only), which avoids pulling
 # the encoder-only libsharpyuv into the executable.
-libwebp_dir="$src_dir/libwebp-$LIBWEBP_VERSION"
-fetch_and_extract "libwebp v$LIBWEBP_VERSION" \
-    "https://github.com/webmproject/libwebp/archive/refs/tags/v${LIBWEBP_VERSION}.tar.gz" \
-    "$libwebp_dir"
-echo "Building libwebp v$LIBWEBP_VERSION..."
-cmake -B "$libwebp_dir/build-mingw" -S "$libwebp_dir" "${cmake_common[@]}" \
-    -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
-    -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
-    -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF \
-    -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_FUZZTEST=OFF
-cmake --build "$libwebp_dir/build-mingw" --target install -j"$jobs"
+if ! has_webp; then
+    libwebp_dir="$src_dir/libwebp-$LIBWEBP_VERSION"
+    fetch_and_extract "libwebp v$LIBWEBP_VERSION" \
+        "https://github.com/webmproject/libwebp/archive/refs/tags/v${LIBWEBP_VERSION}.tar.gz" \
+        "$libwebp_dir"
+    echo "Building libwebp v$LIBWEBP_VERSION..."
+    cmake -B "$libwebp_dir/build-mingw" -S "$libwebp_dir" "${cmake_common[@]}" \
+        -DWEBP_BUILD_ANIM_UTILS=OFF -DWEBP_BUILD_CWEBP=OFF -DWEBP_BUILD_DWEBP=OFF \
+        -DWEBP_BUILD_GIF2WEBP=OFF -DWEBP_BUILD_IMG2WEBP=OFF -DWEBP_BUILD_VWEBP=OFF \
+        -DWEBP_BUILD_WEBPINFO=OFF -DWEBP_BUILD_WEBPMUX=OFF -DWEBP_BUILD_EXTRAS=OFF \
+        -DWEBP_BUILD_LIBWEBPMUX=OFF -DWEBP_BUILD_FUZZTEST=OFF
+    cmake --build "$libwebp_dir/build-mingw" --target install -j"$jobs"
+fi
+
+if ! has_jxl; then
+    # Keep hashes and revisions in sync with this release's deps.sh.
+    # CMake configures Brotli and skcms, but the decoder without box
+    # extraction or JPEG reconstruction only needs Highway at link time.
+    jxl_dir="$src_dir/libjxl-$LIBJXL_VERSION"
+    fetch_and_extract "libjxl v$LIBJXL_VERSION" \
+        "https://codeload.github.com/libjxl/libjxl/tar.gz/refs/tags/v${LIBJXL_VERSION}" \
+        "$jxl_dir" 24d18c9af2d1f5a17730b3f8d3f70a5c16e5ac303f5d9d5fe9dc00cf7ca82af2
+    fetch_and_extract Highway \
+        "https://codeload.github.com/google/highway/tar.gz/457c891775a7397bdb0376bb1031e6e027af1c48" \
+        "$jxl_dir/third_party/highway" 5124b0501c98d9930dbb065bfa1a5bbbd59ce0f12facb7e1e33aaef01a5f1f1a
+    fetch_and_extract Brotli \
+        "https://codeload.github.com/google/brotli/tar.gz/db24a98aed38a16de78cc05ca15cdd8dc2a0d92d" \
+        "$jxl_dir/third_party/brotli" 113b9685dfc14dd2f3360d077283266eec2fbdfb0fe3e5600f11be151da0d68e
+    fetch_and_extract skcms \
+        "https://codeload.github.com/google/skcms/tar.gz/96d9171c94b937a1b5f0293de7309ac16311b722" \
+        "$jxl_dir/third_party/skcms" 9bb4b5bba0b7c04f6c2bce9ff713d61e23c9a20c4945161ae16290498ad74627
+
+    build="$jxl_dir/build-mingw"
+    cmake -B "$build" -S "$jxl_dir" "${cmake_common[@]}" \
+        -DBUILD_TESTING=OFF -DJPEGXL_ENABLE_TOOLS=OFF -DJPEGXL_ENABLE_FUZZERS=OFF \
+        -DJPEGXL_ENABLE_EXAMPLES=OFF -DJPEGXL_ENABLE_BENCHMARK=OFF -DJPEGXL_ENABLE_JNI=OFF \
+        -DJPEGXL_ENABLE_OPENEXR=OFF -DJPEGXL_ENABLE_SJPEG=OFF -DJPEGXL_ENABLE_SKCMS=ON \
+        -DJPEGXL_ENABLE_DOXYGEN=OFF -DJPEGXL_ENABLE_MANPAGES=OFF -DJPEGXL_ENABLE_HWY_AVX3_DL=OFF \
+        -DJPEGXL_ENABLE_TRANSCODE_JPEG=OFF -DJPEGXL_ENABLE_BOXES=OFF \
+        -DCMAKE_DISABLE_FIND_PACKAGE_PNG=ON -DCMAKE_DISABLE_FIND_PACKAGE_JPEG=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_GIF=ON
+    # SIMD translation units are large. Keep parallel builds bounded.
+    cmake --build "$build" --target jxl_dec jxl_threads hwy -j"$((jobs < 8 ? jobs : 8))"
+    # Upstream 'install' also builds the encoder and omits jxl_dec.
+    install -d "$prefix/include/jxl" "$prefix/lib"
+    install -m 644 "$build/lib/include/jxl/"*.h "$prefix/include/jxl/"
+    install -m 644 "$build/lib/libjxl_dec.a" "$build/lib/libjxl_threads.a" \
+        "$build/third_party/highway/libhwy.a" "$prefix/lib/"
+    printf '%s\n' "$LIBJXL_VERSION" > "$prefix/lib/nv-libjxl-version"
+fi
 
 echo "Windows $WINDOWS_ARCH dependencies installed into $prefix"

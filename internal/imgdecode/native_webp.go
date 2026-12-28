@@ -94,7 +94,7 @@ import (
 // uses libwebp instead of WIC for WebP; WIC's WebP support depends on an
 // optionally-installed codec and its scaling behavior is unverified, see
 // wicdecode_windows.cc).
-func decodeNativeWebP(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeNativeWebP(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	var srcWidth, srcHeight C.int
 	status := C.nv_webp_query(
 		(*C.uchar)(unsafe.Pointer(&data[0])), C.size_t(len(data)),
@@ -103,8 +103,14 @@ func decodeNativeWebP(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, fmt.Errorf("libwebp status %d", int(status))
 	}
 
+	if !accept.accepts(int(srcWidth), int(srcHeight)) {
+		return sourceOnly(int(srcWidth), int(srcHeight))
+	}
 	outWidth, outHeight := ContainTarget(int(srcWidth), int(srcHeight), hint)
 
+	if err := hint.checkRGBA(outWidth, outHeight); err != nil {
+		return nil, Info{}, err
+	}
 	buf, stride, err := newRGBABuffer(outWidth, outHeight)
 	if err != nil {
 		return nil, Info{}, err

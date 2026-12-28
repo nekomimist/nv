@@ -312,37 +312,16 @@ import (
 	"fmt"
 	"image"
 	"runtime"
-	"strings"
 	"unsafe"
 )
-
-func decodeNative(data []byte, origin string, hint Hint) (image.Image, Info, error) {
-	if len(data) == 0 {
-		return nil, Info{}, errNativeUnavailable
-	}
-
-	switch lowerOrigin := strings.ToLower(origin); {
-	case isPNGData(data) || strings.HasSuffix(lowerOrigin, ".png"):
-		// PNG has no DCT-style scaled decode in libpng or the libdeflate
-		// fast path, so the hint is ignored here and Info always reports
-		// Reduced == false.
-		return decodeNativePNG(data)
-	case isJPEGData(data) || strings.HasSuffix(lowerOrigin, ".jpg") || strings.HasSuffix(lowerOrigin, ".jpeg"):
-		return decodeNativeJPEG(data, hint)
-	case isWebPData(data) || strings.HasSuffix(lowerOrigin, ".webp"):
-		return decodeNativeWebP(data, hint)
-	default:
-		return nil, Info{}, errNativeUnavailable
-	}
-}
 
 func nativeEnabled() bool {
 	return true
 }
 
-func decodeNativePNG(data []byte) (image.Image, Info, error) {
+func decodeNativePNG(data []byte, hint Hint) (image.Image, Info, error) {
 	// Try the libdeflate fast path first (native_png_fastpath.go): it
-	// covers the common PNG shapes (see parsePNGFastPath) and is
+	// covers the common PNG shapes (see parsePNGFastPathInto) and is
 	// substantially faster than libpng, whose decode time is dominated by
 	// zlib inflate rather than libpng's own unfilter/expand work. Any
 	// ineligibility or failure along this path falls through silently to
@@ -350,7 +329,7 @@ func decodeNativePNG(data []byte) (image.Image, Info, error) {
 	// correctness safety net for everything else (16-bit, palette,
 	// interlaced, tRNS-bearing, or simply malformed PNGs) -- a bug in the
 	// fast path must never surface as a broken image, only as lost speed.
-	if img, info, ok := decodeNativePNGFastPath(data); ok {
+	if img, info, ok := decodeNativePNGFastPath(data, hint); ok {
 		return img, info, nil
 	}
 	return decodeNativePNGLibpng(data)
@@ -392,7 +371,7 @@ func decodeNativePNGLibpng(data []byte) (image.Image, Info, error) {
 	return img, info, nil
 }
 
-func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
+func decodeNativeJPEG(data []byte, hint Hint, accept SourceFilter) (image.Image, Info, error) {
 	var srcWidth, srcHeight C.int
 	status := C.nv_jpeg_header(
 		(*C.uchar)(unsafe.Pointer(&data[0])), C.size_t(len(data)),
@@ -401,11 +380,17 @@ func decodeNativeJPEG(data []byte, hint Hint) (image.Image, Info, error) {
 		return nil, Info{}, fmt.Errorf("turbojpeg status %d", int(status))
 	}
 
+	if !accept.accepts(int(srcWidth), int(srcHeight)) {
+		return sourceOnly(int(srcWidth), int(srcHeight))
+	}
 	targetW, targetH := ContainTarget(int(srcWidth), int(srcHeight), hint)
 
 	var outWidth, outHeight C.int
 	C.nv_jpeg_pick_scale(srcWidth, srcHeight, C.int(targetW), C.int(targetH), &outWidth, &outHeight)
 
+	if err := hint.checkRGBA(int(outWidth), int(outHeight)); err != nil {
+		return nil, Info{}, err
+	}
 	buf, stride, err := newRGBABuffer(int(outWidth), int(outHeight))
 	if err != nil {
 		return nil, Info{}, err

@@ -1,18 +1,17 @@
 # Third-Party Notices
 
-Every build includes the pure-Go JPEG XL implementation listed first. The
-Windows builds (`make windows` / `make windows-arm64` / `make debug`, the
-`native_decode` build tag on `GOOS=windows`) additionally statically link
-the two C image libraries below, plus the architecture-specific compiler
-runtimes and MinGW-w64 runtime noted at the end. The Linux
+Windows builds with CGO and `native_decode` (including `make win32`) statically
+link libjxl, Highway, libdeflate and libwebp, plus the architecture-specific
+compiler runtimes and MinGW-w64 runtime noted at the end. The Linux
 build (`make linux`) links libpng, libjpeg-turbo, libwebp, and libdeflate as
 *shared* libraries.
 
-## github.com/gen2brain/jxl
+## JPEG XL
 
-Included in every build for JPEG XL decoding.
-
-Version: v0.2.0
+Windows native builds include the decoder and thread runner from libjxl
+v0.13.0. Linux builds with the `native_decode,libjxl` tags use the system
+libjxl and libjxl_threads libraries. Other builds use github.com/gen2brain/jxl
+v0.2.2. Both distributions include the following license and patent grant.
 
 License: BSD-3-Clause
 
@@ -72,7 +71,44 @@ rights granted to you under this License for this implementation of JPEG XL
 shall terminate as of the date such litigation is filed.
 ```
 
-Source: https://github.com/gen2brain/jxl (v0.2.0 `LICENSE` and `PATENTS`)
+Sources are [libjxl v0.13.0](https://github.com/libjxl/libjxl/tree/v0.13.0)
+and [gen2brain/jxl v0.2.2](https://github.com/gen2brain/jxl/tree/v0.2.2)
+(`LICENSE` and `PATENTS`).
+
+## Highway
+
+Windows native builds include Highway v1.2.0 for libjxl's SIMD dispatch.
+The source distribution offers the
+[BSD-3-Clause license](https://github.com/google/highway/blob/457c891775a7397bdb0376bb1031e6e027af1c48/LICENSE-BSD3).
+
+```
+Copyright (c) The Highway Project Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+1.  Redistributions of source code must retain the above copyright notice, this
+    list of conditions and the following disclaimer.
+
+2.  Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+
+3.  Neither the name of the copyright holder nor the names of its
+    contributors may be used to endorse or promote products derived from
+    this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## libdeflate
 

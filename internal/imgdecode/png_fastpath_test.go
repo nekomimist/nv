@@ -3,8 +3,13 @@ package imgdecode
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"testing"
 )
+
+func parsePNGFastPath(data []byte) (pngFastPathInfo, bool) {
+	return parsePNGFastPathInto(data, func(n int) []byte { return make([]byte, n) })
+}
 
 // pngChunkSpec is one chunk to splice into a hand-built PNG byte stream for
 // testing parsePNGFastPath's eligibility rules directly, without going
@@ -16,11 +21,7 @@ type pngChunkSpec struct {
 }
 
 // buildTestPNG assembles a minimal PNG byte stream: signature, an IHDR
-// built from the given fields, then extraChunks in order, each chunk
-// written with a 4-byte zero CRC -- parsePNGFastPath never validates CRCs
-// (a corrupted chunk that passes eligibility simply fails libdeflate's own
-// decompression later, which is still a safe fallback), so tests don't need
-// to compute real ones.
+// built from the given fields, then extraChunks with valid chunk CRCs.
 func buildTestPNG(width, height uint32, bitDepth, colorType, interlace byte, extraChunks []pngChunkSpec) []byte {
 	var buf bytes.Buffer
 	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
@@ -48,7 +49,9 @@ func writeTestPNGChunk(buf *bytes.Buffer, typ string, data []byte) {
 	buf.Write(lenBuf[:])
 	buf.WriteString(typ)
 	buf.Write(data)
-	buf.Write([]byte{0, 0, 0, 0}) // CRC, unchecked by parsePNGFastPath
+	checksum := crc32.ChecksumIEEE(buf.Bytes()[buf.Len()-4-len(data):])
+	binary.BigEndian.PutUint32(lenBuf[:], checksum)
+	buf.Write(lenBuf[:])
 }
 
 func fakeIDAT(n int) []byte {
@@ -57,6 +60,34 @@ func fakeIDAT(n int) []byte {
 		data[i] = byte(i)
 	}
 	return data
+}
+
+func TestFitsPairedPNGRows(t *testing.T) {
+	rgb := buildTestPNG(2048, 2048, 8, 2, 0, nil)
+	rgba := buildTestPNG(2048, 2048, 8, 6, 0, nil)
+	half := buildTestPNG(4095, 4096, 8, 0, 0, nil)
+	badCRC := bytes.Clone(rgb)
+	badCRC[29] ^= 1
+	for _, tc := range []struct {
+		name string
+		a, b []byte
+		fits bool
+	}{
+		{"rgb and alpha", rgb, rgba, true},
+		{"other codec", rgba, []byte{0xff, 0xd8}, true},
+		{"exact limit", half, half, true},
+		{"filter bytes over limit", rgba, rgba, false},
+		{"large dimensions", buildTestPNG(1<<31-1, 1<<31-1, 8, 6, 0, nil), half, false},
+		{"unsupported depth", half, buildTestPNG(10, 10, 16, 6, 0, nil), false},
+		{"truncated", rgb[:20], rgb, false},
+		{"invalid CRC", rgb, badCRC, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if FitsPairedPNGRows(tc.a, tc.b) != tc.fits || FitsPairedPNGRows(tc.b, tc.a) != tc.fits {
+				t.Fatalf("wanted fit=%v in either order", tc.fits)
+			}
+		})
+	}
 }
 
 // TestParsePNGFastPathEligibleColorTypes covers every color type the fast
@@ -145,6 +176,14 @@ func TestParsePNGFastPathRejectsIneligible(t *testing.T) {
 			name: "no IDAT",
 			build: func() []byte {
 				return buildTestPNG(4, 3, 8, 6, 0, nil)
+			},
+		},
+		{
+			name: "corrupted header dimensions",
+			build: func() []byte {
+				data := buildTestPNG(4, 3, 8, 6, 0, []pngChunkSpec{{"IDAT", fakeIDAT(16)}})
+				data[16] ^= 0x10
+				return data
 			},
 		},
 		{
@@ -243,5 +282,25 @@ func TestParsePNGFastPathEmptyIDATRejected(t *testing.T) {
 	})
 	if _, ok := parsePNGFastPath(data); ok {
 		t.Fatalf("parsePNGFastPath: ok = true, want false for an empty IDAT payload")
+	}
+}
+
+func TestParsePNGFastPathManyIDATs(t *testing.T) {
+	var chunks []pngChunkSpec
+	var want []byte
+	for i := range 1024 {
+		part := []byte{byte(i)}
+		chunks = append(chunks, pngChunkSpec{"IDAT", part}, pngChunkSpec{"IDAT", nil})
+		want = append(want, part...)
+	}
+	data := buildTestPNG(4, 3, 8, 6, 0, chunks)
+	allocs := testing.AllocsPerRun(10, func() {
+		info, ok := parsePNGFastPath(data)
+		if !ok || !bytes.Equal(info.idat, want) {
+			t.Fatal("wrong IDAT concatenation")
+		}
+	})
+	if allocs > 1 {
+		t.Errorf("got %.0f allocations, want only the joined IDAT", allocs)
 	}
 }

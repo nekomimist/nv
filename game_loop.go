@@ -20,10 +20,6 @@ func (g *Game) Update() error {
 		g.wasInputHandled = g.inputHandler.HandleInput()
 	}
 
-	if g.uiController != nil {
-		g.uiController.Update()
-	}
-
 	if g.overlayMessage != "" && time.Since(g.overlayMessageTime) >= overlayMessageDuration {
 		g.overlayMessage = ""
 		g.overlayMessageTime = time.Time{}
@@ -40,20 +36,23 @@ func (g *Game) Update() error {
 		return ebiten.Termination
 	}
 
+	g.updateUI()
 	return nil
 }
 
-func (g *Game) Draw(screen *ebiten.Image) {
-	if g.needsInitialZoomUpdate {
-		g.updateZoomLevelForFitMode()
-		g.needsInitialZoomUpdate = false
-		if g.needsInitialPanAlign {
-			g.alignPanForCurrentFitModeIfConfigured()
-			g.clampPanToLimits()
-			g.needsInitialPanAlign = false
+// Most sessions only need the image renderer and its lightweight overlays.
+// Check after the async refresh so a failed decode gets its card immediately.
+func (g *Game) updateUI() {
+	if g.uiController == nil {
+		if !g.needsWidgets() {
+			return
 		}
+		g.uiController = NewUIController(g)
 	}
+	g.uiController.Update()
+}
 
+func (g *Game) Draw(screen *ebiten.Image) {
 	w, h := screen.Bounds().Dx(), screen.Bounds().Dy()
 	currentSnapshot := NewRenderStateSnapshot(g, w, h)
 	redrawReason := ""
@@ -83,6 +82,9 @@ func (g *Game) Draw(screen *ebiten.Image) {
 	} else {
 		g.renderer.Draw(screen)
 	}
+	if !g.showSettings {
+		g.recordPresentation()
+	}
 	g.renderer.lastSnapshot = currentSnapshot
 	g.renderer.hasSnapshot = true
 	if debugMode {
@@ -96,25 +98,27 @@ func (g *Game) Draw(screen *ebiten.Image) {
 }
 
 func (g *Game) Layout(outsideWidth, outsideHeight int) (int, int) {
-	if g.currentLogicalW != outsideWidth || g.currentLogicalH != outsideHeight {
+	return g.layoutWithScale(outsideWidth, outsideHeight, ebiten.Monitor().DeviceScaleFactor())
+}
+
+func (g *Game) layoutWithScale(outsideWidth, outsideHeight int, scale float64) (int, int) {
+	size := devicePixels(outsideWidth, outsideHeight, scale)
+	if g.currentLogicalW != outsideWidth || g.currentLogicalH != outsideHeight || g.currentViewport != size {
 		g.currentLogicalW = outsideWidth
 		g.currentLogicalH = outsideHeight
-		g.forceRedrawFrames = 1
-		g.checkDecodeBudget()
+		g.currentViewport = size
+		g.forceRedrawFrames = max(1, g.forceRedrawFrames)
+		g.refreshViewport()
 		debugKV("viewport", "layout_changed",
 			"logical_width", outsideWidth,
 			"logical_height", outsideHeight,
-			"device_scale", ebiten.Monitor().DeviceScaleFactor(),
+			"device_scale", scale,
 		)
 	}
 
-	if g.savedWinW != outsideWidth || g.savedWinH != outsideHeight {
-		if !g.fullscreen {
-			g.savedWinW = outsideWidth
-			g.savedWinH = outsideHeight
-		}
+	if !g.fullscreen {
+		g.savedWinW = outsideWidth
+		g.savedWinH = outsideHeight
 	}
-
-	scale := ebiten.Monitor().DeviceScaleFactor()
-	return int(float64(outsideWidth) * scale), int(float64(outsideHeight) * scale)
+	return size.X, size.Y
 }

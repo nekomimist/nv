@@ -15,6 +15,23 @@ func lookupFromSlice(metrics []PageMetrics) MetricsLookup {
 	}
 }
 
+func TestLearnSpread(t *testing.T) {
+	got := LearnSpread(nil, PageMetrics{}, PageMetrics{0, 10}, PageMetrics{20, -5})
+	if len(got) != 0 {
+		t.Fatal("learned missing or invalid dimensions")
+	}
+	got = LearnSpread(got, PageMetrics{100, 100}, PageMetrics{102, 100}, PageMetrics{105, 100})
+	if len(got) != 2 || got[0] != 1 || got[1] != 1.05 {
+		t.Fatalf("duplicate handling: %v", got)
+	}
+	if ShouldUseBookMode(PageMetrics{94, 100}, PageMetrics{116, 100}, 1.5, got) {
+		t.Fatal("did not recognize two previously joined pages")
+	}
+	if !ShouldUseBookMode(PageMetrics{100, 100}, PageMetrics{118, 100}, 1.5, got) {
+		t.Fatal("one matching page suppressed a possible pair")
+	}
+}
+
 type testPageKind int
 
 const (
@@ -178,6 +195,36 @@ func TestPairIndices(t *testing.T) {
 				t.Fatalf("PairIndices() = (%d, %d), want (%d, %d)", gotLeft, gotRight, tt.wantLeft, tt.wantRight)
 			}
 		})
+	}
+}
+
+func TestCanPairPage(t *testing.T) {
+	for _, tc := range []struct {
+		page PageMetrics
+		want bool
+	}{
+		{PageMetrics{}, false},
+		{PageMetrics{0, 4}, false},
+		{PageMetrics{39, 100}, false},
+		{PageMetrics{40, 100}, true},
+		{PageMetrics{250, 100}, true},
+		{PageMetrics{251, 100}, false},
+	} {
+		if CanPairPage(tc.page) != tc.want || ShouldUseBookMode(tc.page, tc.page, 1.5, nil) != tc.want {
+			t.Errorf("inconsistent eligibility for %+v, want %t", tc.page, tc.want)
+		}
+	}
+	for _, rtl := range []bool{false, true} {
+		s := State{PageCount: 2, BookMode: true, RightToLeft: rtl, AspectRatioThreshold: 1.5}
+		p := PlanDisplay(s, func(index int) PageMetrics {
+			if index != 0 {
+				t.Fatal("looked up a neighbor for a page that must stand alone")
+			}
+			return PageMetrics{1, 5}
+		})
+		if p.ActualImages != 1 || p.LeftIndex != 0 || p.RightIndex != -1 {
+			t.Fatalf("unexpected plan %+v", p)
+		}
 	}
 }
 
@@ -370,10 +417,11 @@ func TestNavigateNextAndPrevious(t *testing.T) {
 	}
 
 	state, boundary = NavigatePrevious(State{
-		Index:          4,
-		PageCount:      len(metrics),
-		BookMode:       false,
-		TempSingleMode: true,
+		Index:                4,
+		PageCount:            len(metrics),
+		BookMode:             false,
+		TempSingleMode:       true,
+		AspectRatioThreshold: 1.5,
 	}, lookup, false)
 	if boundary != BoundaryNone || state.Index != 2 || !state.BookMode || state.TempSingleMode {
 		t.Fatalf("expected temp-single previous to restore book spread, got boundary=%v state=%+v", boundary, state)
@@ -727,9 +775,9 @@ func TestNavigationTraversalCoversEachPageExactlyOncePerDirection(t *testing.T) 
 			}
 
 			const (
-				randomSeed  int64 = 20260418
-				randomCases       = 1000
-				maxPages          = 40
+				randomSeed  = 20260418
+				randomCases = 1000
+				maxPages    = 40
 			)
 			rng := rand.New(rand.NewSource(randomSeed))
 
@@ -747,6 +795,31 @@ func TestNavigationTraversalCoversEachPageExactlyOncePerDirection(t *testing.T) 
 					lastState := verifyForwardCoverage(t, kinds, rightToLeft)
 					verifyBackwardCoverage(t, kinds, lastState)
 				})
+			}
+		})
+	}
+}
+
+func TestNavigateNextFrom(t *testing.T) {
+	state := State{Index: 2, PageCount: 6, BookMode: true}
+	for _, tc := range []struct {
+		name   string
+		pair   DisplayPlan
+		single bool
+		want   int
+	}{
+		{"before first draw", DisplayPlan{}, false, 3},
+		{"single", DisplayPlan{LeftIndex: 2, RightIndex: -1, ActualImages: 1}, false, 3},
+		{"pair", DisplayPlan{LeftIndex: 2, RightIndex: 3, ActualImages: 2}, false, 4},
+		{"RTL pair", DisplayPlan{LeftIndex: 3, RightIndex: 2, ActualImages: 2}, false, 4},
+		{"forced single step", DisplayPlan{LeftIndex: 3, RightIndex: 2, ActualImages: 2}, true, 3},
+		{"stale pair", DisplayPlan{LeftIndex: 0, RightIndex: 1, ActualImages: 2}, false, 3},
+		{"wrong neighbor", DisplayPlan{LeftIndex: 2, RightIndex: 4, ActualImages: 2}, false, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, boundary := NavigateNextFrom(state, tc.pair, tc.single)
+			if got.Index != tc.want || boundary != BoundaryNone {
+				t.Fatalf("got %v %d", got, boundary)
 			}
 		})
 	}

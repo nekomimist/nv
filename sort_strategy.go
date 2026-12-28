@@ -1,9 +1,7 @@
 package main
 
 import (
-	"sort"
-
-	"github.com/maruel/natural"
+	"nv/internal/collection"
 )
 
 // SortStrategy defines the interface for different sorting strategies
@@ -17,7 +15,7 @@ type SortStrategy interface {
 	ID() int
 }
 
-// NaturalSortStrategy implements natural sorting using maruel/natural
+// NaturalSortStrategy keeps numbered pages in reading order.
 type NaturalSortStrategy struct{}
 
 func (s *NaturalSortStrategy) Sort(images []ImagePath) []ImagePath {
@@ -27,9 +25,7 @@ func (s *NaturalSortStrategy) Sort(images []ImagePath) []ImagePath {
 }
 
 func (s *NaturalSortStrategy) SortInPlace(images []ImagePath) {
-	sort.Slice(images, func(i, j int) bool {
-		return natural.Less(images[i].Path, images[j].Path)
-	})
+	collection.NaturalOrder(images)
 }
 
 func (s *NaturalSortStrategy) Name() string {
@@ -50,9 +46,7 @@ func (s *SimpleSortStrategy) Sort(images []ImagePath) []ImagePath {
 }
 
 func (s *SimpleSortStrategy) SortInPlace(images []ImagePath) {
-	sort.Slice(images, func(i, j int) bool {
-		return images[i].Path < images[j].Path
-	})
+	collection.Simple.Sort(images)
 }
 
 func (s *SimpleSortStrategy) Name() string {

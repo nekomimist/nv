@@ -6,7 +6,7 @@ import (
 	"image"
 )
 
-func decodeNative(_ []byte, _ string, _ Hint) (image.Image, Info, error) {
+func decodeNative(_ []byte, _ Hint, _ SourceFilter) (image.Image, Info, error) {
 	return nil, Info{}, errNativeUnavailable
 }
 

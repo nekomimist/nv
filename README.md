@@ -1,233 +1,168 @@
-# NV - Image Viewer
+# NV
 
-A simple image viewer built with Go and Ebiten, featuring seamless archive support and intelligent book mode for manga reading.
+NV is an image viewer for Windows and Linux. Open a photo to browse its
+neighbors, or read a folder or archive as a book with facing pages.
 
-## Features
+- **Images** — JPEG, JPEG XL, PNG, WebP, BMP and GIF
+- **Archives** — ZIP, RAR and 7z, read directly without extracting them first
 
-- Multiple Format Support: PNG, JPEG, JPEG XL, WebP, BMP, GIF
-- Archive Integration: Direct ZIP, RAR, and 7Z file viewing
-- Book Mode: Side-by-side image display with configurable reading direction
-- Manual Zoom & Pan: Zoom in/out with mouse wheel or keyboard, pan with mouse drag or arrow keys
-- Fullscreen Support: Toggle between windowed and fullscreen modes
-- Page Jump: Direct navigation to specific pages
-- Mouse Support: Full mouse navigation with configurable bindings and drag-to-pan
-- Customizable Controls: Configure keyboard shortcuts and mouse bindings via JSON settings
+| Platform | Run | Build from Linux or WSL |
+|---|---|---|
+| Windows x64 | `nv.exe` | `make windows` |
+| Windows ARM64 | `nv-arm64.exe` | `make windows-arm64` |
+| Linux | `./nv .` | `make linux` |
 
-## Usage
+Windows uses Win32 and Direct2D. Both Windows executables include the JPEG XL
+decoder. See [Build and test](docs/build.md) for the toolchains and dependencies.
 
-```bash
-# View images in current directory
-./nv .
+## Open images on Windows
 
-# View specific images
-./nv image1.png image2.jpg
+Drop files or folders onto the executable or the open window. Press **Space**
+to go forward, **Backspace** to go back and **F1** to see your shortcuts.
 
-# View images from archive
-./nv manga.zip photos.rar collection.7z
+| What you open | What you can browse |
+|---|---|
+| One image | Images in the same folder, starting at the selected file |
+| A folder | Images and supported archives in that folder and its subfolders |
+| An archive | Images inside the archive |
+| Several paths | Each input in the order supplied, sorted separately |
 
-# View images from multiple sources
-./nv ./photos/ manga.zip single_image.png
+PowerShell accepts the same inputs. Put options before the first path.
 
-# Enable debug logging and also append logs to a file
-./nv -d -log-file /tmp/nv-debug.log ./photos/
+```powershell
+.\nv.exe .\photos\cover.jpg
+.\nv.exe .\chapter-1.zip .\chapter-2.7z
+.\nv.exe -single-instance=false .\reference.png
 ```
 
-### Command-Line Options
-
-- `-c <path>`: Load and save config using the specified JSON file
-- `-d`: Enable debug logging
-- `-log-file <path>`: Append logs to the given file as well as the console
-- `--version`: Print version information and exit
+By default, opening another file reuses the window for that settings file.
+Running NV without a path restores the existing window or opens an empty
+one ready for a drop. Use `-single-instance=false` for a second window.
+An existing window keeps its original launch options.
 
 ## Controls
 
-### Navigation
-- `Space` / `N` - Move past the current page or two-page spread
-- `Backspace` / `P` - Show the previous page or two-page spread
-- `Shift+Space` / `Shift+N` - Single page forward
-- `Shift+Backspace` / `Shift+P` - Single page backward
-- `G` - Jump to specific page
-- `Home` / `<` - First page
-- `End` / `>` - Last page
+These are the Windows defaults. **Saved shortcuts take priority.** If the
+wheel turns pages or `0` shows actual size, check **F1** for the active
+bindings. **Ctrl+C** in the Controls window copies the list.
 
-### Display Modes
-- `B` - Toggle book mode (side-by-side view)
-- `Shift+B` - Toggle reading direction (LTR ↔ RTL)
-- `J` - Mark current image(s) as already-joined spreads for this session
-- `H` - Flip horizontally
-- `Enter` - Toggle fullscreen
+| Task | Keyboard | Mouse |
+|---|---|---|
+| Next page or spread | `→`, `Space`, `N`, `Page Down` | Left click or Forward |
+| Previous page or spread | `←`, `Backspace`, `P`, `Page Up` | Right click or Back |
+| Move by one page | Hold `Shift` with a paging key | Hold `Shift` while scrolling or clicking left/right |
+| First / last page | `Home` / `End` | |
+| Go to a page | `G`, type the number, `Enter` | `Ctrl` + left click |
+| Book mode | `B` | Middle click |
+| Reverse reading direction | `T` or `Shift+B` | `Ctrl` + middle click |
+| Mark pages as already joined | `J` | |
+| Fit to window / actual size | `0` / `1` | `Shift` + middle click for actual size |
+| Cycle fit, width, height and actual size | `F` | `Alt` + left click |
+| Zoom in / out | `+` or `=` / `-` | Wheel at the pointer |
+| Pan | `↑`, `↓`, `Ctrl+←`, `Ctrl+→` | Left drag |
+| Rotate left / right | `L` / `R` | |
+| Flip horizontally / vertically | `H` / `V` | |
+| Fullscreen | `F11` or `Enter` | Double left click |
+| Restore default window size | `Ctrl+D` | |
+| Show page number, zoom and dimensions | `I` | |
+| Settings / controls | `O` / `F1` or `?` | `Alt` + right click for controls |
+| Quit | `Q` or `Esc` | |
 
-### Zoom and Pan
-- `=` / `Shift+=` - Zoom in (25%-400%)
-- `-` - Zoom out (25%-400%)
-- `0` - Reset to 100% zoom
-- `F` - Cycle zoom modes (Window/Width/Height/Manual)
-- `Arrow Keys` - Pan image (width/height/manual zoom modes)
+### Read a book
 
-### Mouse Controls
-- `Left Click` - Next image (or drag to pan in width/height/manual zoom modes)
-- `Right Click` - Previous image
-- `Double Left Click` - Toggle fullscreen
-- `Mouse Wheel` - Navigate images (or zoom with Ctrl modifier)
-- `Mouse Drag` - Pan image (width/height/manual zoom modes)
+Press **B** to pair pages with similar proportions. If a cover puts the
+left and right pages out of step, press **Shift+→** once. **G** starts a
+new spread at the page you choose. **T** swaps the reading direction.
 
-### Other
-- `Shift+/` (`?`) - Show/hide help overlay
-- `Escape` / `Q` - Quit
+Some scans already contain two pages in one image. Press **J** while those
+scans are visible. NV remembers their proportions and keeps future pairs
+apart when both images match. Opening a new collection clears this rule.
 
-## Book Mode
+### Adjust the view
 
-Book mode displays two images side-by-side, perfect for reading manga or viewing photo spreads:
-
-- Flexible Start: Can be enabled from any page
-- Smart Pairing: Automatically handles aspect ratio compatibility
-- Session Learning: If two wide images are actually pre-joined spreads, press `J` to teach NV not to pair similar images again during the current session
-- Reading Direction: Supports both left-to-right and right-to-left modes
-- Automatic Fallback: Falls back to single page when needed
-
-## Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/nekomimist/nv.git
-cd nv
-
-# Build for Linux (nv)
-make linux
-
-# Cross-build for Windows x64 from Linux/WSL (nv.exe)
-make windows
-
-# Cross-build for Windows ARM64 with Zig (nv-arm64.exe)
-make windows-arm64
-
-# Windows build with a console (nv-debug.exe)
-make debug
-
-# ARM64 build with a console (nv-debug-arm64.exe)
-make debug WINDOWS_ARCH=arm64
-
-# Or run directly
-CGO_ENABLED=1 go run -tags native_decode . [image_files_or_directories...]
-```
-
-All application targets use CGO-backed PNG/JPEG/WebP decoding. `make` (or
-`make all`) builds Linux and Windows x64 GUI binaries. The former
-`linux-native` / `windows-native` targets are now `linux` / `windows`, and
-the output names are `nv` / `nv.exe` instead of `nv-native` / `nv-native.exe`.
-
-## Requirements
-
-- Go 1.26 or later
-- Platform support: Windows, Linux (macOS untested)
-
-Application builds require CGO and the following decode dependencies:
-
-- Linux: `libpng-dev`, `libturbojpeg0-dev`, `libwebp-dev`, `libdeflate-dev`, and a C compiler
-- Windows x64 cross-build from Linux/WSL: `gcc-mingw-w64`, `g++-mingw-w64`, `rsrc`, and `cmake`
-- Windows ARM64 cross-build from Linux/WSL: Zig (`zig` on `PATH`, tested with Nix-installed Zig 0.16.0), `rsrc`, and `cmake`. Override `WINDOWS_ZIG` to use a specific Zig executable.
-
-Windows application builds automatically run `make windows-deps` for their architecture.
-It fetches and cross-builds static libdeflate/libwebp libraries into
-`third_party/mingw` for x64 and `third_party/zig-arm64` for ARM64, reusing
-existing installations. ARM64 uses `zig cc` / `zig c++` with
-`-target aarch64-windows-gnu`; `make windows WINDOWS_ARCH=arm64` is equivalent
-to `make windows-arm64`. Windows icon resources are also architecture-specific.
-Builds remove the legacy generated `nv.syso` to prevent duplicate or mismatched
-resources when switching architectures.
-
-ARM64 builds have been cross-compiled and their PE architecture, GUI/console
-subsystem, and DLL imports checked. Runtime behavior on Windows ARM64 hardware
-still needs verification.
-
-JPEG XL is decoded by the pure-Go `github.com/gen2brain/jxl` decoder in every build. It currently decodes at full resolution because the decoder does not expose reduced-resolution output; very large JXL files can therefore use substantial transient memory before NV tiles the decoded image for display.
-
-The Makefile enables the `native_decode` build tag and CGO for every application build. JPEG and WebP use the native decoder by default; PNG uses the native decoder only for images at least 1 megapixel, because small PNG files are often faster with Go's standard decoder. PNG additionally tries a libdeflate-backed fast path before falling back to libpng (Linux) or WIC (Windows) for the PNG shapes it doesn't cover (16-bit, palette, interlaced, or `tRNS`-bearing). WebP decodes through libwebp on both platforms (WIC is not used for WebP on Windows); on any native decode failure, a registered Go decoder serves as the fallback, like any other unsupported format. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for redistributed dependencies' licence terms.
-
-`make test`, `make test-gui`, `make vet`, and `make lint` also enable native
-decode. Untagged Go commands still select the Go decoders for testing and
-benchmark comparisons; the `native_decode` build tag remains available for
-direct Go commands.
-
-Decode benchmarks:
-
-```bash
-make bench-decode
-make bench-decode-native
-
-# Requires a local copy of test_images/jpegxltest.jxl
-make test-jxl-large
-
-# From WSL, prepare the x64 libraries, then build and run the Windows benchmarks
-make windows-deps WINDOWS_ARCH=amd64
-make bench-decode-windows
-```
+- **0** fits the whole image. Small images keep their original size in a
+  window and can grow in fullscreen. **1** shows one source pixel per
+  screen pixel. Switching fullscreen preserves manual zoom.
+- **A** toggles fast downscaling. If fine lines or printed dots form
+  distracting patterns, check the title bar. Press **A** if it says
+  `[Fast scaling]`. Leave `-fast-jpeg` off to filter JPEGs during decoding
+  as well. Use **1** to inspect the original detail.
+- **Shift+S** cycles natural order (`2` before `10`), simple text order and
+  entry order. **S** rescans the folder when you opened a single image.
+  **F5** clears the page cache and reloads the current view.
 
 ## Configuration
 
-Settings are automatically saved to OS-standard configuration directories:
-- Linux: `~/.config/nekomimist/nv/config.json` (or `$XDG_CONFIG_HOME/nekomimist/nv/config.json`)
-- Windows: `%APPDATA%/nekomimist/nv/config.json`
+Press **O** on Windows to edit reading, window, mouse and memory settings.
+Use **Ctrl+Tab** to switch sections, **Ctrl+S** to save or **Esc** to
+discard the draft. Set **Initial zoom** to choose the view for each new page.
+
+| Platform | Default settings file |
+|---|---|
+| Windows | `%APPDATA%\nekomimist\nv\config.json` |
+| Linux | `~/.config/nekomimist/nv/config.json` |
+
+`XDG_CONFIG_HOME` takes precedence on either platform. Use `-c` with a new
+filename to try the defaults without changing your usual settings.
+On Windows, NV writes changes when you save in Settings or exit the viewer.
+If a file contains invalid JSON, NV leaves it intact.
+
+For example, save the following as `reading.json` and run
+`.\nv.exe -c .\reading.json .\book.zip` to read right to left and turn
+pages with the wheel. **Ctrl+wheel** still zooms.
 
 ```json
 {
-  "window_width": 800,
-  "window_height": 600,
-  "aspect_ratio_threshold": 1.5,
-  "right_to_left": false,
-  "font_size": 24.0,
-  "transition_frames": 0,
-  "preload_enabled": true,
-  "preload_count": 4,
-  "initial_zoom_mode": "fit_window",
-  "fit_width_align_top": false,
-  "fit_height_align_left": false,
-  "keybindings": {
-    "exit": ["Escape", "KeyQ"],
-    "help": ["Shift+Slash"],
-    "next": ["Space", "KeyN"],
-    "previous": ["Backspace", "KeyP"],
-    "fullscreen": ["Enter"],
-    "page_input": ["KeyG"]
-  },
+  "book_mode": true,
+  "right_to_left": true,
+  "initial_zoom_mode": "fit_width",
+  "fit_width_align_top": true,
   "mousebindings": {
-    "next": ["LeftClick", "WheelDown"],
-    "previous": ["RightClick", "WheelUp"],
-    "fullscreen": ["DoubleLeftClick"]
-  },
-  "mouse_settings": {
-    "enable_drag_pan": true,
-    "drag_sensitivity": 1.0,
-    "drag_threshold": 5,
-    "drag_pan_inverted": false
+    "next": ["LeftClick", "Forward", "WheelDown"],
+    "previous": ["RightClick", "Back", "WheelUp"]
   }
 }
 ```
 
-- `aspect_ratio_threshold`: Controls book mode compatibility (default: 1.5)
-- `right_to_left`: Reading direction for book mode (default: false)
-- `font_size`: UI/help overlay font size (default: 24.0)
-- `initial_zoom_mode`: `"fit_window"` (default), `"fit_width"`, `"fit_height"`, or `"actual_size"`
-- `fit_width_align_top`: When `true`, FitWidth shows the image's top edge (align top) instead of center
-- `fit_height_align_left`: When `true`, FitHeight shows the image's left edge (align left) instead of center
-- `transition_frames`: Force redraw frames after fullscreen transitions (default: 0)
-- `preload_enabled`: Enable automatic image preloading (default: true)
-- `preload_count`: Number of images to preload ahead (1–16, default: 4)
-- `keybindings`: Custom keyboard shortcuts for actions. Use `"KeyA"`, `"Space"`, `"Shift+KeyB"` format
-- `mousebindings`: Custom mouse bindings. Use `"LeftClick"`, `"WheelUp"`, `"Ctrl+MiddleClick"`
-- `mouse_settings`: Mouse behavior (drag-to-pan, sensitivity, thresholds)
-  - `enable_drag_pan`: Enable drag-to-pan (default: true)
-  - `drag_sensitivity`: Drag movement sensitivity multiplier (default: 1.0)
-  - `drag_threshold`: Minimum pixel movement to start drag (default: 5)
-  - `drag_pan_inverted`: Invert drag pan direction (default: false). `false` = mouse/trackball、`true` = natural scrolling
+Edit `keybindings` and `mousebindings` in JSON with NV closed. Each list
+replaces the bindings for that action on that input device. Use `[]` to
+disable them or remove the entry to restore defaults. For example,
+`"page_input": ["Ctrl+KeyG"]` in `keybindings` changes the page prompt key.
+See the [action names](internal/actions/actions.go), [Windows shortcuts](cmd/nvwin/actions_windows.go),
+[accepted inputs](internal/actions/binding.go) and [settings fields](internal/config/config.go).
 
-Notes:
-- Default config location can be overridden with `-c <path>`.
-- Use `-d` together with `-log-file <path>` when you want verbose debug logs preserved for later analysis.
+### Windows launch options
 
-## License
+Use `-h` for the full list and `-version` for build details. Options such
+as `-cache-mib` override the selected profile for that launch. To diagnose
+a problem, run `.\nv.exe -single-instance=false -d -log-file .\nv.log .\book.zip`.
+Debug logs can include file paths.
 
-MIT License - see LICENSE file for details
+| Option | Default | Effect |
+|---|---:|---|
+| `-cache-mib` | `128` | Limit decoded pages by MiB and by `cache_size` (16 pages). Zero disables caching and preloading. |
+| `-preload` | `true` | Prepare the next view while reading in a fit mode. |
+| `-fast-scale` | `false` | Start with the lighter display filter. |
+| `-fast-jpeg` | `false` | Favor speed over filtering when decoding smaller JPEG previews. |
+| `-partial-upload` | `true` | Keep large zoomed pages in RAM and send visible regions to the GPU when possible. |
+| `-max-input-mib` | `256` | Limit each input file or unpacked archive member. |
+| `-max-image-mib` | `1024` | Limit the RGBA size of one page. PNG and JPEG XL count the full canvas. |
 
-Third-party licence notices for statically-linked dependencies in the
-Windows native-decode build are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Use `-preload=false` to turn off preloading. Setting `-max-input-mib` or
+`-max-image-mib` to zero removes that limit. The cache budget covers
+reusable pages. Visible images, decoding workspaces and GPU resources
+can use additional memory.
+
+## Linux
+
+Run `./nv .` to browse the current directory or `./nv ./book.zip` to open
+an archive. The Linux viewer uses Ebitengine. Press **?** for help, **O**
+for settings and **Enter** for fullscreen. Use **Space** and **Backspace**
+or the wheel to turn pages, **Ctrl+wheel** to zoom and the arrow keys to
+pan. **0** shows actual size. **F** cycles fit modes. **Shift+B** reverses
+the reading direction in book mode.
+
+## Project
+
+- [Build and test](docs/build.md) · [Architecture](docs/architecture.md) · [Performance and image quality (日本語)](docs/performance.ja.md)
+- [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

@@ -3,6 +3,7 @@ package navlogic
 const (
 	minAspectRatio         = 0.4
 	maxAspectRatio         = 2.5
+	duplicateTolerance     = 1.02
 	learnedSpreadTolerance = 1.12
 )
 
@@ -71,26 +72,23 @@ func PlanDisplay(state State, lookup MetricsLookup) DisplayPlan {
 		return plan
 	}
 
-	leftIdx, rightIdx := PairIndices(state, state.Index)
-	leftMetrics := lookup(leftIdx)
-	rightMetrics := lookup(rightIdx)
-	if ShouldUseBookMode(leftMetrics, rightMetrics, state.AspectRatioThreshold, state.LearnedSpreadAspects) {
-		plan.LeftIndex = leftIdx
-		plan.RightIndex = rightIdx
-		plan.ActualImages = 2
+	current := lookup(state.Index)
+	if isAvailable(current) && !CanPairPage(current) {
 		return plan
 	}
 
-	currentMetrics := lookup(state.Index)
-	switch {
-	case isAvailable(currentMetrics):
-		plan.LeftIndex = state.Index
-	case isAvailable(leftMetrics):
-		plan.LeftIndex = leftIdx
-	case isAvailable(rightMetrics):
-		plan.LeftIndex = rightIdx
-	default:
+	var neighbor PageMetrics
+	if state.Index+1 < state.PageCount {
+		neighbor = lookup(state.Index + 1)
+	}
+	if ShouldUseBookMode(current, neighbor, state.AspectRatioThreshold, state.LearnedSpreadAspects) {
+		plan.LeftIndex, plan.RightIndex = PairIndices(state, state.Index)
+		plan.ActualImages = 2
+	} else if !isAvailable(current) {
 		plan.LeftIndex = -1
+		if isAvailable(neighbor) {
+			plan.LeftIndex = state.Index + 1
+		}
 	}
 	return plan
 }
@@ -126,6 +124,17 @@ func SetCurrentIndex(state State, targetIdx int, lookup MetricsLookup) State {
 
 func NavigateNext(state State, lookup MetricsLookup, singleStep bool) (State, Boundary) {
 	state = normalizeState(state)
+	var plan DisplayPlan
+	if state.BookMode && !state.TempSingleMode && !singleStep && state.Index+1 < state.PageCount {
+		plan = PlanDisplay(state, lookup)
+	}
+	return NavigateNextFrom(state, plan, singleStep)
+}
+
+// NavigateNextFrom advances past the pages actually presented. The metrics
+// of a pending neighbor may have changed since the last frame.
+func NavigateNextFrom(state State, shown DisplayPlan, singleStep bool) (State, Boundary) {
+	state = normalizeState(state)
 	if state.Index+1 >= state.PageCount {
 		return state, BoundaryLastPage
 	}
@@ -137,8 +146,8 @@ func NavigateNext(state State, lookup MetricsLookup, singleStep bool) (State, Bo
 		return state, BoundaryNone
 	}
 
-	currentPlan := PlanDisplay(state, lookup)
-	if state.BookMode && !singleStep && currentPlan.ActualImages == 2 {
+	if state.BookMode && !singleStep && shown.ActualImages == 2 &&
+		minDisplayedIndex(shown) == state.Index && maxDisplayedIndex(shown) == state.Index+1 {
 		if state.Index+2 >= state.PageCount {
 			return state, BoundaryLastPage
 		}
@@ -162,24 +171,15 @@ func NavigatePrevious(state State, lookup MetricsLookup, singleStep bool) (State
 		return state, BoundaryFirstPage
 	}
 
-	if state.TempSingleMode && !state.BookMode {
-		if state.Index < 2 {
-			state.Index = 0
-		} else {
-			state.Index -= 2
-		}
+	if state.TempSingleMode {
 		state.TempSingleMode = false
 		state.BookMode = true
-		return state, BoundaryNone
 	}
 
 	if state.BookMode && !singleStep {
-		currentPlan := PlanDisplay(state, lookup)
-		prevPage := minDisplayedIndex(currentPlan) - 1
-		if prevPage < 0 {
-			return state, BoundaryFirstPage
-		}
-
+		// A previous pair must end immediately before the current anchor.
+		// Unknown candidate sizes select one page until they are known.
+		prevPage := state.Index - 1
 		prevPairAnchor := prevPage - 1
 		if prevPairAnchor >= 0 {
 			prevState := state
@@ -266,6 +266,16 @@ func JumpToPage(state State, pageNum int, lookup MetricsLookup) (State, Boundary
 	return SetCurrentIndex(state, targetIdx, lookup), BoundaryNone
 }
 
+// CanPairPage rejects pages that must stand alone regardless of their
+// neighbor. A positive result still requires the pairwise checks below.
+func CanPairPage(page PageMetrics) bool {
+	return isAvailable(page) && supportedAspect(aspectRatio(page))
+}
+
+func supportedAspect(aspect float64) bool {
+	return aspect >= minAspectRatio && aspect <= maxAspectRatio
+}
+
 func ShouldUseBookMode(leftMetrics, rightMetrics PageMetrics, aspectRatioThreshold float64, learnedSpreadAspects []float64) bool {
 	return ExplainBookModeDecision(leftMetrics, rightMetrics, aspectRatioThreshold, learnedSpreadAspects).UseBookMode
 }
@@ -279,8 +289,7 @@ func ExplainBookModeDecision(leftMetrics, rightMetrics PageMetrics, aspectRatioT
 
 	decision.LeftAspect = aspectRatio(leftMetrics)
 	decision.RightAspect = aspectRatio(rightMetrics)
-	if decision.LeftAspect < minAspectRatio || decision.LeftAspect > maxAspectRatio ||
-		decision.RightAspect < minAspectRatio || decision.RightAspect > maxAspectRatio {
+	if !supportedAspect(decision.LeftAspect) || !supportedAspect(decision.RightAspect) {
 		decision.Reason = "aspect ratio outside supported range"
 		return decision
 	}
@@ -290,8 +299,8 @@ func ExplainBookModeDecision(leftMetrics, rightMetrics PageMetrics, aspectRatioT
 		return decision
 	}
 
-	if matchesLearnedSpreadAspect(decision.LeftAspect, learnedSpreadAspects) &&
-		matchesLearnedSpreadAspect(decision.RightAspect, learnedSpreadAspects) {
+	if matchesAspect(decision.LeftAspect, learnedSpreadAspects, learnedSpreadTolerance) &&
+		matchesAspect(decision.RightAspect, learnedSpreadAspects, learnedSpreadTolerance) {
 		decision.Reason = "matches learned pre-joined spread ratio"
 		return decision
 	}
@@ -312,12 +321,28 @@ func aspectDistance(a, b float64) float64 {
 	return a / b
 }
 
-func matchesLearnedSpreadAspect(aspect float64, learnedSpreadAspects []float64) bool {
-	for _, learnedAspect := range learnedSpreadAspects {
+// LearnSpread records the original aspect ratios of pages already joined
+// by the publisher. Keep nearby examples distinct, but suppress duplicates
+// within 2%. Pairing uses a wider tolerance to allow for different crops.
+func LearnSpread(learned []float64, pages ...PageMetrics) []float64 {
+	for _, page := range pages {
+		if !isAvailable(page) {
+			continue
+		}
+		aspect := aspectRatio(page)
+		if !matchesAspect(aspect, learned, duplicateTolerance) {
+			learned = append(learned, aspect)
+		}
+	}
+	return learned
+}
+
+func matchesAspect(aspect float64, learned []float64, tolerance float64) bool {
+	for _, learnedAspect := range learned {
 		if learnedAspect <= 0 {
 			continue
 		}
-		if aspectDistance(aspect, learnedAspect) <= learnedSpreadTolerance {
+		if aspectDistance(aspect, learnedAspect) <= tolerance {
 			return true
 		}
 	}

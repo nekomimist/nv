@@ -14,54 +14,188 @@ package imgdecode
 #include <string.h>
 
 #include <libdeflate.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include "png_neon.h"
+#endif
+#include "png_unfilter.h"
 
-// nv_png_fastpath_decode is the libdeflate-backed fast path for the common
-// PNG shapes eligibility already narrowed to in Go (see parsePNGFastPath in
-// png_fastpath.go): 8-bit depth, color type 0/2/4/6, no interlacing, no
-// tRNS. Where the platform's full decoder (libpng on Linux, WIC on Windows)
-// hands the whole image to a general-purpose codec -- spending most of its
-// time in that codec's zlib inflate, not its own unfilter/expand work --
-// this instead decompresses the already-concatenated idat payload in one
-// shot with libdeflate (measured 1.8x-3.4x faster than zlib inflate on this
-// codebase's benchmark fixtures) and then unfilters and expands each row in
-// a single pass while it is still hot in cache.
-//
-// raw is caller-allocated scratch of exactly raw_len bytes, sized by the Go
-// side as (width*channels + 1) * height -- one filter-type byte plus
-// width*channels pixel bytes per row. libdeflate has no streaming API (it
-// decompresses a whole buffer in one call), so materializing the entire
-// unfiltered image before any of it can be written out is an unavoidable
-// cost of using it; raw is that transient buffer, freed by the Go side
-// alongside dst once this call returns, matching this package's existing
-// convention (see newRGBABuffer in native_common.go) of allocating scratch
-// on the Go side rather than malloc'ing it here.
-//
-// Returns 0 on success. Any nonzero return means the caller must fall back
-// to the platform's full decoder -- this function never partially writes a
-// "good enough" image, and an unrecognized filter byte (row-level data
-// corruption libdeflate's checksum can't catch, since it validates the
-// compressed stream, not the PNG semantics decoded from it) is treated as a
-// hard failure for the same reason.
+// Reads and writes may overlap. Read ahead of the write cursor, including
+// within a pixel when a 1-byte filter gap separates the two cursors.
+static inline void nv_png_expand_row(const unsigned char *cur, unsigned char *out, size_t width, int channels) {
+#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__SSE2__)
+	size_t done = nv_png_expand_simd(cur, out, width, channels);
+	cur += done * channels;
+	out += done * 4;
+	width -= done;
+#endif
+	switch (channels) {
+	case 1: // gray, always opaque
+		for (size_t x = 0; x < width; x++) {
+			unsigned char g = cur[x];
+			unsigned char *px = out + x * 4;
+			px[0] = g;
+			px[1] = g;
+			px[2] = g;
+			px[3] = 255;
+		}
+		break;
+	case 3: // RGB, always opaque
+		for (size_t x = 0; x < width; x++) {
+			const unsigned char *sp = cur + x * 3;
+			unsigned char *px = out + x * 4;
+			px[0] = sp[0];
+			px[1] = sp[1];
+			px[2] = sp[2];
+			px[3] = 255;
+		}
+		break;
+	case 2: // gray+alpha
+		for (size_t x = 0; x < width; x++) {
+			unsigned char g = cur[x * 2];
+			unsigned char a = cur[x * 2 + 1];
+			unsigned char *px = out + x * 4;
+			unsigned char pg = (a == 255) ? g : (unsigned char)((g * a + 127) / 255);
+			px[0] = pg;
+			px[1] = pg;
+			px[2] = pg;
+			px[3] = a;
+		}
+		break;
+	case 4: // RGBA
+		for (size_t x = 0; x < width; x++) {
+			const unsigned char *sp = cur + x * 4;
+			unsigned char a = sp[3];
+			unsigned char *px = out + x * 4;
+			if (a == 255) {
+				px[0] = sp[0];
+				px[1] = sp[1];
+				px[2] = sp[2];
+			} else {
+				px[0] = (unsigned char)((sp[0] * a + 127) / 255);
+				px[1] = (unsigned char)((sp[1] * a + 127) / 255);
+				px[2] = (unsigned char)((sp[2] * a + 127) / 255);
+			}
+			px[3] = a;
+		}
+		break;
+	}
+}
+
+// Average the same premultiplied samples as the full-size path. All sums
+// are bounded by 16 * 16 * 255. The raw input stays intact for the next
+// row's predictor. Edge blocks use their actual sample count.
+static inline __attribute__((always_inline)) void nv_png_box(
+		const unsigned char *src, size_t stride, size_t cols,
+		size_t rows, int channels, unsigned char *out) {
+	unsigned r = 0, g = 0, b = 0, a = 0;
+	for (size_t y = 0; y < rows; ++y) {
+		const unsigned char *p = src + y * stride;
+		switch (channels) {
+		case 1:
+			for (size_t i = 0; i < cols; ++i)
+				r += p[i];
+			break;
+		case 2:
+			for (size_t i = 0; i < cols; ++i, p += 2) {
+				r += (p[0] * p[1] + 127) / 255;
+				a += p[1];
+			}
+			break;
+		case 3:
+			for (size_t i = 0; i < cols; ++i, p += 3) {
+				r += p[0];
+				g += p[1];
+				b += p[2];
+			}
+			break;
+		case 4:
+			for (size_t i = 0; i < cols; ++i, p += 4) {
+				r += (p[0] * p[3] + 127) / 255;
+				g += (p[1] * p[3] + 127) / 255;
+				b += (p[2] * p[3] + 127) / 255;
+				a += p[3];
+			}
+			break;
+		}
+	}
+	const unsigned n = (unsigned)(rows * cols);
+	out[0] = (r + n/2) / n;
+	out[1] = channels <= 2 ? out[0] : (g + n/2) / n;
+	out[2] = channels <= 2 ? out[0] : (b + n/2) / n;
+	out[3] = channels & 1 ? 255 : (a + n/2) / n;
+}
+
+// Dispatch by channel count once per group of rows. Constant 2x2 and
+// 4x4 blocks let the compiler unroll the sums and replace each divide.
+static inline __attribute__((always_inline)) void nv_png_blocks(
+		const unsigned char *restrict src, size_t stride, size_t width,
+		int channels, size_t d, unsigned char *restrict out) {
+	if (d == 2) {
+		for (size_t x = 0; x < width; x += 2, out += 4)
+			nv_png_box(src + x * channels, stride, 2, 2, channels, out);
+	} else {
+		for (size_t x = 0; x < width; x += 4, out += 4)
+			nv_png_box(src + x * channels, stride, 4, 4, channels, out);
+	}
+}
+
+static void nv_png_reduce_row(const unsigned char *src, size_t stride, size_t width,
+		size_t rows, int channels, size_t d, unsigned char *out) {
+	size_t x = 0;
+	if ((d == 2 || d == 4) && rows == d) {
+		x = width - width % d;
+		switch (channels) {
+		case 1: nv_png_blocks(src, stride, x, 1, d, out); break;
+		case 2: nv_png_blocks(src, stride, x, 2, d, out); break;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+		case 3:
+		case 4:
+			x = width - width % (8 * d);
+			nv_png_color_blocks(src, stride, x, channels, d, out);
+			break;
+#else
+		case 3: nv_png_blocks(src, stride, x, 3, d, out); break;
+#if defined(__SSE2__)
+		case 4:
+			x = width - width % (4 * d);
+			nv_png_rgba_blocks(src, stride, x, d, out);
+			break;
+#else
+		case 4: nv_png_blocks(src, stride, x, 4, d, out); break;
+#endif
+#endif
+		}
+		out += (x / d) * 4;
+	}
+	for (; x < width; x += d, out += 4) {
+		const size_t cols = width - x < d ? width - x : d;
+		nv_png_box(src + x * channels, stride, cols, rows, channels, out);
+	}
+}
+
+// At full size, inflate at the END of the allocation and emit dense RGBA at the START.
+// For 1-3 channels, each inflated row (including its filter byte) fits in
+// the output stride. The source is farthest ahead on the first row. Even
+// on the last row the gap is (4-channels)*width, enough to expand pixels
+// from left to right. For RGBA, skipping each filter byte increases the
+// gap by one byte per row. Neither layout overwrites a future row.
 static int nv_png_fastpath_decode(
 	const unsigned char *idat, size_t idat_len,
-	unsigned char *raw, size_t raw_len,
-	unsigned char *dst, size_t dst_stride,
-	int width, int height, int channels) {
-	if (width <= 0 || height <= 0 || channels <= 0) {
+	unsigned char *raw, size_t raw_capacity,
+	unsigned char *dst, size_t dst_capacity,
+	int width, int height, int channels, size_t divisor) {
+	if (width <= 0 || height <= 0 || channels < 1 || channels > 4 ||
+	    (size_t)width > (SIZE_MAX - 1) / 4 || divisor == 0 || divisor > 16)
 		return 1;
-	}
-	if (dst_stride != (size_t)width * 4) {
+
+	const size_t row_bytes = (size_t)width * channels;
+	const size_t raw_stride = row_bytes + 1;
+	const size_t dst_stride = (1 + ((size_t)width - 1) / divisor) * 4;
+	const size_t dst_rows = 1 + ((size_t)height - 1) / divisor;
+	if (raw_capacity / (size_t)height < raw_stride || dst_capacity / dst_rows < dst_stride)
 		return 2;
-	}
-	size_t row_bytes = (size_t)width * (size_t)channels;
-	size_t raw_stride = row_bytes + 1; // +1 for the per-row filter-type byte
-	if (raw_stride * (size_t)height != raw_len) {
-		// Defensive only: the Go side computed raw_len this exact way
-		// before allocating raw, so a mismatch here means a caller bug,
-		// not bad PNG data -- still handled as a clean failure rather
-		// than trusting a size nothing has actually verified.
-		return 3;
-	}
+	const size_t raw_len = raw_stride * (size_t)height;
+	raw += raw_capacity - raw_len;
 
 	struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
 	if (d == NULL) {
@@ -81,105 +215,25 @@ static int nv_png_fastpath_decode(
 		unsigned char filter = filter_byte[0];
 		unsigned char *cur = filter_byte + 1;
 
-		switch (filter) {
-		case 0: // None
-			break;
-		case 1: // Sub
-			for (size_t x = 0; x < row_bytes; x++) {
-				unsigned char a = (x >= (size_t)channels) ? cur[x - channels] : 0;
-				cur[x] = (unsigned char)(cur[x] + a);
-			}
-			break;
-		case 2: // Up
-			for (size_t x = 0; x < row_bytes; x++) {
-				unsigned char b = prev_row ? prev_row[x] : 0;
-				cur[x] = (unsigned char)(cur[x] + b);
-			}
-			break;
-		case 3: // Average, computed on the already-unfiltered a/b
-			for (size_t x = 0; x < row_bytes; x++) {
-				unsigned int a = (x >= (size_t)channels) ? cur[x - channels] : 0;
-				unsigned int b = prev_row ? prev_row[x] : 0;
-				cur[x] = (unsigned char)(cur[x] + (unsigned char)((a + b) / 2));
-			}
-			break;
-		case 4: // Paeth
-			for (size_t x = 0; x < row_bytes; x++) {
-				int a = (x >= (size_t)channels) ? cur[x - channels] : 0;
-				int b = prev_row ? prev_row[x] : 0;
-				int c = (prev_row && x >= (size_t)channels) ? prev_row[x - channels] : 0;
-				int p = a + b - c;
-				int pa = p > a ? p - a : a - p;
-				int pb = p > b ? p - b : b - p;
-				int pc = p > c ? p - c : c - p;
-				int pred = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
-				cur[x] = (unsigned char)(cur[x] + pred);
-			}
-			break;
-		default:
+		if (nv_png_unfilter(cur, prev_row, row_bytes, channels, filter))
 			return 6;
-		}
 
-		// Expand cur (unfiltered, channels bytes/pixel) to premultiplied
-		// RGBA at dst immediately, while cur is still hot in cache -- the
-		// same fusion the libpng path's row-transform hook uses on Linux,
-		// here folded into the unfilter pass itself instead of a separate
-		// callback.
-		unsigned char *out = dst + (size_t)y * dst_stride;
-		switch (channels) {
-		case 1: // gray, always opaque
-			for (int x = 0; x < width; x++) {
-				unsigned char g = cur[x];
-				unsigned char *px = out + x * 4;
-				px[0] = g;
-				px[1] = g;
-				px[2] = g;
-				px[3] = 255;
-			}
-			break;
-		case 3: // RGB, always opaque
-			for (int x = 0; x < width; x++) {
-				unsigned char *sp = cur + x * 3;
-				unsigned char *px = out + x * 4;
-				px[0] = sp[0];
-				px[1] = sp[1];
-				px[2] = sp[2];
-				px[3] = 255;
-			}
-			break;
-		case 2: // gray+alpha
-			for (int x = 0; x < width; x++) {
-				unsigned char g = cur[x * 2];
-				unsigned char a = cur[x * 2 + 1];
-				unsigned char *px = out + x * 4;
-				unsigned char pg = (a == 255) ? g : (unsigned char)((g * a + 127) / 255);
-				px[0] = pg;
-				px[1] = pg;
-				px[2] = pg;
-				px[3] = a;
-			}
-			break;
-		case 4: // RGBA
-			for (int x = 0; x < width; x++) {
-				unsigned char *sp = cur + x * 4;
-				unsigned char a = sp[3];
-				unsigned char *px = out + x * 4;
-				if (a == 255) {
-					px[0] = sp[0];
-					px[1] = sp[1];
-					px[2] = sp[2];
-				} else {
-					px[0] = (unsigned char)((sp[0] * a + 127) / 255);
-					px[1] = (unsigned char)((sp[1] * a + 127) / 255);
-					px[2] = (unsigned char)((sp[2] * a + 127) / 255);
-				}
-				px[3] = a;
-			}
-			break;
+		// Unfilter needs the original color components from the previous
+		// row. Expand and premultiply that row only after its last use.
+		if (divisor > 1) {
+			size_t row = (size_t)y / divisor;
+			size_t first = row * divisor;
+			size_t rows = (size_t)y + 1 - first;
+			if (rows == divisor || y + 1 == height)
+				nv_png_reduce_row(raw + first * raw_stride + 1, raw_stride, width,
+				                  rows, channels, divisor, dst + row * dst_stride);
+		} else if (prev_row) {
+			nv_png_expand_row(prev_row, dst + (size_t)(y - 1) * dst_stride, width, channels);
 		}
-
 		prev_row = cur;
 	}
+	if (divisor == 1)
+		nv_png_expand_row(prev_row, dst + (size_t)(height - 1) * dst_stride, width, channels);
 
 	return 0;
 }
@@ -187,93 +241,121 @@ static int nv_png_fastpath_decode(
 import "C"
 
 import (
-	"fmt"
 	"image"
 	"math"
-	"runtime"
+	"sync"
 	"unsafe"
+	"weak"
 )
 
-// decodeNativePNGFastPath attempts the libdeflate-backed fast path (see
-// nv_png_fastpath_decode in the cgo preamble above and parsePNGFastPath in
-// png_fastpath.go) and reports ok == false for absolutely anything that
-// keeps it from producing a correct image: ineligibility, a buffer that
-// would be too large or overflow, or any nonzero status from the C decode
-// itself. Every one of those causes is meant to be indistinguishable to the
-// caller -- both native_linux.go's decodeNativePNG and native_windows.go's
-// decodeNativePNG fall back to their platform's full decoder (libpng, WIC)
-// the same way in every case -- so this deliberately returns no error, only
-// ok. PNG has no scaled-decode capability here (libdeflate decompresses the
-// whole IDAT payload regardless), so callers must always treat this as a
-// full-resolution decode and report Info.Reduced == false.
-func decodeNativePNGFastPath(data []byte) (image.Image, Info, bool) {
-	fp, ok := parsePNGFastPath(data)
+// Up to two simultaneous decodes can reuse scratch within a shared byte
+// limit per kind. A GC between pages can reclaim all idle buffers.
+// Single-IDAT images and full-size output skip their respective slots.
+type pngBufferSlot struct {
+	limit int
+	mu    sync.Mutex
+	free  [2]weak.Pointer[[]byte]
+}
+
+var (
+	pngJoined = pngBufferSlot{limit: 8 << 20}
+	pngRows   = pngBufferSlot{limit: maxPNGRowBytes}
+)
+
+// Remove the buffer before releasing the lock. Concurrent workers can
+// decode independently. Callers must overwrite all n bytes before use.
+func (s *pngBufferSlot) take(n int) *[]byte {
+	if n <= s.limit {
+		s.mu.Lock()
+		var buf *[]byte
+		best := 0
+		for i, ref := range s.free {
+			if p := ref.Value(); p != nil && cap(*p) >= n && (buf == nil || cap(*p) < cap(*buf)) {
+				buf, best = p, i
+			}
+		}
+		if buf != nil {
+			s.free[best] = weak.Pointer[[]byte]{}
+		}
+		s.mu.Unlock()
+		if buf != nil {
+			*buf = (*buf)[:n]
+			return buf
+		}
+	}
+	buf := make([]byte, n)
+	return &buf
+}
+
+func (s *pngBufferSlot) put(buf *[]byte) {
+	if cap(*buf) > s.limit {
+		return
+	}
+	free := [2]weak.Pointer[[]byte]{weak.Make(buf)}
+	s.mu.Lock()
+	for _, ref := range s.free {
+		if other := ref.Value(); other != nil && cap(*other) <= s.limit-cap(*buf) {
+			free[1] = ref
+			break
+		}
+	}
+	s.free = free
+	s.mu.Unlock()
+}
+
+// The fast path supports non-interlaced 8-bit grayscale, RGB, grayscale
+// with alpha and RGBA. Leave unsupported input or codec errors to the
+// platform decoder. The returned image always has a tightly packed stride.
+func decodeNativePNGFastPath(data []byte, hint Hint) (image.Image, Info, bool) {
+	var joined *[]byte
+	fp, ok := parsePNGFastPathInto(data, func(n int) []byte {
+		joined = pngJoined.take(n)
+		return *joined
+	})
+	if joined != nil {
+		defer pngJoined.put(joined)
+	}
 	if !ok {
 		return nil, Info{}, false
 	}
-
-	raw, rawLen, err := newPNGFastPathRawBuffer(fp.width, fp.height, fp.channels)
-	if err != nil {
+	size, ok := pngBufferSize(fp.width, fp.height, fp.channels)
+	if !ok {
 		return nil, Info{}, false
 	}
-
-	buf, stride, err := newRGBABuffer(fp.width, fp.height)
-	if err != nil {
-		return nil, Info{}, false
+	d := displayDivisor(fp.width, fp.height, hint, 16)
+	w, h := 1+(fp.width-1)/d, 1+(fp.height-1)/d
+	var raw, buf []byte
+	if d == 1 {
+		raw = make([]byte, size)
+		buf = raw[:w*h*4]
+	} else {
+		// libdeflate needs all filtered rows. Keep the smaller output
+		// separate so it does not retain that workspace in the cache.
+		rows := pngRows.take((fp.width*fp.channels + 1) * fp.height)
+		defer pngRows.put(rows)
+		raw = *rows
+		buf = make([]byte, w*h*4)
 	}
-
-	// fp.idat aliases data directly when the source had exactly one IDAT
-	// chunk (see concatIDAT), so this call may read from data's backing
-	// array as well as raw/buf; none of the three pointers is retained by C
-	// past the call, so passing them here is safe under cgo's pointer-
-	// passing rules, and the explicit KeepAlive calls below guard against
-	// the (already call-scoped, but here made explicit to match this
-	// package's existing convention) risk of the Go garbage collector
-	// considering any of them unreachable before nv_png_fastpath_decode
-	// returns.
 	status := C.nv_png_fastpath_decode(
 		(*C.uchar)(unsafe.Pointer(&fp.idat[0])), C.size_t(len(fp.idat)),
-		(*C.uchar)(unsafe.Pointer(&raw[0])), C.size_t(rawLen),
-		(*C.uchar)(unsafe.Pointer(&buf[0])), C.size_t(stride),
-		C.int(fp.width), C.int(fp.height), C.int(fp.channels))
-	runtime.KeepAlive(data)
-	runtime.KeepAlive(raw)
-	runtime.KeepAlive(buf)
+		(*C.uchar)(unsafe.Pointer(&raw[0])), C.size_t(len(raw)),
+		(*C.uchar)(unsafe.Pointer(&buf[0])), C.size_t(len(buf)),
+		C.int(fp.width), C.int(fp.height), C.int(fp.channels), C.size_t(d))
 	if status != 0 {
 		return nil, Info{}, false
 	}
-
-	img := imageFromRGBABuffer(buf, fp.width, fp.height)
-	info := Info{
-		Width: fp.width, Height: fp.height,
-		SourceWidth: fp.width, SourceHeight: fp.height,
-		Reduced: false,
-	}
-	return img, info, true
+	img := imageFromRGBABuffer(buf, w, h)
+	return img, Info{Width: w, Height: h, SourceWidth: fp.width, SourceHeight: fp.height, Reduced: d != 1}, true
 }
 
-// newPNGFastPathRawBuffer allocates the transient scratch buffer
-// nv_png_fastpath_decode unfilters in place: one filter-type byte plus
-// width*channels pixel bytes per row (see the rowBytes/rawLen formulas on
-// nv_png_fastpath_decode's doc comment), guarding against invalid
-// dimensions and overflow in either product before allocating -- the same
-// discipline newRGBABuffer (native_common.go) applies to the destination
-// buffer below.
-func newPNGFastPathRawBuffer(width, height, channels int) (raw []byte, rawLen int, err error) {
-	if width <= 0 || height <= 0 || channels <= 0 {
-		return nil, 0, fmt.Errorf("invalid PNG fast path dimensions %dx%d channels=%d", width, height, channels)
+func pngBufferSize(w, h, channels int) (int, bool) {
+	if w <= 0 || h <= 0 || w > math.MaxInt32 || h > math.MaxInt32 ||
+		channels < 1 || channels > 4 || w > (math.MaxInt-1)/4 {
+		return 0, false
 	}
-	rowBytes := width * channels
-	if rowBytes <= 0 || rowBytes/channels != width {
-		return nil, 0, fmt.Errorf("invalid PNG fast path row size: width=%d channels=%d", width, channels)
+	stride := max(4*w, channels*w+1)
+	if h > math.MaxInt/stride {
+		return 0, false
 	}
-	rawStride := rowBytes + 1
-	if rawStride <= rowBytes {
-		return nil, 0, fmt.Errorf("invalid PNG fast path row stride: %d", rowBytes)
-	}
-	if height > math.MaxInt/rawStride {
-		return nil, 0, fmt.Errorf("PNG fast path dimensions too large: %dx%d", width, height)
-	}
-	rawLen = rawStride * height
-	return make([]byte, rawLen), rawLen, nil
+	return h * stride, true
 }
