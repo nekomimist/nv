@@ -207,10 +207,12 @@ to `make windows-arm64`. Windows icon resources are also architecture-specific.
 Builds remove the legacy generated `nv.syso` to prevent duplicate or mismatched
 resources when switching architectures.
 
-ARM64 builds have been cross-compiled and their PE architecture, GUI/console
-subsystem and DLL imports checked. Native decoder, loader and software
-Direct2D rendering tests have run on a Windows ARM64 PC. Interactive window
-behavior and GPU performance on ARM64 still need verification.
+ARM64 builds have been checked for PE architecture, GUI/console subsystem
+and DLL imports. Native decoder, loader and software Direct2D tests have run
+on a Windows ARM64 PC. Manual checks on ARM64 covered local GPU rendering,
+Remote Desktop, controls and settings. The
+[Windows validation notes](docs/windows-default.ja.md) describe the test
+conditions and limits.
 
 On Windows, both applications use the same statically linked libjxl decoder.
 There is no separate JPEG XL codec to install on the target PC. The first

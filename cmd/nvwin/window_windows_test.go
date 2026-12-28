@@ -11,6 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 
 	"nv/internal/collection"
 	"nv/internal/viewer"
@@ -103,6 +106,7 @@ type testWindow struct {
 	*window
 	uploaded int
 	failure  error
+	draws    int
 	drawn    viewer.Placement
 }
 
@@ -113,8 +117,63 @@ func (w *testWindow) Upload(slot int, page viewer.Page) error {
 }
 
 func (w *testWindow) Draw(p viewer.Placement, angle int, canvas, left, right image.Point) error {
+	w.draws++
 	w.drawn = p
-	return w.window.Draw(p, angle, canvas, left, right)
+	err := w.window.Draw(p, angle, canvas, left, right)
+	if err != nil {
+		w.failure = err
+	}
+	return err
+}
+
+func TestWindowDPIChangeDuringMove(t *testing.T) {
+	const side = 768
+	paths, _ := testbook.SquarePages(t, "PNG", side, 1)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	raw, err := openWindow(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.close()
+	hwnd := testWindowHandle(t, raw)
+	w := &testWindow{window: raw}
+	s := viewer.NewSession(w, paths, 0)
+	defer s.Close()
+	w.await(t, s, "[1/1]", 1)
+	w.toggleInfo(s)
+	defer w.bindDPIRepaint(s)()
+
+	send := windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
+	changeDPI := func(dpi uintptr, width, height int32) {
+		r := windows.Rect{Right: width, Bottom: height}
+		_, _, _ = send.Call(hwnd, 0x02e0, dpi<<16|dpi, uintptr(unsafe.Pointer(&r))) // WM_DPICHANGED
+	}
+	_, _, _ = send.Call(hwnd, 0x231, 0, 0) // WM_ENTERSIZEMOVE
+	// Send proposed rectangles to the hidden HWND, including one unchanged size.
+	// Dispatching queued events here would mask a stale frame during a drag.
+	for _, tc := range []struct {
+		dpi           uintptr
+		width, height int32
+	}{{96, 480, 360}, {144, 720, 540}, {120, 720, 540}, {96, 480, 360}} {
+		before := w.draws
+		_, _, _ = send.Call(hwnd, 0x0003, 0, 0) // WM_MOVE
+		if w.draws != before {
+			t.Fatal("ordinary move triggered a synchronous redraw")
+		}
+		changeDPI(tc.dpi, tc.width, tc.height)
+		want := viewer.Place(w.Size(), image.Pt(side, side), 0, 0, 0, false)
+		if w.draws != before+1 || w.drawn != want || w.info.scale != want.Scale || w.uploaded != 1 || w.failure != nil {
+			t.Fatalf("DPI %d: %d draws, got %+v, want %+v, overlay scale %v, uploads %d, error %v",
+				tc.dpi, w.draws-before, w.drawn, want, w.info.scale, w.uploaded, w.failure)
+		}
+	}
+	_, _, _ = send.Call(hwnd, 0x232, 0, 0) // WM_EXITSIZEMOVE
+	before := w.draws
+	changeDPI(144, 720, 540)
+	if w.draws != before {
+		t.Fatal("reentered the session outside the system move loop")
+	}
 }
 
 func TestWindowFullscreenFit(t *testing.T) {

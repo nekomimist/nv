@@ -4,6 +4,7 @@
 extern "C" {
 #endif
 typedef struct nv_window nv_window;
+typedef void (*nv_repaint)(uintptr_t session);
 enum { NV_QUIT, NV_REDRAW, NV_READY, NV_KEY, NV_DRAG, NV_WHEEL, NV_DROP, NV_JUMP, NV_CLICK, NV_HWHEEL, NV_SAVE };
 enum { NV_NUMBER, NV_CHECK, NV_CHOICE };
 enum { NV_LEFT = 1, NV_RIGHT, NV_MIDDLE, NV_BACK, NV_FORWARD, NV_DOUBLE_OFFSET = 5 };
@@ -18,6 +19,7 @@ typedef struct {
 } nv_extent;
 nv_window *nv_open(int hidden);
 void nv_close(nv_window *w);
+void nv_set_dpi_repaint(nv_window *w, nv_repaint repaint, uintptr_t session);
 void nv_resize(nv_window *w, int width, int height);
 int nv_show(nv_window *w, int fullscreen);
 nv_extent nv_normal_size(nv_window *w);

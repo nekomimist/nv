@@ -187,9 +187,17 @@ struct nv_window {
     ID2D1HwndRenderTarget *target{};
     page pages[2]{};
     pointer_input mouse{};
+    nv_repaint repaint{};
+    uintptr_t session{};
+    bool inSizeMove{}, repainting{};
     nv_extent normal{};
     WINDOWPLACEMENT placement{sizeof(WINDOWPLACEMENT)};
 };
+
+void nv_set_dpi_repaint(nv_window *w, nv_repaint repaint, uintptr_t session) {
+    w->repaint = repaint;
+    w->session = session;
+}
 
 void nv_cancel_input(nv_window *w) { w->mouse.cancel(w->hwnd); }
 
@@ -297,7 +305,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (!w)
         return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+    case WM_ENTERSIZEMOVE:
+        w->inSizeMove = true;
+        return 0;
     case WM_EXITSIZEMOVE:
+        w->inSizeMove = false;
+        [[fallthrough]];
     case WM_EXITMENULOOP:
         // A modal system loop may have consumed a completion notification.
         if (w->drop)
@@ -342,7 +355,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 r = m.rcMonitor;
         }
         SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+        // Update the frame and invalidate the whole client even if its size
+        // did not change. Direct2D clears the background with the image.
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_NOERASE | RDW_ERASENOW);
+        if (w->inSizeMove && w->repaint && !w->repainting) {
+            // The system move loop can consume NV_REDRAW before nv_next sees
+            // it. Take over this paint, leaving any later damage pending.
+            ValidateRect(hwnd, nullptr);
+            w->repainting = true;
+            w->repaint(w->session);
+            w->repainting = false;
+        }
         return 0;
     }
     case WM_SYSKEYDOWN:

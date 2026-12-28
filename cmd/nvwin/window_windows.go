@@ -7,6 +7,7 @@ package main
 #cgo LDFLAGS: -ld2d1 -ldwrite -luser32 -lshell32 -lgdi32
 #cgo amd64 LDFLAGS: -static-libgcc -static-libstdc++
 #include "window.h"
+extern void nvRedrawDPI(uintptr_t session);
 */
 import "C"
 
@@ -15,6 +16,7 @@ import (
 	"image"
 	"log/slog"
 	"math"
+	"runtime/cgo"
 	"unsafe"
 
 	"nv/internal/config"
@@ -241,7 +243,24 @@ func (w *window) Draw(p viewer.Placement, rotation int, canvas, left, right imag
 	return nil
 }
 
+//export nvRedrawDPI
+func nvRedrawDPI(session C.uintptr_t) {
+	cgo.Handle(session).Value().(*viewer.Session).Redraw()
+}
+
+// The UI thread stays inside DefWindowProc while dragging a title bar.
+// Give it access to the current session only for the lifetime of the loop.
+func (w *window) bindDPIRepaint(a *viewer.Session) func() {
+	h := cgo.NewHandle(a)
+	C.nv_set_dpi_repaint(w.ptr, C.nv_repaint(C.nvRedrawDPI), C.uintptr_t(h))
+	return func() {
+		C.nv_set_dpi_repaint(w.ptr, nil, 0)
+		h.Delete()
+	}
+}
+
 func (w *window) run(a *viewer.Session) {
+	defer w.bindDPIRepaint(a)()
 	for w.dispatch(a) {
 	}
 }

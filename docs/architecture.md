@@ -87,6 +87,14 @@ Close the session before destroying the window so the last wakeup is safe.
 `internal/viewer/frontend_test.go` implements this contract from outside
 the package and handles device loss through `viewer.ErrSurfaceLost`.
 
+Win32 normally posts a redraw request from `WM_PAINT`. During a title-bar
+drag or border resize, Windows runs a nested message loop that can consume
+that request. On `WM_DPICHANGED` the viewer discards the old client pixels
+and invalidates the whole window, including its frame. Inside the move
+loop it calls `Session.Redraw` synchronously on the UI thread, using a
+`cgo.Handle` scoped to `window.run`. This updates placement, visible image
+regions and the overlay together. Ordinary moves add no drawing work.
+
 Pass resolved action IDs to `Session.HandleAction`. Navigation, transforms,
 spreads, sorting, reload, fit and keyboard zoom are portable. A false return
 leaves the action to the frontend. Use `ZoomAt` for pointer-centered wheel
