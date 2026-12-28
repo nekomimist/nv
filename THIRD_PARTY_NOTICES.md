@@ -9,8 +9,9 @@ build (`make linux`) links libpng, libjpeg-turbo, libwebp, and libdeflate as
 ## JPEG XL
 
 Windows native builds include the decoder and thread runner from libjxl
-v0.13.0. Other builds use github.com/gen2brain/jxl v0.2.2. Both distributions
-include the following license and patent grant.
+v0.13.0. Linux builds with the `native_decode,libjxl` tags use the system
+libjxl and libjxl_threads libraries. Other builds use github.com/gen2brain/jxl
+v0.2.2. Both distributions include the following license and patent grant.
 
 License: BSD-3-Clause
 

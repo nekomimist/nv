@@ -8,7 +8,7 @@
 - Put file enumeration, archive readers and sorting in `internal/collection/` and image codecs in `internal/imgdecode/`. The Ebitengine `SortStrategy` adapter lives in `sort_strategy.go`.
 - Change shared bindings and validation in `internal/actions/`, Win32 aliases and the controls list in `cmd/nvwin/actions_windows.go`, and Ebitengine dispatch in `actions.go`. Shared settings, persistence and editor bounds live in `internal/config/`.
 
-See the [architecture notes](docs/architecture.md) for subsystem details and the [README](README.md) for build requirements, controls and configuration. Run `make help` to list targets.
+See the [README](README.md) for controls and configuration, [Build and test](docs/build.md) for dependencies and checks, and [Architecture](docs/architecture.md) for subsystem details. Run `make help` to list targets.
 
 ## Choosing checks
 
